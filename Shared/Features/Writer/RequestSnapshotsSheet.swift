@@ -2,6 +2,7 @@
 
 import CoreModelKit
 import SwiftUI
+import CoreLLMKit
 
 struct RequestSnapshotsSheet: View {
     @Bindable var session: ProjectSession

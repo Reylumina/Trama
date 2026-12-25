@@ -3,6 +3,7 @@
 import CoreModelKit
 import Foundation
 import SwiftUI
+import CoreNarrativeKit
 
 private final class EntityExtractTaskToken {
     var value: UUID?

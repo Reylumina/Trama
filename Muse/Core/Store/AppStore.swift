@@ -3,6 +3,7 @@ import CoreModelKit
 import CoreTextKit
 import Foundation
 import Observation
+import CoreLLMKit
 
 /// 全局状态：书架、设置、用量与当前打开的书稿会话。
 @MainActor

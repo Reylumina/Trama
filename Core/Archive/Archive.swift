@@ -1,5 +1,6 @@
 import CoreModelKit
 import Foundation
+import CoreNarrativeKit
 
 /// JSON 存档编解码与信封定义。
 ///

@@ -2,6 +2,7 @@
 
 import Foundation
 import SwiftUI
+import CoreNarrativeKit
 
 struct EpisodicEventsView: View {
     private enum FilterScope: String, CaseIterable, Identifiable {

@@ -341,34 +341,3 @@ enum StyleDistiller {
         }
     }
 }
-
-/// 本书文风档案：保存仿写模板、笔记与代表性示范节选。
-struct StyleDistillation: Codable, Hashable {
-    var styleTemplate: String
-    var styleNotes: String
-    var centroidExemplar: CorpusEntry?
-    var exemplars: [CorpusEntry]
-    /// 全书对白占比基线（0.0–1.0），用于筛选范例与纠正尾段对白过多。
-    var baselineDialogueRatio: Double?
-
-    var isEmpty: Bool {
-        styleTemplate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && styleNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && centroidExemplar == nil
-            && exemplars.isEmpty
-    }
-
-    init(
-        styleTemplate: String = "",
-        styleNotes: String = "",
-        centroidExemplar: CorpusEntry? = nil,
-        exemplars: [CorpusEntry] = [],
-        baselineDialogueRatio: Double? = nil
-    ) {
-        self.styleTemplate = styleTemplate
-        self.styleNotes = styleNotes
-        self.centroidExemplar = centroidExemplar
-        self.exemplars = exemplars
-        self.baselineDialogueRatio = baselineDialogueRatio
-    }
-}

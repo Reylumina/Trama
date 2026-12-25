@@ -1,3 +1,4 @@
+import CoreNarrativeKit
 #if DEBUG
 import CoreModelKit
 import Foundation

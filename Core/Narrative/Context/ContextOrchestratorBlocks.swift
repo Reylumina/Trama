@@ -1,5 +1,6 @@
 import CoreTextKit
 import Foundation
+import CoreNarrativeKit
 
 /// 尾部正文的因果截断与活跃窗口切片。
 struct TailSlice {

@@ -1,6 +1,7 @@
 import CoreModelKit
 import Foundation
 import SwiftUI
+import CoreLLMKit
 
 extension WriterPane {
 

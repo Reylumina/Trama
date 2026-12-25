@@ -1,7 +1,7 @@
 # Trama
 
 [![Platform](https://img.shields.io/badge/Platform-iOS_18.0%2B-black?style=flat-square&logo=apple)](https://developer.apple.com/ios/)
-[![Swift](https://img.shields.io/badge/Swift-5.10%2B-F05138?style=flat-square&logo=swift&logoColor=white)](https://swift.org)
+[![Swift](https://img.shields.io/badge/Swift-6.0-F05138?style=flat-square&logo=swift&logoColor=white)](https://swift.org)
 [![CI](https://github.com/Reylumina/Trama/actions/workflows/ci.yml/badge.svg)](https://github.com/Reylumina/Trama/actions/workflows/ci.yml)
 [![Release Unsigned IPA](https://github.com/Reylumina/Trama/actions/workflows/release-ipa.yml/badge.svg)](https://github.com/Reylumina/Trama/actions/workflows/release-ipa.yml)
 
@@ -66,34 +66,48 @@
 ## 5. 项目结构
 
 ```text
-.github/workflows/ ci.yml（模拟器编译与 SelfCheck）、release-ipa.yml（未签名 IPA 打包）
+.github/workflows/ ci.yml（Linux TramaCore 测试 + 模拟器编译与 SelfCheck）、release-ipa.yml（未签名 IPA 打包）
 assets/            架构图 SVG
-App/               应用入口、根导航与署名
+Packages/TramaCore/ 共享纯 Swift 6 后端包（6 模块，零 UIKit/SwiftUI 依赖，含 28 项单元测试）：
+  Sources/
+    CoreTextKit/       BM25F、章节扫描、分词、中文分句裁剪与模板引擎
+    CoreModelKit/      共享值类型、Codable 包装、JSONValue、分页与 Token 用量账本
+    CoreContextKit/    ReFold 滑窗、Think 标签流分割与 Token 估算
+    CoreLLMKit/        统一 HTTP 传输、四端协议编解码、思考能力解析与模型目录
+    CoreRecallKit/     Muse 场景级正文召回索引与只读查阅工具
+    CoreNarrativeKit/  长篇叙事账本、剧情图、两阶段增量解析、视角盲区过滤、审计与文风检查
+  Tests/TramaCoreTests/ 覆盖全部 6 个模块的单元测试
+Shared/            Trama 与 Muse 共用的 iOS 平台壳层与通用 UI（URLSession/UIKit 适配、加密存储底座、纸感设计系统、共享界面）
+App/               应用入口、根导航、平台适配器注册与署名
 SelfCheck/         运行时自检（仅 Debug）
-Shared/            Trama 与 Muse 共享层（多协议 LLM 客户端、加密与存储底座、纸感设计系统、通用 UI 组件）
+Features/          Corpus、Library、PromptManager、Reader、Settings、Universe、World、Writer
 Core/
   Archive/         JSON 存档编解码与恢复
   Design/          Trama 专属 Markdown 排版视图
   Models/          项目、语料库、对话、设置与宇宙模型
-  Narrative/       长篇叙事引擎（按职责分层）
-    Ledger/        状态与快照模型、实体与金字塔、剧情时间线、状态归约、分文件存储与锚点提取
-    Context/       三层上下文编排、Query-Cone、BM25F 预取、只读查阅工具与 ReFold
-    Sync/          采纳提交协调、全书同步、实体与增量抽取、解析校验与金字塔归并
-    Tools/         叙事配置、世界任务请求、JSON 提取、记忆审计、文风检查与剧情推演
-  Prompts/         提示词模板、上下文组装与文风提炼
-  Store/           全局状态、加密存储、增量索引与 Session/（单书会话、正文、对话与叙事协调器）
-Features/          Corpus、Library、PromptManager、Reader、Settings、Universe、World、Writer
+  Narrative/       需要平台 IO / 协调 / 提示词装配的叙事壳层（Ledger / Context / Sync / Tools）
+  Prompts/         提示词模板、Tier 0 统一装配与文风提炼
+  Store/           全局状态、增量索引与 Session/（单书会话、正文、对话与叙事协调器）
 Muse/              独立短篇写作应用（详见 Muse/README.md）
+script/            架构守卫、设计/表述检查与 WSL Swift 6 校验脚本
+Taskfile.yml       统一本地校验与测试入口
 Trama.xcodeproj/
 Info.plist
 ```
 
 ---
 
-## 6. 构建与安装
+## 6. 构建、测试与安装
 
 - **环境要求**：iOS 18.0 及以上（iOS 26 启用 Liquid Glass）、Xcode 16.0 及以上，无第三方依赖。
-- **模拟器编译**：
+- **本地校验（WSL2 Ubuntu + Swift 6）**：
+  ```bash
+  task test        # 运行 Packages/TramaCore 单元测试（含 -warnings-as-errors）
+  task lint        # 运行 Trama & Muse 架构/设计/表述严格检查与 WSL swiftc -parse
+  task typecheck   # 运行核心包单测与 Trama/Muse 全量非 UI 代码真 swiftc -typecheck
+  task check:all   # 一键运行 lint + typecheck
+  ```
+- **模拟器编译（macOS）**：
   ```bash
   git clone https://github.com/Reylumina/Trama.git
   cd Trama

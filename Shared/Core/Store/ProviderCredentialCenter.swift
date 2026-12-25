@@ -1,6 +1,7 @@
 import CoreModelKit
 import Foundation
 import Observation
+import CoreLLMKit
 
 /// 服务商凭据与客户端协作者：集中维护 API Key 内存缓存、Keychain 读写与 LLM 客户端构造。
 @MainActor

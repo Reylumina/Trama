@@ -3,6 +3,8 @@ import CoreModelKit
 import CoreTextKit
 import Foundation
 import Observation
+import CoreLLMKit
+import CoreNarrativeKit
 
 /// 全局状态：书架、设置、当前打开的会话。
 ///

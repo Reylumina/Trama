@@ -1,7 +1,7 @@
 import CoreContextKit
 import CoreModelKit
 import Foundation
-import UIKit
+import CoreLLMKit
 
 /// 共享写作控制逻辑依赖的宿主状态与取消入口。
 @MainActor

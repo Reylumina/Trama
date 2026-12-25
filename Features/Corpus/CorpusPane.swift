@@ -6,6 +6,7 @@
 // 总开关由「设置 → 提示词与资料」统一维护，当前页面不重复提供该开关。
 
 import SwiftUI
+import CoreNarrativeKit
 
 struct CorpusPane: View {
     let store: AppStore

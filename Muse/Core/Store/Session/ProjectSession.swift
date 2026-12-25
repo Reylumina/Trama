@@ -3,6 +3,7 @@ import CoreTextKit
 import Foundation
 import Observation
 import os
+import CoreRecallKit
 
 /// 同一书稿与续写锚点对应的只读召回索引缓存，供后台装配与工具轮次复用。
 final class RecallIndexCache: @unchecked Sendable {

@@ -1,3 +1,4 @@
+import CoreLLMKit
 #if DEBUG
 import CoreModelKit
 import CoreTextKit

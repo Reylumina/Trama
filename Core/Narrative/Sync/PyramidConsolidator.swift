@@ -1,5 +1,6 @@
 import CoreModelKit
 import Foundation
+import CoreNarrativeKit
 
 /// 分层记忆金字塔滚动巩固器：
 /// 将溢出的场拍卡滚动合并为阶段/章节摘要（`closedPlotlines`），

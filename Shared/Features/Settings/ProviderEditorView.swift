@@ -5,6 +5,7 @@
 
 import SwiftUI
 import Foundation
+import CoreLLMKit
 
 struct ProviderEditorView: View {
     @Environment(\.dismiss) private var dismiss

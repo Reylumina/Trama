@@ -4,7 +4,7 @@ import CoreContextKit
 import CoreModelKit
 import Foundation
 import Observation
-import UIKit
+import CoreLLMKit
 
 /// 码字机一次生成的完整流程。
 ///

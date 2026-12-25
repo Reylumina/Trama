@@ -1,6 +1,8 @@
 import CoreContextKit
+import CoreLLMKit
 import CoreModelKit
 import Foundation
+import CoreNarrativeKit
 
 /// 只读叙事工具执行所需的本地上下文，全部检索严格限定于当前写作锚点之前的已确立内容。
 struct NarrativeToolContext {

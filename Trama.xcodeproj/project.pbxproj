@@ -10,6 +10,8 @@
 		AA00000000000000000000B4 /* CoreTextKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA00000000000000000000B1 /* CoreTextKit */; };
 		AA00000000000000000000B5 /* CoreModelKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA00000000000000000000B2 /* CoreModelKit */; };
 		AA00000000000000000000B6 /* CoreContextKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA00000000000000000000B3 /* CoreContextKit */; };
+		AA00000000000000000000BA /* CoreLLMKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA00000000000000000000B7 /* CoreLLMKit */; };
+		AA00000000000000000000BB /* CoreNarrativeKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA00000000000000000000B8 /* CoreNarrativeKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -52,6 +54,8 @@
 				AA00000000000000000000B4 /* CoreTextKit in Frameworks */,
 				AA00000000000000000000B5 /* CoreModelKit in Frameworks */,
 				AA00000000000000000000B6 /* CoreContextKit in Frameworks */,
+				AA00000000000000000000BA /* CoreLLMKit in Frameworks */,
+				AA00000000000000000000BB /* CoreNarrativeKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -105,6 +109,8 @@
 				AA00000000000000000000B1 /* CoreTextKit */,
 				AA00000000000000000000B2 /* CoreModelKit */,
 				AA00000000000000000000B3 /* CoreContextKit */,
+				AA00000000000000000000B7 /* CoreLLMKit */,
+				AA00000000000000000000B8 /* CoreNarrativeKit */,
 			);
 			productName = Trama;
 			productReference = AA00000000000000000000A1 /* Trama.app */;
@@ -397,6 +403,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = AA00000000000000000000B0 /* XCLocalSwiftPackageReference "Packages/TramaCore" */;
 			productName = CoreContextKit;
+		};
+		AA00000000000000000000B7 /* CoreLLMKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA00000000000000000000B0 /* XCLocalSwiftPackageReference "Packages/TramaCore" */;
+			productName = CoreLLMKit;
+		};
+		AA00000000000000000000B8 /* CoreNarrativeKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA00000000000000000000B0 /* XCLocalSwiftPackageReference "Packages/TramaCore" */;
+			productName = CoreNarrativeKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

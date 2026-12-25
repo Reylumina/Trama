@@ -1,35 +1,5 @@
+import CoreNarrativeKit
 import Foundation
-
-/// 语料收集库条目。
-struct CorpusEntry: Identifiable, Codable, Hashable {
-    var id: String
-    /// 来源片段编号（如 `C0`、`C1` 或 `distill-1`）。
-    var source: String
-    var title: String
-    /// 逐字节选原文。
-    var text: String
-    var category: String
-    var tags: [String]
-    var createdAt: Date
-
-    init(
-        id: String = UUID().uuidString,
-        source: String,
-        title: String,
-        text: String,
-        category: String = "",
-        tags: [String] = [],
-        createdAt: Date = Date()
-    ) {
-        self.id = id
-        self.source = source
-        self.title = title
-        self.text = text
-        self.category = category
-        self.tags = tags
-        self.createdAt = createdAt
-    }
-}
 
 /// 语料收集库。
 struct CorpusLibrary: Identifiable, Codable, Hashable {

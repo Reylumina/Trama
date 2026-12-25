@@ -1,5 +1,6 @@
 import CoreModelKit
 import Foundation
+import CoreNarrativeKit
 
 extension ManuscriptSyncEngine {
 

@@ -5,6 +5,7 @@
 import CoreContextKit
 import CoreModelKit
 import Foundation
+import CoreNarrativeKit
 
 /// 一次写作请求的动作。
 enum WriterPromptAction: Equatable {

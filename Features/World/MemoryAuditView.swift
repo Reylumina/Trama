@@ -4,6 +4,7 @@
 import CoreModelKit
 import Foundation
 import SwiftUI
+import CoreNarrativeKit
 
 struct MemoryAuditView: View {
     @Environment(AppStore.self) private var store

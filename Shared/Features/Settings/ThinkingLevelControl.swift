@@ -2,6 +2,7 @@
 // 服务商编辑页与写作台模型快捷浮层共用，视觉取自 Theme 语义 token。
 
 import SwiftUI
+import CoreLLMKit
 
 struct ThinkingLevelControl: View {
     let capability: ThinkingCapability

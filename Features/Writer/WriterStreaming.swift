@@ -1,6 +1,7 @@
 import CoreContextKit
 import CoreModelKit
 import Foundation
+import CoreLLMKit
 
 extension WriterController {
 

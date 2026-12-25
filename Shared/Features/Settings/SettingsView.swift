@@ -3,6 +3,7 @@
 // 首页展示六个设置分类及状态摘要；缺少 API Key 时首行动态展示配置提醒。
 
 import SwiftUI
+import CoreLLMKit
 
 /// 设置二级分类。用值驱动导航，CI 截图可以通过启动参数直接落到某一页。
 enum SettingsCategory: String, Hashable, CaseIterable {

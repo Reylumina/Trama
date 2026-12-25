@@ -18,14 +18,15 @@
 ## 目录结构
 
 ```text
-../Shared/              与 Trama 共用的多协议 LLM、加密底座、设计系统与通用组件
-App/                    应用入口、三个一级 Tab（灵感 / 阅读 / 设置）与署名
+../Packages/TramaCore/  共享纯 Swift 6 后端包（CoreTextKit / CoreModelKit / CoreContextKit / CoreLLMKit / CoreRecallKit）
+../Shared/              与 Trama 共用的 iOS 平台适配、加密底座、设计系统与通用组件
+App/                    应用入口、平台适配器注册、三个一级 Tab（灵感 / 阅读 / 设置）与署名
 Core/
   Archive/              Muse 存档编解码与恢复
   Models/               书稿、对话与设置模型
   Prompts/              提示词模板与历史消息转换
-  Recall/               场景索引、正文召回、ReFold、只读工具与提示词装配
-  Store/                全局状态、加密存储、文本编解码与 Session/（单书会话、正文与对话）
+  Recall/               Muse 提示词装配与格式化
+  Store/                全局状态与 Session/（单书会话、正文与对话）
 Features/
   Library/              书架与回收站
   PromptManager/        全局预设与技能管理
@@ -45,10 +46,12 @@ xcodebuild -project Muse.xcodeproj -scheme Muse \
   -destination 'generic/platform=iOS Simulator' build
 ```
 
-Debug 构建可用启动参数 `-runSelfCheck` 运行纯逻辑自检。静态检查与根仓库共用 `../script/`（`Taskfile.yml` 汇总了以下检查与 `swiftc -parse`）：
+Debug 构建可用启动参数 `-runSelfCheck` 运行纯逻辑自检。静态检查与 WSL Swift 6 类型检查复用根仓库 `../script/` 与 `../Taskfile.yml`：
 
 ```bash
-task check:strict
+task lint       # 架构守卫、设计规范、表述严格检查与 WSL swiftc -parse
+task test       # 共享核心包 Packages/TramaCore 单元测试
+task typecheck  # 核心包单测 + Muse 全部非 UI 代码真 swiftc -typecheck
 # 或单项运行：
 uv run python ../script/swift_check.py .
 uv run python ../script/design_check.py .

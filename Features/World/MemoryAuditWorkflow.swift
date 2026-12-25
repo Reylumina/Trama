@@ -1,4 +1,5 @@
 import Foundation
+import CoreNarrativeKit
 
 /// 离线记忆审计工作流（不阻塞续写热路径）。
 @MainActor

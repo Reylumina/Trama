@@ -2,6 +2,7 @@ import CoreContextKit
 import CoreModelKit
 import CoreTextKit
 import Foundation
+import CoreNarrativeKit
 
 /// 尾部场次正文截取档位，兼顾局部衔接连贯性与上下文窗口预算。
 enum ManuscriptTailTier: Int, Codable, Hashable, CaseIterable {

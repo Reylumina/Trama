@@ -1,5 +1,6 @@
 import CoreTextKit
 import Foundation
+import CoreNarrativeKit
 
 extension ContextOrchestrator {
 

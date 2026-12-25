@@ -2,6 +2,7 @@
 
 import CoreModelKit
 import SwiftUI
+import CoreNarrativeKit
 
 struct CorpusSheetDestination: View {
     let sheet: CorpusPane.CorpusSheet

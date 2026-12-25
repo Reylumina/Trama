@@ -1,4 +1,6 @@
 import Combine
+import CoreLLMKit
+import CoreModelKit
 import SwiftUI
 import UIKit
 
@@ -14,6 +16,13 @@ struct TramaApp: App {
     }()
 
     init() {
+        LLMHTTPTransport.register(URLSessionLLMHTTPExecutor.shared)
+        ProviderSession.register(UserDefaultsProviderSessionStore.shared)
+        ProviderSession.configure(keyBuilder: AppStorageKey.providerSessionID)
+        ModelThinkingCache.configure(
+            fileName: AppRuntimeIdentity.thinkingCacheFileName,
+            queueLabel: AppRuntimeIdentity.thinkingCacheQueueLabel
+        )
         BackgroundExecution.register(UIKitBackgroundExecutionProvider())
     }
 

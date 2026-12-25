@@ -3,6 +3,7 @@ import CoreTextKit
 import CryptoKit
 import Foundation
 import os
+import CoreLLMKit
 
 /// 磁盘布局：
 ///
@@ -361,7 +362,7 @@ struct FileStore {
     // MARK: - 正文
 
     /// 单页 UTF-16 长度。56 万字约 18 页，编辑器/阅读器只需解密用到的页。
-    static let bodyPageSize = 32_000
+    static let bodyPageSize = ManuscriptPaging.bodyPageSize
 
     private func bodyPagesDirectory(_ projectID: String) -> URL {
         projectDirectory(projectID).appendingPathComponent(

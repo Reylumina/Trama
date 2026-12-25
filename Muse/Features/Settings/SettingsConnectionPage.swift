@@ -4,6 +4,7 @@
 
 import SwiftUI
 import UIKit
+import CoreLLMKit
 
 struct SettingsConnectionPage: View {
     let store: AppStore

@@ -317,7 +317,7 @@ final class ProjectSession: WindowedManuscriptSession {
                 previousPageCount: previousPageCount,
                 hasPersistedBodyPages: hasPersistedBodyPages
             )
-            await MainActor.run {
+            await MainActor.run { [weak self] in
                 self?.finishFlushSave(
                     writeResult: writeResult,
                     bodySnapshot: bodySnapshot,

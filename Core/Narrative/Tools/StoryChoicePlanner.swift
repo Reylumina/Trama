@@ -1,6 +1,7 @@
 import CoreModelKit
 import CoreTextKit
 import Foundation
+import CoreNarrativeKit
 
 /// 剧情推演候选解析错误。
 enum StoryChoiceParseError: Error, LocalizedError, Equatable {

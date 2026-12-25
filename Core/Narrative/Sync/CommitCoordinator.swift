@@ -1,4 +1,5 @@
 import Foundation
+import CoreNarrativeKit
 
 /// 正文采纳落盘回执：绑定本次追加生成的剧情节点与退回基准，支持系统撤销/重做同步回滚时间线头与三账本现状。
 struct NarrativeCommitReceipt {

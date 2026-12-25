@@ -25,6 +25,12 @@ public struct Project: Identifiable, Codable, Hashable, Sendable {
 
     public var isTrashed: Bool { trashedAt != nil }
 
+    /// 新建时允许空书名；书架、回收站与提示文案统一显示占位，不写回模型。
+    public var shelfTitle: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? Project.untitledTitle : trimmed
+    }
+
     /// 封面身份种子：同一根的分支沿用母本的种子，没有分支归属时用它自己的 id。
     public var coverSeed: String { branchRootId.isEmpty ? id : branchRootId }
 

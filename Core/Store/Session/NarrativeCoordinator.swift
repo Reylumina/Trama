@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import CoreNarrativeKit
 
 /// 单本书的叙事协调器：独立管理叙事状态、防抖分文件落盘、回滚快照与增量 BM25 索引。
 @MainActor

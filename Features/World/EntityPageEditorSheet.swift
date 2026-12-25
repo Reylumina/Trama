@@ -4,6 +4,7 @@ import CoreModelKit
 import CoreTextKit
 import Foundation
 import SwiftUI
+import CoreNarrativeKit
 
 struct EntityPageEditorSheet: View {
     @Environment(AppStore.self) private var store

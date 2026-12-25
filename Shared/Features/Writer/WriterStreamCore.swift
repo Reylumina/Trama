@@ -1,5 +1,6 @@
 import CoreModelKit
 import Foundation
+import CoreLLMKit
 
 /// 流式思考预览窗口上限：仅向实时视图暴露末尾 2,400 字（完整思维链保留在 `reasoningBuffer` 落盘），
 /// 控制长 CoT 场景下 `UITextView` 与外层 `VStack` 的重排开销。

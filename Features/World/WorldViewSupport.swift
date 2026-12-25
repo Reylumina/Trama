@@ -3,6 +3,7 @@
 import CoreModelKit
 import Foundation
 import SwiftUI
+import CoreNarrativeKit
 
 @MainActor
 enum WorldViewSupport {

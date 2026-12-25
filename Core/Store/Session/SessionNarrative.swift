@@ -1,4 +1,5 @@
 import Foundation
+import CoreNarrativeKit
 
 /// `ProjectSession` 面向叙事能力的轻量转发层，实际状态与落盘均由 `NarrativeCoordinator` 承载。
 extension ProjectSession {

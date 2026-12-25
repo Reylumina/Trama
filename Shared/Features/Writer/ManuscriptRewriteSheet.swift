@@ -4,6 +4,7 @@
 
 import CoreModelKit
 import SwiftUI
+import CoreLLMKit
 
 struct ManuscriptRewriteSheet: View {
     @Environment(AppStore.self) private var store

@@ -1,6 +1,7 @@
 import CoreModelKit
 import CoreTextKit
 import Foundation
+import CoreNarrativeKit
 
 extension CommitCoordinator {
 

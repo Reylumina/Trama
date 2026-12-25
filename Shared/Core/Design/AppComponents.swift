@@ -3,6 +3,7 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import CoreLLMKit
 
 /// 通用纯文本导出文档（UTF-8 `.txt`），供阅读页与写作页面的 `.fileExporter` 复用。
 struct PlainTextFileDocument: FileDocument {

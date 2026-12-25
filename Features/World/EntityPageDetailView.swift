@@ -1,5 +1,7 @@
 // 档案详情页：缓存单实体快照与关联事件，扁平化冲突/事实/认知列表行。
 
+import CoreModelKit
+import CoreNarrativeKit
 import Foundation
 import SwiftUI
 import UIKit

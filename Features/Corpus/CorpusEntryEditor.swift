@@ -1,6 +1,7 @@
 // 语料条目的新增 / 编辑页：标题、原句、分类、标签、来源。
 
 import SwiftUI
+import CoreNarrativeKit
 
 struct CorpusEntryEditor: View {
     let entry: CorpusEntry

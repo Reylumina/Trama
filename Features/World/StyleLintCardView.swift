@@ -2,6 +2,7 @@
 
 import Foundation
 import SwiftUI
+import CoreNarrativeKit
 
 struct StyleLintCardView: View {
     @Environment(AppStore.self) private var store

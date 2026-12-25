@@ -1,5 +1,6 @@
 import Foundation
 import os
+import CoreNarrativeKit
 
 /// 叙事同步门控：按 projectID 串行化后台增量、手动补抽与全书同步，并管理防抖任务生命周期。
 actor NarrativeSyncGate {

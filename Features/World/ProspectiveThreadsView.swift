@@ -2,6 +2,7 @@
 
 import Foundation
 import SwiftUI
+import CoreNarrativeKit
 
 struct ProspectiveThreadsView: View {
     @Environment(AppStore.self) private var store

@@ -1,6 +1,8 @@
 import CoreModelKit
 import Foundation
 import SwiftUI
+import CoreLLMKit
+import CoreNarrativeKit
 
 extension WriterPane {
 

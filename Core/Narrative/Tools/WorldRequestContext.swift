@@ -1,5 +1,7 @@
 import CoreModelKit
 import Foundation
+import CoreLLMKit
+import CoreNarrativeKit
 
 /// 世界流程里需要把原始响应交给 UI 展示时用的错误。
 struct WorldRunError: LocalizedError {

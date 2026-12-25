@@ -3,6 +3,7 @@
 import CoreModelKit
 import Foundation
 import SwiftUI
+import CoreLLMKit
 
 struct WriterModelQuickSheet: View {
     @Environment(AppStore.self) private var store

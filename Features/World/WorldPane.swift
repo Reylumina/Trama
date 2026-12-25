@@ -3,6 +3,7 @@
 import CoreModelKit
 import Foundation
 import SwiftUI
+import CoreNarrativeKit
 
 enum WorldTab: String, CaseIterable, Identifiable, Hashable {
     case entities = "档案"

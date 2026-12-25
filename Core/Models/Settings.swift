@@ -1,6 +1,7 @@
 import CoreContextKit
 import CoreModelKit
 import Foundation
+import CoreLLMKit
 
 /// 全局设置。落盘到 `Application Support/Trama/settings.json`。
 struct AppSettings: Codable {

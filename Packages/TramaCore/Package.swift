@@ -11,6 +11,9 @@ let package = Package(
         .library(name: "CoreTextKit", targets: ["CoreTextKit"]),
         .library(name: "CoreModelKit", targets: ["CoreModelKit"]),
         .library(name: "CoreContextKit", targets: ["CoreContextKit"]),
+        .library(name: "CoreLLMKit", targets: ["CoreLLMKit"]),
+        .library(name: "CoreRecallKit", targets: ["CoreRecallKit"]),
+        .library(name: "CoreNarrativeKit", targets: ["CoreNarrativeKit"]),
     ],
     targets: [
         .target(
@@ -25,9 +28,28 @@ let package = Package(
             name: "CoreContextKit",
             dependencies: ["CoreTextKit", "CoreModelKit"]
         ),
+        .target(
+            name: "CoreLLMKit",
+            dependencies: ["CoreTextKit", "CoreModelKit", "CoreContextKit"]
+        ),
+        .target(
+            name: "CoreRecallKit",
+            dependencies: ["CoreTextKit", "CoreModelKit", "CoreContextKit", "CoreLLMKit"]
+        ),
+        .target(
+            name: "CoreNarrativeKit",
+            dependencies: ["CoreTextKit", "CoreModelKit", "CoreContextKit", "CoreLLMKit"]
+        ),
         .testTarget(
             name: "TramaCoreTests",
-            dependencies: ["CoreTextKit", "CoreModelKit", "CoreContextKit"]
+            dependencies: [
+                "CoreTextKit",
+                "CoreModelKit",
+                "CoreContextKit",
+                "CoreLLMKit",
+                "CoreRecallKit",
+                "CoreNarrativeKit",
+            ]
         ),
     ]
 )

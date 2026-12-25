@@ -1,5 +1,6 @@
 import CoreContextKit
 import Foundation
+import CoreNarrativeKit
 
 /// 文风提炼工作流：从全书正文抽样代表性节选写入本书文风档案，并更新仿写模板与对白基线。
 @MainActor

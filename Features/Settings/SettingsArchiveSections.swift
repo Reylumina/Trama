@@ -2,6 +2,7 @@ import CoreModelKit
 import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
+import CoreNarrativeKit
 
 // MARK: - 共用行与账本读取
 

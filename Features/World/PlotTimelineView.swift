@@ -2,6 +2,7 @@
 
 import Foundation
 import SwiftUI
+import CoreNarrativeKit
 
 /// 线性时间线布局器：沿父指针展开当前路径并按时间倒序排列。
 struct PlotTimelineLayout {

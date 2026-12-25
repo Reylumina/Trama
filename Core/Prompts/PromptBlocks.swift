@@ -1,4 +1,5 @@
 import Foundation
+import CoreNarrativeKit
 
 /// 提示词集成管理器里的「技能」条目。
 ///

@@ -1,6 +1,7 @@
 import CoreContextKit
 import CoreModelKit
 import Foundation
+import CoreRecallKit
 
 /// 灵感提示词的静态前缀、改写模板、召回段落格式化与消息规范化辅助方法。
 extension MusePromptBuilder {

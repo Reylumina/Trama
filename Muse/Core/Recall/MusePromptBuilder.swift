@@ -1,6 +1,7 @@
 import CoreContextKit
 import CoreModelKit
 import Foundation
+import CoreRecallKit
 
 /// 一次灵感请求的动作。
 enum MusePromptAction: Equatable {

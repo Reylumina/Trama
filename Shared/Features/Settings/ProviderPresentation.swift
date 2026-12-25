@@ -1,19 +1,10 @@
 // 服务商与思考档位的展示层扩展：品牌图标、标题、符号与说明。
 // 协议与模型规则留在 Shared/Core；本文件只承载界面展示语义。
 
+import CoreLLMKit
 import Foundation
 
 extension ProviderKind {
-    var displayName: String {
-        switch self {
-        case .deepseek: return "DeepSeek"
-        case .openRouter: return "OpenRouter"
-        case .anthropic: return "Claude"
-        case .gemini: return "Gemini"
-        case .openAICompatible: return "自定义服务商"
-        }
-    }
-
     /// 设置页的服务商图标。OpenRouter 用分叉表示路由，OpenAI 兼容用机架。
     var symbolName: String {
         switch self {
@@ -63,23 +54,6 @@ extension ProviderBrand {
 }
 
 extension OpenAICompatiblePreset {
-    var title: String {
-        switch self {
-        case .custom: return "自定义"
-        case .openAI: return "OpenAI"
-        case .kimi: return "Kimi"
-        case .zai: return "智谱 Z.ai"
-        case .qwen: return "通义千问"
-        case .miniMax: return "MiniMax"
-        case .hunyuan: return "腾讯混元"
-        case .grok: return "Grok"
-        case .ollamaCloud: return "Ollama Cloud"
-        case .openCodeGo: return "OpenCode Go"
-        case .commandCode: return "Command Code"
-        case .openDesign: return "OpenDesign"
-        }
-    }
-
     /// 各预设对应的官方品牌图标资源名。
     var logoAssetName: String {
         ProviderBrand.brand(for: self)?.assetName ?? "ProviderOpenAI"
@@ -169,11 +143,5 @@ final class UserDefaultsProviderSessionStore: ProviderSessionStore, @unchecked S
 
     func setSessionIdentifier(_ value: String, forKey key: String) {
         defaults.set(value, forKey: key)
-    }
-}
-
-extension ProviderSession {
-    static var defaultStore: any ProviderSessionStore {
-        UserDefaultsProviderSessionStore.shared
     }
 }

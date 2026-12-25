@@ -1,16 +1,7 @@
-import CryptoKit
+import CoreModelKit
 import Foundation
 import UniformTypeIdentifiers
 
-
-/// 文本内容 SHA-256 哈希，用于生成稳定的内容键。
-enum ContentHash {
-    /// 基于 CryptoKit 生成完整 SHA-256 小写十六进制字符串。
-    static func of(_ text: String) -> String {
-        let digest = SHA256.hash(data: Data(text.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
-    }
-}
 
 /// 协调读取文件选择器提供的安全作用域 URL，读取前校验体积上限。
 enum SecurityScopedFileReader {

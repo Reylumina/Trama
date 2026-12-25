@@ -1,4 +1,6 @@
 import CoreContextKit
+import CoreModelKit
+import CoreNarrativeKit
 import Foundation
 import os
 

@@ -1,3 +1,5 @@
+import CoreLLMKit
+import CoreNarrativeKit
 #if DEBUG
 import CoreModelKit
 import CoreTextKit

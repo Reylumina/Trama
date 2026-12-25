@@ -1,0 +1,76 @@
+import CoreModelKit
+import CoreRecallKit
+import Foundation
+import Testing
+
+@Suite("CoreRecallKitTests")
+struct CoreRecallKitTests {
+
+    @Test("中文分词与停用词过滤")
+    func chineseTokenization() {
+        let tokens = ManuscriptTokenizer.tokenize("请帮我回顾前文里沈青拿着青铜灯的细节")
+        #expect(tokens.contains("沈青") || tokens.contains("青铜灯") || tokens.contains("青铜"))
+        #expect(!tokens.contains("请"))
+        #expect(!tokens.contains("前文"))
+    }
+
+    @Test("BM25F 召回与折叠标签格式")
+    func bm25RecallAndCollapseLabel() {
+        let manuscript = """
+        第一章 夜雨
+        沈青撑着旧油纸伞走进长巷，巷尾挂着一盏青铜灯。
+        雨点砸在石板上，他低头看着袖口的暗红印记。
+        第二章 旧宅
+        老管家推开木门，说那盏灯三年前就已经熄灭了。
+        """
+        let index = ManuscriptRecallIndex(manuscript: manuscript)
+        #expect(index.chapters.count == 2)
+        let hits = index.search(query: "青铜灯", maxHits: 5)
+        #expect(!hits.isEmpty)
+        #expect(hits.first?.chapterNumber == 1)
+
+        #expect(readCollapseLabel(start: 1, end: 1) == "[P1 已在本轮前文提供，略]")
+        #expect(readCollapseLabel(start: 1, end: 3) == "[P1–P3 已在本轮前文提供，略]")
+    }
+
+    @Test("MuseRecallTools read_manuscript 折叠已投递段落")
+    func recallToolReadCollapse() {
+        let manuscript = """
+        第一章 起点
+        第一段记录了雨夜的脚步声。
+        第二段记录了门扉轻响。
+        第三段记录了灯火摇曳。
+        """
+        let context = MuseRecallToolContext(manuscript: manuscript)
+        let call = LLMToolCall(
+            id: "c1",
+            functionName: MuseRecallTools.readManuscriptName,
+            arguments: "{\"paragraph\":2,\"before\":1,\"after\":1}"
+        )
+        let execution = MuseRecallTools.execute(
+            call: call,
+            context: context,
+            deliveredParagraphs: [1, 2, 3]
+        )
+        #expect(execution.output.contains("[P1–P3 已在本轮前文提供，略]"))
+        #expect(execution.newlyDeliveredParagraphs.isEmpty)
+    }
+
+    @Test("JSONValue 参数解析中布尔值不会误转为整数")
+    func jsonValueBoolNotCoercedToInt() {
+        let manuscript = """
+        第一章 试炼
+        第一段内容。
+        第二段内容。
+        """
+        let context = MuseRecallToolContext(manuscript: manuscript)
+        let call = LLMToolCall(
+            id: "c2",
+            functionName: MuseRecallTools.readManuscriptName,
+            arguments: "{\"paragraph\":true,\"chapter\":false}"
+        )
+        let execution = MuseRecallTools.execute(call: call, context: context)
+        #expect(execution.output.contains("请提供 paragraph"))
+        #expect(!execution.output.contains("第一段内容"))
+    }
+}

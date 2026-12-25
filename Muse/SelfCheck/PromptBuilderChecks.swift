@@ -1,3 +1,4 @@
+import CoreRecallKit
 #if DEBUG
 import CoreModelKit
 import Foundation

@@ -1,6 +1,7 @@
 // 写作资料浮层：展示项目正文、设定档案、剧情线与伏笔体量，以及注入提示词的相关资料。
 
 import SwiftUI
+import CoreNarrativeKit
 
 struct WriterMaterialsSheet: View {
     @Environment(AppStore.self) private var store
