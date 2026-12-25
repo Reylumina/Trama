@@ -275,24 +275,22 @@ struct OpenAICompatibleClient: LLMWireCodec {
         private var pending: [Int: Pending] = [:]
         private var maxIndex = -1
 
-        mutating func append(_ deltas: [StreamChunk.Choice.Delta.ToolCallDelta]) {
-            for tc in deltas {
-                let isArgumentsOnly = (tc.id?.isEmpty ?? true) && (tc.function?.name?.isEmpty ?? true)
-                let idx: Int
-                if let explicit = tc.index {
-                    idx = explicit
-                } else if isArgumentsOnly, maxIndex >= 0 {
-                    idx = maxIndex
-                } else {
-                    idx = maxIndex + 1
-                }
-                maxIndex = max(maxIndex, idx)
-                var current = pending[idx] ?? Pending(id: "", name: "", arguments: "")
-                if let id = tc.id, !id.isEmpty { current.id = id }
-                if let name = tc.function?.name, !name.isEmpty { current.name = name }
-                if let args = tc.function?.arguments, !args.isEmpty { current.arguments += args }
-                pending[idx] = current
+        mutating func append(index: Int?, id: String?, name: String?, arguments: String?) {
+            let isArgumentsOnly = (id?.isEmpty ?? true) && (name?.isEmpty ?? true)
+            let idx: Int
+            if let explicit = index {
+                idx = explicit
+            } else if isArgumentsOnly, maxIndex >= 0 {
+                idx = maxIndex
+            } else {
+                idx = maxIndex + 1
             }
+            maxIndex = max(maxIndex, idx)
+            var current = pending[idx] ?? Pending(id: "", name: "", arguments: "")
+            if let id, !id.isEmpty { current.id = id }
+            if let name, !name.isEmpty { current.name = name }
+            if let arguments, !arguments.isEmpty { current.arguments += arguments }
+            pending[idx] = current
         }
 
         func finalizedCalls() -> [LLMToolCall] {
@@ -349,7 +347,14 @@ struct OpenAICompatibleClient: LLMWireCodec {
             }
             if let toolDeltas = delta?.tool_calls, !toolDeltas.isEmpty {
                 collector.noteEmitted()
-                toolCalls.append(toolDeltas)
+                for tc in toolDeltas {
+                    toolCalls.append(
+                        index: tc.index,
+                        id: tc.id,
+                        name: tc.function?.name,
+                        arguments: tc.function?.arguments
+                    )
+                }
             }
             if let content = delta?.contentText ?? chunk.contentText, !content.isEmpty {
                 collector.emitProse(content, continuation: continuation)

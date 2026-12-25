@@ -223,12 +223,18 @@ struct OpenAIResponsesClient: LLMWireCodec {
         private var order: [String] = []
         private var pending: [String: (callID: String, name: String, arguments: String)] = [:]
 
-        mutating func applyOutputItem(_ item: ResponsesOutputItem, isDone: Bool) {
-            let key = item.id ?? item.call_id ?? UUID().uuidString
+        mutating func applyOutputItem(
+            id: String?,
+            callID: String?,
+            name: String?,
+            arguments: String?,
+            isDone: Bool
+        ) {
+            let key = id ?? callID ?? UUID().uuidString
             var entry = ensureEntry(for: key)
-            if let cid = item.call_id, !cid.isEmpty { entry.callID = cid }
-            if let name = item.name, !name.isEmpty { entry.name = name }
-            if let args = item.arguments, !args.isEmpty, (isDone || entry.arguments.isEmpty) {
+            if let cid = callID, !cid.isEmpty { entry.callID = cid }
+            if let name, !name.isEmpty { entry.name = name }
+            if let args = arguments, !args.isEmpty, (isDone || entry.arguments.isEmpty) {
                 entry.arguments = args
             }
             pending[key] = entry
@@ -324,7 +330,13 @@ struct OpenAIResponsesClient: LLMWireCodec {
 
         case "response.output_item.added", "response.output_item.done":
             guard let item = event.item, item.type == "function_call" else { return }
-            toolCalls.applyOutputItem(item, isDone: eventType == "response.output_item.done")
+            toolCalls.applyOutputItem(
+                id: item.id,
+                callID: item.call_id,
+                name: item.name,
+                arguments: item.arguments,
+                isDone: eventType == "response.output_item.done"
+            )
             collector.noteEmitted()
 
         case "response.function_call_arguments.delta":
