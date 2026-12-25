@@ -90,16 +90,6 @@ struct PromptAssembly {
 
     /// 这次真正进了提示词的块键，供「提示词回看」展示来源。
     var sourceIds: [String] {
-        var ids: [String] = []
-        if !globalPreset.isEmpty { ids.append("preset:global") }
-        ids.append(contentsOf: skills.map { "skill:\($0.id)" })
-        if !aiFlavorRules.isEmpty { ids.append("rules:ai-flavor") }
-        ids.append(contentsOf: universes.map { "universe:\($0.id)" })
-        if !imitationTemplate.isEmpty { ids.append("world:imitation-template") }
-        if !plotOutline.isEmpty { ids.append("world:plot-outline") }
-        ids.append(contentsOf: corpus.map { "corpus:\($0.libraryID):\($0.entryID)" })
-        ids.append(contentsOf: worldbooks.map { "worldbook:\($0.id)" })
-        if !body.isEmpty { ids.append("body:authoritative") }
-        return ids
+        PromptComposer.writingBlocks(self).map(\.key)
     }
 }

@@ -51,6 +51,12 @@ struct WorldPane: View {
         let text: String
     }
 
+    private struct AuditRefreshKey: Equatable {
+        let projectID: String
+        let narrativeRevision: Int
+        let auditRefreshTrigger: Int
+    }
+
     @State private var busy: WorldBusy? = nil
     @State private var statusMessage: String? = nil
     @State private var lastRawResponse: String? = nil
@@ -60,7 +66,7 @@ struct WorldPane: View {
     @ScaledMetric(relativeTo: .footnote) private var statusSlotHeight: CGFloat = 36
     @ScaledMetric(relativeTo: .footnote) private var statusIconWidth: CGFloat = 16
 
-    private let allEntityKinds: [EntityKind] = [.character, .location, .artifact, .lore]
+    private let allEntityKinds: [EntityKind] = EntityKind.allCases
 
     init(session: ProjectSession) {
         self.session = session
@@ -151,7 +157,7 @@ struct WorldPane: View {
                 auditRefreshTrigger &+= 1
             }
         }
-        .task(id: "\(session.project.id)-\(session.narrativeRevision)-\(auditRefreshTrigger)") {
+        .task(id: auditRefreshKey) {
             await refreshAuditBadge()
         }
         .onDisappear {
@@ -163,6 +169,14 @@ struct WorldPane: View {
     }
 
     // MARK: - 导航栏动作
+
+    private var auditRefreshKey: AuditRefreshKey {
+        AuditRefreshKey(
+            projectID: session.project.id,
+            narrativeRevision: session.narrativeRevision,
+            auditRefreshTrigger: auditRefreshTrigger
+        )
+    }
 
     @ToolbarContentBuilder
     private var worldToolbar: some ToolbarContent {

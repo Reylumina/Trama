@@ -73,14 +73,12 @@ extension ContextOrchestrator {
             }
         guard !offStageCandidates.isEmpty else { return [] }
 
-        let povBlindSpots: [EpistemicBelief] = povCharacterID.map {
-            state.beliefs(for: $0).filter { !$0.knowsSecret }
-        } ?? []
+        let povFilter = POVBlindSpotFilter(povCharacterID: povCharacterID, state: state)
         let entityDocs = offStageCandidates.map {
             makeOffStageEntityDocument(
                 page: $0,
                 state: state,
-                povBlindSpots: povBlindSpots,
+                povFilter: povFilter,
                 domainTerms: domainTerms
             )
         }
@@ -112,13 +110,12 @@ extension ContextOrchestrator {
     private static func makeOffStageEntityDocument(
         page: EntityPage,
         state: NarrativeSnapshot,
-        povBlindSpots: [EpistemicBelief],
+        povFilter: POVBlindSpotFilter,
         domainTerms: Set<String>
     ) -> BM25FEngine.Document<String> {
         let titleText = ([page.name] + page.aliases + page.triggerKeywords).joined(separator: " ")
         let summaryText = ([page.identity, page.summary] + page.hardBoundaries).joined(separator: " ")
-        let factLines = state.facts(for: page.id)
-            .filter { povBlindSpots.isEmpty || !isFactMaskedByPOVBlindSpot($0, page: page, povBlindSpots: povBlindSpots) }
+        let factLines = povFilter.visibleFacts(for: page, in: state)
             .map { "\($0.attribute) \($0.value)" }
         let factsText = (factLines + [page.voiceProfile]).joined(separator: " ")
         return BM25FEngine.Document(

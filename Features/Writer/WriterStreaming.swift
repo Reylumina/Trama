@@ -30,7 +30,8 @@ extension WriterController {
             tools: prepared.tools.isEmpty ? nil : prepared.tools,
             ephemeralTailInstruction: prepared.ephemeralTailInstruction,
             promptCacheKey: prepared.promptCacheKey,
-            extendedCacheTTL: true
+            extendedCacheTTL: true,
+            hasContinuationTailTuple: prepared.hasContinuationTailTuple
         )
 
         // 记录本次实际发出的提示词，供「提示词回看」。
@@ -201,7 +202,9 @@ extension WriterController {
         store: AppStore
     ) async -> [NarrativeToolExecution] {
         let needsBodyPages = calls.contains { $0.functionName == NarrativeReadTools.grepManuscriptName }
-        let materializedState = session.ensureNarrativeState().currentState()
+        let workspace = session.ensureNarrativeState()
+        let materializedState = workspace.currentState()
+        let povCharacterID = workspace.activePOVCharacterID
         let causalLimit = session.payload.continuationAnchor
         let losslessHistory = calls.contains { $0.functionName == NarrativeReadTools.restoreTurnName }
             ? toolHistory
@@ -229,7 +232,8 @@ extension WriterController {
                 causalLimit: causalLimit,
                 materializedState: materializedState,
                 losslessHistory: losslessHistory,
-                bm25Index: cachedBM25
+                bm25Index: cachedBM25,
+                povCharacterID: povCharacterID
             )
             return calls.map { call in
                 if Task.isCancelled {

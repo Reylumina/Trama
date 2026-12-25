@@ -7,6 +7,7 @@ enum ArchiveChecks {
         checkRoundTrip(&failures)
         checkLegacyRejected(&failures)
         checkRestore(&failures)
+        checkMergeSettings(&failures)
         checkLoadSettingsRecoversProviders(&failures)
         return failures
     }
@@ -90,8 +91,56 @@ enum ArchiveChecks {
             let loaded = try files.loadVerifiedFullPayload(project.id)
             expect(loaded.manuscript == payload.manuscript, "存档恢复后正文应保持一致", &failures)
             expect(files.loadProjects().contains(where: { $0.id == project.id }), "存档恢复后应出现在书架列表", &failures)
+            let payloadURL = files.projectDirectory(project.id)
+                .appendingPathComponent("payload.json")
+            if let plain = files.readEncrypted(payloadURL),
+               let stored = try? Archive.jsonDecoder.decode(ProjectPayload.self, from: plain) {
+                expect(stored.manuscript.isEmpty, "恢复后的 payload.json 不应重复保存正文密文", &failures)
+            } else {
+                failures.append("恢复后的 payload.json 无法解密")
+            }
         } catch {
             failures.append("存档恢复失败：\(error.localizedDescription)")
+        }
+    }
+
+    private static func checkMergeSettings(_ failures: inout [String]) {
+        let localProvider = ProviderSetting(kind: .deepseek)
+        var local = AppSettings(providers: [localProvider])
+        local.theme = .dark
+        local.lightPaperTheme = .ochreGazette
+        local.bodyFontSize = 22
+        local.streamByDefault = false
+        local.globalPreset = "LOCAL_PRESET"
+
+        var imported = AppSettings(providers: [])
+        imported.theme = .system
+        imported.lightPaperTheme = .oatPaper
+        imported.bodyFontSize = 18
+        imported.streamByDefault = true
+        imported.globalPreset = "ARCHIVE_PRESET"
+
+        let merged = Archive.mergeSettings(imported, into: local, archivedKeys: ["globalPreset"])
+        expect(merged.providers.map(\.id) == [localProvider.id], "合并后本机 providers 丢失", &failures)
+        expect(merged.theme == .dark, "合并后本机 theme 被覆盖", &failures)
+        expect(merged.lightPaperTheme == .ochreGazette, "合并后本机 lightPaperTheme 被覆盖", &failures)
+        expect(merged.bodyFontSize == 22, "合并后本机 bodyFontSize 被覆盖", &failures)
+        expect(!merged.streamByDefault, "存档未包含的 streamByDefault 应保留本机值", &failures)
+        expect(merged.globalPreset == "ARCHIVE_PRESET", "存档显式包含的 globalPreset 应生效", &failures)
+
+        let backup = Archive.ProjectBackup(
+            project: Project(title: "Muse 合并"),
+            payload: ProjectPayload()
+        )
+        if let data = try? Archive.makeFullArchive(settings: imported, projects: [backup]),
+           let decoded = try? Archive.readFullBackup(data) {
+            expect(
+                decoded.settingsKeyNames.contains("globalPreset"),
+                "settingsKeyNames 应包含存档实际键",
+                &failures
+            )
+        } else {
+            failures.append("全量备份 settingsKeyNames 往返失败")
         }
     }
 

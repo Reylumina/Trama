@@ -35,21 +35,23 @@ struct WorldRequestContext {
 
     static let structuredTaskTemperature: Double = 0.2
 
-    /// 世界任务统一的请求参数：输出预算至少 4096，固定低温采样，截断按 `failOnLength` 处理。
+    /// 结构化世界任务请求：关闭思考、截断即失败，并由调用方按任务指定采样温度。
     ///
     /// 统一调用此处，确保 `maxTokens` 满足大批量 JSON 结构输出需求。
     static func request(
         provider: ProviderSetting,
         messages: [LLMMessage],
-        failOnLength: Bool,
-        thinkingIntent: ThinkingIntent = .inherit
+        failOnLength: Bool = true,
+        thinkingIntent: ThinkingIntent = .disabled,
+        temperature: Double = structuredTaskTemperature,
+        maxTokens: Int = NarrativeConfig.Sync.stageMaxTokens
     ) -> LLMRequest {
         LLMRequest(
             model: provider.resolvedModel,
             messages: messages,
             stream: false,
-            temperature: Self.structuredTaskTemperature,
-            maxTokens: max(provider.maxTokens, 4_096),
+            temperature: temperature,
+            maxTokens: max(provider.maxTokens, maxTokens),
             thinkingIntent: thinkingIntent,
             failOnLength: failOnLength
         )
@@ -71,6 +73,68 @@ struct WorldRequestContext {
                 thinkingIntent: thinkingIntent
             )
         )
+    }
+
+    /// 结构化同步请求统一走退避重试：固定关闭思考、完整输出门控与统一输出预算。
+    func completeStructured(
+        _ messages: [LLMMessage],
+        temperature: Double = Self.structuredTaskTemperature,
+        maxTokens: Int = NarrativeConfig.Sync.stageMaxTokens,
+        maxAttempts: Int = 3
+    ) async throws -> String {
+        let request = Self.request(
+            provider: provider,
+            messages: messages,
+            failOnLength: true,
+            thinkingIntent: .disabled,
+            temperature: temperature,
+            maxTokens: maxTokens
+        )
+        return try await Self.completeWithBackoff(
+            client: client,
+            request: request,
+            maxAttempts: maxAttempts
+        )
+    }
+
+    /// 对 HTTP 429 / 5xx 及瞬态网络错误执行有界指数退避重试，避免长篇同步因单次限流中断。
+    static func completeWithBackoff(
+        client: any LLMClient,
+        request: LLMRequest,
+        maxAttempts: Int = 3
+    ) async throws -> String {
+        var attempt = 0
+        var delayMs = 1_500
+        while true {
+            attempt += 1
+            do {
+                return try await client.complete(request)
+            } catch {
+                if error.isLLMCancellation || attempt >= maxAttempts || !isTransientRetryable(error) {
+                    throw error
+                }
+                try await Task.sleep(for: .milliseconds(delayMs))
+                delayMs = min(delayMs * 2, 12_000)
+            }
+        }
+    }
+
+    private static func isTransientRetryable(_ error: Error) -> Bool {
+        if let llm = error as? LLMError {
+            if case .http(let status, _) = llm {
+                return status == 429 || (500...599).contains(status)
+            }
+            return false
+        }
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed:
+                return true
+            default:
+                return false
+            }
+        }
+        return false
     }
 
     func completeOrThrow(

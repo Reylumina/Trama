@@ -194,12 +194,7 @@ struct WriterComposerBar: View {
 
     private func dismissKeyboard() {
         focused = false
-        UIApplication.shared.sendAction(
-            #selector(UIResponder.resignFirstResponder),
-            to: nil,
-            from: nil,
-            for: nil
-        )
+        KeyboardSupport.dismiss()
     }
 }
 

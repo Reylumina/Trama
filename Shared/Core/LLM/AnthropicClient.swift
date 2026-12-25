@@ -70,147 +70,128 @@ final class AnthropicClient: LLMClient {
         provider: ProviderSetting
     ) -> Data {
         let systemText = request.messages
-            .filter { $0.role == "system" }
+            .filter { $0.role == .system }
             .map(\.content)
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .joined(separator: "\n\n")
 
         var chatMessages = encodeAnthropicMessages(from: request.messages)
         var mappedTools = encodeTools(from: request.tools)
-
-        var body: [String: Any] = [
-            "model": request.model,
-            "max_tokens": max(1, request.maxTokens),
-            "messages": chatMessages,
-            "stream": request.stream,
-        ]
-        applyCacheBreakpoints(
-            to: &body,
-            chatMessages: &chatMessages,
-            mappedTools: &mappedTools,
-            systemText: systemText,
-            request: request,
-            provider: provider
-        )
-        applyThinkingConfig(to: &body, request: request, provider: provider)
-        // anthropic-version 2026-10-21 起移除 temperature / top_p / top_k，不再发送。
-        if !mappedTools.isEmpty {
-            body["tools"] = mappedTools
-            applyToolChoice(to: &body, request: request)
-        }
-        return (try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])) ?? Data()
-    }
-
-    private static func applyCacheBreakpoints(
-        to body: inout [String: Any],
-        chatMessages: inout [[String: Any]],
-        mappedTools: inout [[String: Any]],
-        systemText: String,
-        request: LLMRequest,
-        provider: ProviderSetting
-    ) {
-        let cacheThreshold = Self.minimumCacheTokens
         let cacheControl = Self.cacheControl(for: request, provider: provider)
+        let cacheThreshold = Self.minimumCacheTokens
         let systemTokens = systemText.isEmpty ? 0 : TokenEstimator.estimate(systemText)
-        if !systemText.isEmpty {
-            // Anthropic 默认不自动缓存；system 达到 512 tokens 门槛时显式挂 ephemeral 断点。
-            if systemTokens >= cacheThreshold {
-                body["system"] = [[
-                    "type": "text",
-                    "text": systemText,
-                    "cache_control": cacheControl,
-                ]]
-            } else {
-                body["system"] = systemText
-            }
+        let toolsTokens = estimateToolsTokens(mappedTools)
+
+        // Anthropic 默认不自动缓存；system 达到 512 tokens 门槛时显式挂 ephemeral 断点。
+        let system: AnthropicSystemContent?
+        if systemText.isEmpty {
+            system = nil
+        } else if systemTokens >= cacheThreshold {
+            system = .blocks([
+                AnthropicTextBlock(
+                    type: "text",
+                    text: systemText,
+                    cache_control: cacheControl
+                ),
+            ])
+        } else {
+            system = .text(systemText)
         }
 
-        let toolsTokens = estimateToolsTokens(mappedTools)
         if !mappedTools.isEmpty, (systemTokens + toolsTokens) >= cacheThreshold {
-            mappedTools[mappedTools.count - 1]["cache_control"] = cacheControl
+            mappedTools[mappedTools.count - 1].cache_control = cacheControl
         }
 
         // 第二缓存断点挂在动态尾部工作区之前最后一条稳定的 assistant 历史消息上：
-        // 若尾部存在断流续写三元组 [user, assistant(fragment), user(continueLastFragment)]，
-        // 跳过整个三元组，避免把缓存断点错挂在动态工作区之后。
-        let stableSearchEnd = stableHistorySearchEnd(for: chatMessages)
-        guard stableSearchEnd > 0,
-              let breakpointIdx = chatMessages[..<stableSearchEnd].lastIndex(where: {
-                  ($0["role"] as? String) == "assistant"
-              }) else {
-            return
+        // 若尾部存在断流续写三元组，跳过整个三元组，避免把缓存断点错挂在动态工作区之后。
+        let stableSearchEnd = stableHistorySearchEnd(
+            for: chatMessages,
+            hasContinuationTailTuple: request.hasContinuationTailTuple
+        )
+        if stableSearchEnd > 0,
+           let breakpointIdx = chatMessages[..<stableSearchEnd].lastIndex(where: { $0.role == "assistant" }) {
+            let historyPrefixTokens = chatMessages[...breakpointIdx].reduce(0) { sum, message in
+                sum + estimateMessageContentTokens(message.content)
+            }
+            if (systemTokens + toolsTokens + historyPrefixTokens) >= cacheThreshold {
+                chatMessages[breakpointIdx].content = attachCacheControl(
+                    cacheControl,
+                    to: chatMessages[breakpointIdx].content
+                )
+            }
         }
-        let historyPrefixTokens = chatMessages[...breakpointIdx].reduce(0) { sum, msg in
-            sum + estimateMessageContentTokens(msg["content"])
+
+        // Anthropic 不允许在强制 tool_choice 时开启 thinking。
+        let resolved = request.resolveThinking(for: provider)
+        var thinking: AnthropicThinking?
+        var outputConfig: AnthropicOutputConfig?
+        if resolved.isEnabled {
+            switch resolved.wireFormat {
+            case .anthropicAdaptive:
+                thinking = AnthropicThinking(type: "adaptive")
+                outputConfig = AnthropicOutputConfig(effort: resolved.wireEffort)
+            case .anthropicEffortOnly:
+                outputConfig = AnthropicOutputConfig(effort: resolved.wireEffort)
+            case .anthropicEnabledToggle:
+                thinking = AnthropicThinking(type: "enabled")
+            default:
+                break
+            }
         }
-        guard (systemTokens + toolsTokens + historyPrefixTokens) >= cacheThreshold else {
-            return
-        }
-        attachCacheControl(cacheControl, toMessageAt: breakpointIdx, in: &chatMessages)
-        body["messages"] = chatMessages
+
+        // anthropic-version 2026-10-21 起移除 temperature / top_p / top_k，不再发送。
+        let body = AnthropicRequestBody(
+            model: request.model,
+            max_tokens: max(1, request.maxTokens),
+            messages: chatMessages,
+            stream: request.stream,
+            system: system,
+            tools: mappedTools.isEmpty ? nil : mappedTools,
+            tool_choice: mappedTools.isEmpty ? nil : makeToolChoice(for: request),
+            thinking: thinking,
+            output_config: outputConfig
+        )
+        return LLMWireJSON.encode(body)
     }
 
-    private static func stableHistorySearchEnd(for chatMessages: [[String: Any]]) -> Int {
+    private static func stableHistorySearchEnd(
+        for chatMessages: [AnthropicMessage],
+        hasContinuationTailTuple: Bool
+    ) -> Int {
         guard chatMessages.count >= 3 else { return max(0, chatMessages.count - 1) }
-        let last = chatMessages.count - 1
-        let isContinueTuple = (chatMessages[last]["role"] as? String) == "user"
-            && (chatMessages[last]["content"] as? String) == PromptLibrary.continueLastFragmentInstruction
-            && (chatMessages[last - 1]["role"] as? String) == "assistant"
-            && (chatMessages[last - 2]["role"] as? String) == "user"
-        return isContinueTuple ? chatMessages.count - 3 : last
+        return hasContinuationTailTuple ? chatMessages.count - 3 : chatMessages.count - 1
     }
 
     private static func attachCacheControl(
-        _ cacheControl: [String: Any],
-        toMessageAt index: Int,
-        in chatMessages: inout [[String: Any]]
-    ) {
-        if let text = chatMessages[index]["content"] as? String {
-            chatMessages[index]["content"] = [[
-                "type": "text",
-                "text": text,
-                "cache_control": cacheControl,
-            ]]
-        } else if var blocks = chatMessages[index]["content"] as? [[String: Any]], !blocks.isEmpty {
-            blocks[blocks.count - 1]["cache_control"] = cacheControl
-            chatMessages[index]["content"] = blocks
+        _ cacheControl: AnthropicCacheControl,
+        to content: AnthropicMessageContent
+    ) -> AnthropicMessageContent {
+        switch content {
+        case .text(let text):
+            return .blocks([.text(text: text, cacheControl: cacheControl)])
+        case .blocks(var blocks):
+            guard !blocks.isEmpty else { return content }
+            blocks[blocks.count - 1] = blocks[blocks.count - 1].attachingCacheControl(cacheControl)
+            return .blocks(blocks)
         }
     }
 
-    private static func applyThinkingConfig(
-        to body: inout [String: Any],
-        request: LLMRequest,
-        provider: ProviderSetting
-    ) {
-        // Anthropic 不允许在强制 tool_choice 时开启 thinking。
-        let resolved = request.resolveThinking(for: provider)
-        guard resolved.isEnabled else { return }
-        switch resolved.wireFormat {
-        case .anthropicAdaptive:
-            body["thinking"] = ["type": "adaptive"]
-            body["output_config"] = ["effort": resolved.wireEffort]
-        case .anthropicEffortOnly:
-            body["output_config"] = ["effort": resolved.wireEffort]
-        case .anthropicEnabledToggle:
-            body["thinking"] = ["type": "enabled"]
-        default:
-            break
-        }
-    }
-
-    private static func applyToolChoice(
-        to body: inout [String: Any],
-        request: LLMRequest
-    ) {
+    private static func makeToolChoice(for request: LLMRequest) -> AnthropicToolChoice? {
         if let toolChoiceName = request.toolChoiceName, !toolChoiceName.isEmpty {
-            var choice: [String: Any] = ["type": "tool", "name": toolChoiceName]
-            if request.parallelToolCalls == false {
-                choice["disable_parallel_tool_use"] = true
-            }
-            body["tool_choice"] = choice
-        } else if request.parallelToolCalls == false {
-            body["tool_choice"] = ["type": "auto", "disable_parallel_tool_use": true]
+            return AnthropicToolChoice(
+                type: "tool",
+                name: toolChoiceName,
+                disable_parallel_tool_use: request.parallelToolCalls == false ? true : nil
+            )
         }
+        if request.parallelToolCalls == false {
+            return AnthropicToolChoice(
+                type: "auto",
+                name: nil,
+                disable_parallel_tool_use: true
+            )
+        }
+        return nil
     }
 
     // MARK: - 流式
@@ -453,8 +434,7 @@ final class AnthropicClient: LLMClient {
             .joined()
         let toolCalls: [LLMToolCall] = (decoded.content ?? []).compactMap { block in
             guard block.type == "tool_use", let name = block.name else { return nil }
-            let argsData = (try? JSONSerialization.data(withJSONObject: block.inputObject ?? [:])) ?? Data()
-            let args = String(data: argsData, encoding: .utf8) ?? "{}"
+            let args = block.input?.jsonString() ?? "{}"
             return LLMToolCall(id: block.id ?? "", functionName: name, arguments: args)
         }
         let hasPayload = !outputText.isEmpty
@@ -462,28 +442,19 @@ final class AnthropicClient: LLMClient {
             || !toolCalls.isEmpty
             || promptTokens > 0
             || completionTokens > 0
-        let cachedReadTokens = u?.cache_read_input_tokens ?? 0
-        let record = LLMTokenUsage.resolveRecord(
+        LLMTokenUsage.recordAndReport(
+            providerKind: provider.kind.rawValue,
             reportedPrompt: promptTokens,
             reportedCompletion: completionTokens,
             reportedTotal: nil,
-            reportedCached: cachedReadTokens,
+            reportedCached: u?.cache_read_input_tokens ?? 0,
             request: req,
             outputText: outputText,
             reasoningText: reasoningText,
             toolCalls: toolCalls,
-            emittedAnything: hasPayload
+            emittedAnything: hasPayload,
+            onUsage: onUsage
         )
-        if promptTokens > 0 {
-            LLMTokenUsage.recordCacheObservation(
-                provider: provider.kind.rawValue,
-                promptTokens: promptTokens,
-                cachedTokens: cachedReadTokens
-            )
-        }
-        if record.totalTokens > 0 {
-            onUsage?(record)
-        }
         return decoded
     }
 

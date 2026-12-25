@@ -62,9 +62,8 @@ enum ManuscriptSyncEngine {
         let length = ns.length
         guard length > 0 else { return [] }
 
-        var cursor = max(0, startUTF16)
+        var cursor = UTF16Boundary.alignComposedBackward(startUTF16, in: ns)
         guard cursor < length else { return [] }
-        cursor = ns.rangeOfComposedCharacterSequence(at: cursor).location
 
         let safeTarget = max(1, targetChunkUTF16)
         let safeOverlap = max(0, contextOverlapUTF16)
@@ -97,9 +96,7 @@ enum ManuscriptSyncEngine {
         targetChunkUTF16: Int
     ) -> Int {
         guard length - cursor > targetChunkUTF16 else { return length }
-        let rawMaxEnd = min(length, cursor + targetChunkUTF16)
-        let composed = ns.rangeOfComposedCharacterSequence(at: max(cursor, rawMaxEnd - 1))
-        let safeMaxEnd = min(length, max(cursor + 1, composed.location + composed.length))
+        let safeMaxEnd = UTF16Boundary.alignComposedEnd(cursor + targetChunkUTF16, in: ns, minEnd: cursor + 1)
         let minBoundary = min(
             safeMaxEnd,
             cursor + Int(Double(targetChunkUTF16) * NarrativeConfig.Sync.chunkMinBoundaryRatio)
@@ -122,8 +119,7 @@ enum ManuscriptSyncEngine {
         overlapUTF16: Int
     ) -> String {
         guard cursor > 0, overlapUTF16 > 0 else { return "" }
-        let rawLeadStart = max(0, cursor - overlapUTF16)
-        var safeLeadStart = ns.rangeOfComposedCharacterSequence(at: rawLeadStart).location
+        var safeLeadStart = UTF16Boundary.alignComposedBackward(cursor - overlapUTF16, in: ns)
         // 若回溯起点不在文首，尽量对齐到其后首个换行符，避免从句中截断前情。
         if safeLeadStart > 0 {
             let alignRange = NSRange(
@@ -148,18 +144,13 @@ enum ManuscriptSyncEngine {
         targetChunkUTF16: Int = 3_500,
         onProgress: (@MainActor (ManuscriptSyncProgress) -> Void)? = nil
     ) async throws -> ManuscriptSyncResult {
-        guard let provider = store.narrativeSyncProvider else {
-            throw LLMError.notConfigured
-        }
-        let client = try store.clientForNarrativeSync()
+        let context = try WorldRequestContext.makeForNarrativeSync(store: store)
 
         let projectID = session.project.id
-        return try await CommitCoordinator.withProjectSyncLock(projectID: projectID) {
+        return try await NarrativeSyncGate.shared.withLock(projectID: projectID) {
             try await syncManuscriptLocked(
                 session: session,
-                store: store,
-                provider: provider,
-                client: client,
+                context: context,
                 rescanFromStart: rescanFromStart,
                 targetChunkUTF16: targetChunkUTF16,
                 onProgress: onProgress
@@ -186,7 +177,7 @@ enum ManuscriptSyncEngine {
     private static func resetWorkspaceForFullRescan(_ workspace: inout NarrativeState) {
         workspace.syncedManuscriptUTF16Offset = 0
         // 仅清理未挂接非同步子节点的老旧同步节点，防止重扫全书时重复堆叠剧情线。
-        let isSyncNode: (PlotNode) -> Bool = { $0.id.hasPrefix("sync_") }
+        let isSyncNode: (PlotNode) -> Bool = { $0.origin == .manuscriptSync }
         let prunableSyncIDs = Set(
             workspace.storyGraph.nodes.values
                 .filter { node in
@@ -230,9 +221,7 @@ enum ManuscriptSyncEngine {
 
     private static func syncManuscriptLocked(
         session: ProjectSession,
-        store: AppStore,
-        provider: ProviderSetting,
-        client: any LLMClient,
+        context: WorldRequestContext,
         rescanFromStart: Bool,
         targetChunkUTF16: Int,
         onProgress: (@MainActor (ManuscriptSyncProgress) -> Void)?
@@ -272,8 +261,7 @@ enum ManuscriptSyncEngine {
                 index: index,
                 totalCount: chunks.count,
                 session: session,
-                provider: provider,
-                client: client,
+                context: context,
                 pageSize: pageSize,
                 metrics: &metrics,
                 onProgress: onProgress
@@ -285,9 +273,7 @@ enum ManuscriptSyncEngine {
             fullUTF16Length: fullUTF16Length,
             metrics: &metrics,
             session: session,
-            store: store,
-            provider: provider,
-            client: client,
+            context: context,
             onProgress: onProgress
         )
     }
@@ -297,8 +283,7 @@ enum ManuscriptSyncEngine {
         index: Int,
         totalCount: Int,
         session: ProjectSession,
-        provider: ProviderSetting,
-        client: any LLMClient,
+        context: WorldRequestContext,
         pageSize: Int,
         metrics: inout ChunkSyncMetrics,
         onProgress: (@MainActor (ManuscriptSyncProgress) -> Void)?
@@ -321,8 +306,7 @@ enum ManuscriptSyncEngine {
             nodeID: nodeID,
             pageIndex: pageIndex,
             session: session,
-            provider: provider,
-            client: client
+            context: context
         )
 
         onProgress?(
@@ -338,8 +322,7 @@ enum ManuscriptSyncEngine {
         let stage2PayloadAndRaw = try await runStage2PlotExtraction(
             chunk: chunk,
             workingWorkspace: stage1.workingWorkspace,
-            provider: provider,
-            client: client
+            context: context
         )
 
         let chunkCounts = try commitSyncedChunkNode(
@@ -380,8 +363,7 @@ enum ManuscriptSyncEngine {
         nodeID: String,
         pageIndex: Int,
         session: ProjectSession,
-        provider: ProviderSetting,
-        client: any LLMClient
+        context: WorldRequestContext
     ) async throws -> Stage1Output {
         let workspace = session.ensureNarrativeState()
         let stateBefore = workspace.currentState()
@@ -395,16 +377,10 @@ enum ManuscriptSyncEngine {
             existingFactsByEntity: snapshotBefore.factsByEntity,
             includeFacts: true
         )
-        let stage1Request = LLMRequest(
-            model: provider.resolvedModel,
-            messages: stage1Payload.messages,
-            stream: false,
-            temperature: CommitCoordinator.deltaExtractionTemperature,
-            maxTokens: max(provider.maxTokens, NarrativeConfig.Sync.stageMaxTokens),
-            thinkingIntent: .disabled,
-            failOnLength: true
+        let rawStage1 = try await context.completeStructured(
+            stage1Payload.messages,
+            temperature: NarrativeConfig.Sync.deltaTemperature
         )
-        let rawStage1 = try await completeWithBackoff(client: client, request: stage1Request)
         try Task.checkCancellation()
 
         var workingWorkspace = session.ensureNarrativeState()
@@ -438,8 +414,7 @@ enum ManuscriptSyncEngine {
     private static func runStage2PlotExtraction(
         chunk: ManuscriptSyncChunk,
         workingWorkspace: NarrativeState,
-        provider: ProviderSetting,
-        client: any LLMClient
+        context: WorldRequestContext
     ) async throws -> (raw: String, mapping: EntityResolver.ExtractionIDMapping) {
         let stage2Snapshot = workingWorkspace.extractionSnapshot()
         let stage2Payload = DeltaExtractor.buildPlotExtractionPayload(
@@ -451,16 +426,10 @@ enum ManuscriptSyncEngine {
             activeEvents: stage2Snapshot.activeEvents,
             recentResolvedEvents: stage2Snapshot.recentResolvedEvents
         )
-        let stage2Request = LLMRequest(
-            model: provider.resolvedModel,
-            messages: stage2Payload.messages,
-            stream: false,
-            temperature: CommitCoordinator.deltaExtractionTemperature,
-            maxTokens: max(provider.maxTokens, NarrativeConfig.Sync.stageMaxTokens),
-            thinkingIntent: .disabled,
-            failOnLength: true
+        let rawStage2 = try await context.completeStructured(
+            stage2Payload.messages,
+            temperature: NarrativeConfig.Sync.deltaTemperature
         )
-        let rawStage2 = try await completeWithBackoff(client: client, request: stage2Request)
         try Task.checkCancellation()
         return (raw: rawStage2, mapping: stage2Payload.mapping)
     }
@@ -557,6 +526,7 @@ enum ManuscriptSyncEngine {
         let node = PlotNode(
             id: nodeID,
             parentID: finalWorkspace.storyGraph.headNodeID,
+            origin: .manuscriptSync,
             summary: summaryText,
             manuscriptAnchor: anchor,
             sourceMessageID: nil,

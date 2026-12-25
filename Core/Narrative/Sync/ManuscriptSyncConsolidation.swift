@@ -7,9 +7,7 @@ extension ManuscriptSyncEngine {
         fullUTF16Length: Int,
         metrics: inout ChunkSyncMetrics,
         session: ProjectSession,
-        store: AppStore,
-        provider: ProviderSetting,
-        client: any LLMClient,
+        context: WorldRequestContext,
         onProgress: (@MainActor (ManuscriptSyncProgress) -> Void)?
     ) async -> ManuscriptSyncResult {
         if !metrics.newlyCreatedEntityIDs.isEmpty {
@@ -26,19 +24,15 @@ extension ManuscriptSyncEngine {
         }
         let removedDuplicates = await deduplicateNewlyCreatedEntities(
             candidateIDs: metrics.newlyCreatedEntityIDs,
-            client: client,
-            provider: provider,
-            session: session,
-            store: store
+            context: context,
+            session: session
         )
         metrics.entitiesAdded = max(0, metrics.entitiesAdded - removedDuplicates)
 
         await consolidateTouchedEntitiesIfNeeded(
             touchCounts: metrics.entityTouchCounts,
-            client: client,
-            provider: provider,
+            context: context,
             session: session,
-            store: store,
             progress: ManuscriptSyncProgress(
                 completedChunks: chunksCount,
                 totalChunks: max(chunksCount, 1),
@@ -56,9 +50,8 @@ extension ManuscriptSyncEngine {
             session.noteNarrativeStateUpdated(tailWorkspace)
         }
 
-        await CommitCoordinator.consolidatePyramidIfNeeded(
-            client: client,
-            provider: provider,
+        await PyramidConsolidator.consolidatePyramidIfNeeded(
+            context: context,
             session: session
         )
 
@@ -73,10 +66,8 @@ extension ManuscriptSyncEngine {
 
     private static func deduplicateNewlyCreatedEntities(
         candidateIDs: [String],
-        client: any LLMClient,
-        provider: ProviderSetting,
-        session: ProjectSession,
-        store: AppStore
+        context: WorldRequestContext,
+        session: ProjectSession
     ) async -> Int {
         let uniqueCandidateIDs = EntityResolver.deduplicatedNonEmptyStrings(candidateIDs)
         guard !uniqueCandidateIDs.isEmpty else { return 0 }
@@ -102,18 +93,12 @@ extension ManuscriptSyncEngine {
                 continue
             }
 
-            let request = LLMRequest(
-                model: provider.resolvedModel,
-                messages: payload.messages,
-                stream: false,
-                temperature: NarrativeConfig.Sync.dedupeTemperature,
-                maxTokens: max(provider.maxTokens, NarrativeConfig.Sync.dedupeMaxTokens),
-                thinkingIntent: .disabled,
-                failOnLength: true
-            )
             let raw: String
             do {
-                raw = try await completeWithBackoff(client: client, request: request)
+                raw = try await context.completeStructured(
+                    payload.messages,
+                    temperature: NarrativeConfig.Sync.dedupeTemperature
+                )
             } catch {
                 if error.isLLMCancellation { break }
                 continue
@@ -160,10 +145,8 @@ extension ManuscriptSyncEngine {
     /// 以头节点账本修订补丁落盘，不新增剧情节点，仅更新档案与近况（`episodicEvents` 为空）。
     private static func consolidateTouchedEntitiesIfNeeded(
         touchCounts: [String: Int],
-        client: any LLMClient,
-        provider: ProviderSetting,
+        context: WorldRequestContext,
         session: ProjectSession,
-        store: AppStore,
         progress: ManuscriptSyncProgress,
         onProgress: (@MainActor @Sendable (ManuscriptSyncProgress) -> Void)?
     ) async {
@@ -174,7 +157,7 @@ extension ManuscriptSyncEngine {
             pages: snapshot.knownEntities.filter { !$0.isLocked },
             factsByEntity: snapshot.factsByEntity,
             touchCounts: touchCounts,
-            limit: 12
+            limit: NarrativeConfig.EntityPromptQuota.consolidationEntities
         )
         let factsByEntity = snapshot.factsByEntity
         guard !targets.isEmpty else { return }
@@ -185,18 +168,12 @@ extension ManuscriptSyncEngine {
             pages: targets,
             factsByEntity: factsByEntity
         )
-        let request = LLMRequest(
-            model: provider.resolvedModel,
-            messages: payload.messages,
-            stream: false,
-            temperature: NarrativeConfig.Sync.dedupeTemperature,
-            maxTokens: max(provider.maxTokens, NarrativeConfig.Sync.stageMaxTokens),
-            thinkingIntent: .disabled,
-            failOnLength: true
-        )
         let raw: String
         do {
-            raw = try await completeWithBackoff(client: client, request: request)
+            raw = try await context.completeStructured(
+                payload.messages,
+                temperature: NarrativeConfig.Sync.dedupeTemperature
+            )
         } catch {
             return
         }
@@ -217,45 +194,5 @@ extension ManuscriptSyncEngine {
         if (try? latestWorkspace.amendHeadLedger(consolidationDelta)) != nil {
             session.noteNarrativeStateUpdated(latestWorkspace)
         }
-    }
-
-    /// 对 HTTP 429 / 5xx 及瞬态网络错误执行有界指数退避重试，避免长篇同步因单次限流中断。
-    static func completeWithBackoff(
-        client: any LLMClient,
-        request: LLMRequest,
-        maxAttempts: Int = 3
-    ) async throws -> String {
-        var attempt = 0
-        var delayMs = 1_500
-        while true {
-            attempt += 1
-            do {
-                return try await client.complete(request)
-            } catch {
-                if error.isLLMCancellation || attempt >= maxAttempts || !isTransientRetryable(error) {
-                    throw error
-                }
-                try await Task.sleep(for: .milliseconds(delayMs))
-                delayMs = min(delayMs * 2, 12_000)
-            }
-        }
-    }
-
-    private static func isTransientRetryable(_ error: Error) -> Bool {
-        if let llm = error as? LLMError {
-            if case .http(let status, _) = llm {
-                return status == 429 || (500...599).contains(status)
-            }
-            return false
-        }
-        if let urlError = error as? URLError {
-            switch urlError.code {
-            case .timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed:
-                return true
-            default:
-                return false
-            }
-        }
-        return false
     }
 }

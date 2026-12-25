@@ -13,6 +13,14 @@ enum PromptLibrary {
     不暴露思维链，不捏造资料，不把不确定信息伪装成事实，不输出没有帮助的固定流程或工作清单。
     """
 
+    /// 存在全局预设时，内置自由写作基础规范的替代正文：格式与流程以全局预设为准。
+    static let freeWritingAgentBaseWithGlobalPreset = """
+    适用：所有写作、续写、润色、重写和相关讨论。
+    直接理解自然语言意图。写作结果只作为聊天候选，不把正文写入当成模型已经执行的动作；由用户决定是否编辑或追加。
+    只依据本次请求明确提供的资料，不假装已搜索本机文件或调用工具。讨论问题就回答问题，用户要求写作时再输出正文。
+    不暴露思维链，不捏造资料，不把不确定信息伪装成事实；若全局预设规定了格式或流程，以全局预设为准。
+    """
+
     static let skillBlockTemplate = """
     # {{技能名}}
     {{技能内容}}
@@ -111,43 +119,47 @@ enum PromptLibrary {
         }
     }
 
+    private struct CorpusRequestFragment: Encodable {
+        let source: String
+        let text: String
+    }
+
+    private struct CorpusRequestPayload: Encodable {
+        let rules: String
+        let categories: [String]
+        let fragments: [CorpusRequestFragment]
+    }
+
     static func corpusRequestBody(
         rules: String?,
         categories: [String],
         fragments: [String]
     ) -> String {
-        let rule: String
-        if let rules, !rules.isEmpty { rule = rules } else { rule = corpusDefaultRules }
-        var rows: [String] = []
-        for (index, fragment) in fragments.enumerated() {
-            rows.append(
-                "{\"source\": \"C" + String(index) + "\", \"text\": " + jsonString(fragment) + "}"
-            )
+        let rule = (rules?.isEmpty == false) ? rules! : corpusDefaultRules
+        let payload = CorpusRequestPayload(
+            rules: rule,
+            categories: categories,
+            fragments: fragments.enumerated().map { index, fragment in
+                CorpusRequestFragment(source: "C\(index)", text: fragment)
+            }
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        guard let data = try? encoder.encode(payload),
+              let text = String(data: data, encoding: .utf8) else {
+            return "{}"
         }
-        let categoryList = categories.map(jsonString).joined(separator: ", ")
-        return "{\"rules\": " + jsonString(rule)
-            + ", \"categories\": [" + categoryList + "]"
-            + ", \"fragments\": [" + rows.joined(separator: ", ") + "]}"
+        return text
     }
 
     static func jsonString(_ value: String) -> String {
-        var out = "\""
-        for scalar in value.unicodeScalars {
-            switch scalar.value {
-            case 0x22: out += "\\\""
-            case 0x5C: out += "\\\\"
-            case 0x0A: out += "\\n"
-            case 0x0D: out += "\\r"
-            case 0x09: out += "\\t"
-            default:
-                if scalar.value < 0x20 {
-                    out += String(format: "\\u%04x", scalar.value)
-                } else {
-                    out.unicodeScalars.append(scalar)
-                }
-            }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        guard let data = try? encoder.encode(value),
+              let text = String(data: data, encoding: .utf8) else {
+            return "\"\""
         }
-        return out + "\""
+        return text
     }
 }
 

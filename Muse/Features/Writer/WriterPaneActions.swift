@@ -250,12 +250,7 @@ extension WriterPane {
 
     func dismissKeyboard() {
         composer.dismissRequest += 1
-        UIApplication.shared.sendAction(
-            #selector(UIResponder.resignFirstResponder),
-            to: nil,
-            from: nil,
-            for: nil
-        )
+        KeyboardSupport.dismiss()
     }
 
     // MARK: - 消息动作与多选
@@ -277,7 +272,7 @@ extension WriterPane {
             restoredInstruction = true
         }
         session.rollbackToMessage(messages[cutIndex].id)
-        store.toast = restoredInstruction
+        store.showToast(restoredInstruction)
             ? "已回退指令，指令已放回输入框"
             : "已删除此气泡及后续对话"
     }

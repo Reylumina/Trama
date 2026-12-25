@@ -1,6 +1,26 @@
 import Foundation
 import UIKit
 
+/// 共享写作控制逻辑依赖的宿主状态与取消入口。
+@MainActor
+protocol WriterStreamingHost: AnyObject {
+    var isGenerating: Bool { get set }
+    var streamingMessageID: String? { get set }
+    var streamingText: String { get set }
+    var streamingCharacterCount: Int { get set }
+    var streamingReasoning: String? { get set }
+    var isPreparing: Bool { get set }
+    var prepareTask: Task<Void, Never>? { get set }
+    var prepareGeneration: Int { get set }
+    var task: Task<Void, Never>? { get set }
+    var stopRequested: Bool { get set }
+    var budgetAlert: WriterController.BudgetAlert? { get set }
+    var instructionToRestore: String? { get set }
+    var suspended: WriterController.SuspendedSend? { get set }
+
+    func cancelPrepareAssembly()
+}
+
 /// 双端共用的写作台预算控制、取消收尾、挂起发送与公共查询。
 @MainActor
 extension WriterController {

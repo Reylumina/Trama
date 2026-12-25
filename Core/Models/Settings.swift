@@ -2,24 +2,26 @@ import Foundation
 
 /// 全局设置。落盘到 `Application Support/Trama/settings.json`。
 struct AppSettings: Codable {
-    var providers: [ProviderSetting]
-    var activeProviderID: String
+    /// 外部备份缺少 `providers` 时解成空数组，由 `Archive.mergeSettings` 保留本机列表，
+    /// 避免生成新 UUID 导致 Keychain 中已存 API Key 失配。
+    @DefaultEmptyArray<ProviderSetting> var providers: [ProviderSetting]
+    @DefaultEmptyString var activeProviderID: String
     /// 语料收集库开关：控制写作上下文是否注入语料文风范例。
-    var corpusEnabled: Bool
+    @DefaultFalse var corpusEnabled: Bool
     /// 关闭流式时走一次性请求。
-    var streamByDefault: Bool
+    @DefaultTrue var streamByDefault: Bool
     /// 宇宙层：跨项目共享的设定。
-    var universeEntries: [UniverseEntry]
+    @DefaultEmptyArray<UniverseEntry> var universeEntries: [UniverseEntry]
     /// 当前书项目启用的宇宙条目集合（单项目配置保存在 ProjectPayload 中，
     /// 此处存储全局启用的默认集合）。
-    var enabledUniverseEntryIDs: [String]
+    @DefaultEmptyArray<String> var enabledUniverseEntryIDs: [String]
 
     // MARK: 提示词集成管理器
 
     /// 全局预设。正文原样注入，不加任何前后缀。
-    var globalPreset: String
+    @DefaultEmptyString var globalPreset: String
     /// 去 AI 味规则。渲染成「用户确认的写作偏好：\n<内容>」。
-    var aiFlavorRules: String
+    @Default<AIFlavorRulesDefault> var aiFlavorRules: String
     /// 出厂默认去 AI 味规则。
     static let defaultAIFlavorRules: String = """
     去AI味约束
@@ -30,28 +32,28 @@ struct AppSettings: Codable {
     5. 心理：避免“他感到一阵复杂的情绪”“空气仿佛凝固了”等抽离画面的总结式旁白，以具体举动、感官细节与即时反应呈现内心变化。
     """
     /// 是否在提示词末尾注入「尾段风格锚定」，强化全局预设与文风约束。
-    var reinforceStyleAtTail: Bool
+    @DefaultTrue var reinforceStyleAtTail: Bool
     /// 采纳正文后是否在后台静默运行 Sleep-Time 状态与伏笔同步子 Agent。
-    var sleepTimeStateSync: Bool
+    @DefaultTrue var sleepTimeStateSync: Bool
     /// 后台检测到换场或叙事层切换时，自动收起前场正文与旧气泡（保留本地历史并可一键还原）。
-    var autoSceneContextPruning: Bool
+    @DefaultTrue var autoSceneContextPruning: Bool
     /// 历史思维链回灌策略。
-    var reasoningContextPolicy: ReasoningContextPolicy
+    @Default<ReasoningPolicyDefault> var reasoningContextPolicy: ReasoningContextPolicy
     /// 是否允许写作时调用只读查前文工具（实验项；默认关闭，由本地 BM25F 预检直出）。
-    var enableWriterReadOnlyTools: Bool
+    @DefaultFalse var enableWriterReadOnlyTools: Bool
     /// 技能列表。启用的每条渲染成 `# <技能名>\n<内容>`。
-    var skills: [Skill]
+    @Default<SkillsDefault> var skills: [Skill]
     /// 语料收集库列表（平铺多库结构）。
-    var corpusLibraries: [CorpusLibrary]
+    @DefaultEmptyArray<CorpusLibrary> var corpusLibraries: [CorpusLibrary]
 
     // MARK: 外观
 
     /// 主题。设置页用 `.preferredColorScheme` 立刻生效。
-    var theme: AppTheme
+    @Default<AppThemeDefault> var theme: AppTheme
     /// 浅色纸感杂志主题（同时联动暗黑策展深色态的暖墨与印章强调色）。
-    var lightPaperTheme: LightPaperTheme
+    @Default<LightPaperThemeDefault> var lightPaperTheme: LightPaperTheme
     /// 正文字号（pt）。写作台、阅读页渲染正文时读它；设置页负责写入和预览。
-    var bodyFontSize: Double
+    @Default<BodyFontSizeDefault> var bodyFontSize: Double
 
     // MARK: 长上下文预算
 
@@ -61,25 +63,57 @@ struct AppSettings: Codable {
 
     /// 上下文窗口大小（token）。默认按 `TokenEstimator.contextWindow(for:)` 的
     /// 估计值；用户改过就以这里的值为准。
-    var contextWindowTokens: Int
+    @DefaultZero var contextWindowTokens: Int
     /// 输入预算（token），出厂 32768。
-    var inputBudgetTokens: Int
+    @Default<InputBudgetDefault> var inputBudgetTokens: Int
     /// 给输出预留的 token。预算 = 窗口 − 预留 − 安全余量。
-    var reservedOutputTokens: Int
+    @Default<ReservedOutputDefault> var reservedOutputTokens: Int
 
     // MARK: 界面
 
     /// 把界面动画限制到 60 帧（省电、降发热）。
-    var limitAnimationFrameRate: Bool
+    @DefaultFalse var limitAnimationFrameRate: Bool
     /// 触感反馈。
-    var hapticsEnabled: Bool
+    @DefaultTrue var hapticsEnabled: Bool
 
     // MARK: 用量
 
     /// 累计 token 消耗（估算）。
-    var tokenUsageTotal: Int
+    @DefaultZero var tokenUsageTotal: Int
     /// 「世界更新模型」：为自动世界更新与档案提取单独指定供应方，留空则复用当前供应方。
-    var narrativeSyncProviderID: String
+    @DefaultEmptyString var narrativeSyncProviderID: String
+
+    enum AIFlavorRulesDefault: DefaultValueProvider {
+        static let defaultValue = AppSettings.defaultAIFlavorRules
+    }
+
+    enum ReasoningPolicyDefault: DefaultValueProvider {
+        static let defaultValue: ReasoningContextPolicy = .none
+    }
+
+    enum SkillsDefault: DefaultValueProvider {
+        static var defaultValue: [Skill] { Skill.defaults }
+    }
+
+    enum AppThemeDefault: DefaultValueProvider {
+        static let defaultValue: AppTheme = .system
+    }
+
+    enum LightPaperThemeDefault: DefaultValueProvider {
+        static let defaultValue: LightPaperTheme = .oatPaper
+    }
+
+    enum BodyFontSizeDefault: DefaultValueProvider {
+        static let defaultValue: Double = 17
+    }
+
+    enum InputBudgetDefault: DefaultValueProvider {
+        static let defaultValue = AppSettings.defaultInputBudgetTokens
+    }
+
+    enum ReservedOutputDefault: DefaultValueProvider {
+        static let defaultValue = AppSettings.defaultReservedOutputTokens
+    }
 
     init(
         providers: [ProviderSetting]? = nil,
@@ -161,70 +195,4 @@ struct AppSettings: Codable {
         let selected = Set(projectEntryIDs)
         return universeEntries.filter { $0.enabled && selected.contains($0.id) }
     }
-
-    private enum CodingKeys: String, CodingKey {
-        case providers, activeProviderID, corpusEnabled, streamByDefault
-        case universeEntries, enabledUniverseEntryIDs
-        case globalPreset, aiFlavorRules, reinforceStyleAtTail, sleepTimeStateSync
-        case autoSceneContextPruning, reasoningContextPolicy, enableWriterReadOnlyTools
-        case skills, corpusLibraries
-        case theme, lightPaperTheme, bodyFontSize
-        case contextWindowTokens, inputBudgetTokens, reservedOutputTokens
-        case limitAnimationFrameRate, hapticsEnabled, tokenUsageTotal
-        case narrativeSyncProviderID
-    }
-
-    /// 支持外部/局部设置备份（与 `Archive.FullBackupPayload.settingsKeyNames` 及
-    /// `Archive.mergeSettings` 配套）：缺键回填当前出厂默认值，字段类型错误仍抛错。
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        // 外部备份缺少 `providers` 时解成空数组，由 `Archive.mergeSettings` 保留本机列表，
-        // 避免生成新 UUID 导致 Keychain 中已存 API Key 失配。
-        providers = try c.decodeIfPresent([ProviderSetting].self, forKey: .providers) ?? []
-        activeProviderID = try c.decodeIfPresent(String.self, forKey: .activeProviderID) ?? ""
-        corpusEnabled = try c.decodeIfPresent(Bool.self, forKey: .corpusEnabled) ?? false
-        streamByDefault = try c.decodeIfPresent(Bool.self, forKey: .streamByDefault) ?? true
-        universeEntries = try c.decodeIfPresent([UniverseEntry].self, forKey: .universeEntries) ?? []
-        enabledUniverseEntryIDs =
-            try c.decodeIfPresent([String].self, forKey: .enabledUniverseEntryIDs) ?? []
-        globalPreset = try c.decodeIfPresent(String.self, forKey: .globalPreset) ?? ""
-        aiFlavorRules =
-            try c.decodeIfPresent(String.self, forKey: .aiFlavorRules)
-            ?? AppSettings.defaultAIFlavorRules
-        reinforceStyleAtTail =
-            try c.decodeIfPresent(Bool.self, forKey: .reinforceStyleAtTail) ?? true
-        sleepTimeStateSync =
-            try c.decodeIfPresent(Bool.self, forKey: .sleepTimeStateSync) ?? true
-        autoSceneContextPruning =
-            try c.decodeIfPresent(Bool.self, forKey: .autoSceneContextPruning) ?? true
-        reasoningContextPolicy =
-            try c.decodeIfPresent(ReasoningContextPolicy.self, forKey: .reasoningContextPolicy)
-            ?? .none
-        enableWriterReadOnlyTools =
-            try c.decodeIfPresent(Bool.self, forKey: .enableWriterReadOnlyTools) ?? false
-        skills = try c.decodeIfPresent([Skill].self, forKey: .skills) ?? Skill.defaults
-        corpusLibraries =
-            try c.decodeIfPresent([CorpusLibrary].self, forKey: .corpusLibraries) ?? []
-        theme = try c.decodeIfPresent(AppTheme.self, forKey: .theme) ?? .system
-        lightPaperTheme =
-            try c.decodeIfPresent(LightPaperTheme.self, forKey: .lightPaperTheme) ?? .oatPaper
-        bodyFontSize = try c.decodeIfPresent(Double.self, forKey: .bodyFontSize) ?? 17
-        contextWindowTokens = try c.decodeIfPresent(Int.self, forKey: .contextWindowTokens) ?? 0
-        inputBudgetTokens =
-            try c.decodeIfPresent(Int.self, forKey: .inputBudgetTokens)
-            ?? AppSettings.defaultInputBudgetTokens
-        reservedOutputTokens =
-            try c.decodeIfPresent(Int.self, forKey: .reservedOutputTokens)
-            ?? AppSettings.defaultReservedOutputTokens
-        limitAnimationFrameRate =
-            try c.decodeIfPresent(Bool.self, forKey: .limitAnimationFrameRate) ?? false
-        hapticsEnabled = try c.decodeIfPresent(Bool.self, forKey: .hapticsEnabled) ?? true
-        tokenUsageTotal = try c.decodeIfPresent(Int.self, forKey: .tokenUsageTotal) ?? 0
-        narrativeSyncProviderID =
-            try c.decodeIfPresent(String.self, forKey: .narrativeSyncProviderID) ?? ""
-        if activeProviderID.isEmpty, let first = providers.first {
-            activeProviderID = first.id
-        }
-    }
-
 }

@@ -7,7 +7,7 @@ import Observation
 /// 模型调用与提示词组装逻辑由各 Feature 模块实现，本类不包含业务生成逻辑。
 @MainActor
 @Observable
-final class ProjectSession {
+final class ProjectSession: WindowedManuscriptSession {
     var project: Project
     var payload: ProjectPayload
     /// 独立叙事协调器，负责叙事状态、防抖落盘与增量 BM25 索引。
@@ -68,7 +68,7 @@ final class ProjectSession {
 
     /// 编辑器窗口状态：仅保留正文末尾指定页数，起止均对齐分页边界。
     /// 避免编辑与保存时将全量文本加载至内存。
-    @ObservationIgnored var editorWindow: EditorWindowState?
+    @ObservationIgnored var editorWindow: WindowedEditorState?
 
     init(
         project: Project,
@@ -114,11 +114,6 @@ final class ProjectSession {
             self?.onSaveError?(message)
         }
     }
-
-    // MARK: - 正文变更回调
-
-    /// 正文内容变更后的回调，供宿主清理派生缓存。
-    func didMutateManuscriptContent() {}
 
     // MARK: - 落盘
 
@@ -307,6 +302,16 @@ final class ProjectSession {
         var savedBody: Bool
         var savedMeta: FileStore.BodyMeta?
         var firstError: Error?
+
+        mutating func record(_ error: Error) {
+            if firstError == nil { firstError = error }
+        }
+    }
+
+    private struct BodyWriteOutcome {
+        var saved = false
+        var meta: FileStore.BodyMeta?
+        var error: Error?
     }
 
     private nonisolated static func performDiskWrite(
@@ -314,7 +319,7 @@ final class ProjectSession {
         kind: SaveKind,
         baseProject: Project,
         payloadSnapshot: ProjectPayload,
-        windowSnapshot: EditorWindowState?,
+        windowSnapshot: WindowedEditorState?,
         bodySnapshot: String?,
         previousManuscript: String?,
         hasPersistedBodyPages: Bool
@@ -322,66 +327,124 @@ final class ProjectSession {
         var projectSnapshot = baseProject
         var result = FlushWriteResult(savedBody: false)
         if kind != .payloadOnly {
-            if let windowSnapshot {
-                let chars = windowSnapshot.prefixCharacterCount + windowSnapshot.text.count
-                result.computedBodyChars = chars
-                result.computedBodyUTF16 = windowSnapshot.totalLength
-                projectSnapshot.bodyCharacterCount = chars
-                projectSnapshot.bodyUTF16Length = windowSnapshot.totalLength
-            } else if let bodySnapshot {
-                let chars = bodySnapshot.count
-                let utf16 = (bodySnapshot as NSString).length
-                result.computedBodyChars = chars
-                result.computedBodyUTF16 = utf16
-                projectSnapshot.bodyCharacterCount = chars
-                projectSnapshot.bodyUTF16Length = utf16
-            }
+            applyBodyCounts(
+                windowSnapshot: windowSnapshot,
+                bodySnapshot: bodySnapshot,
+                project: &projectSnapshot,
+                result: &result
+            )
         }
-        do { try store.saveProject(projectSnapshot) } catch {
-            result.firstError = result.firstError ?? error
+        do {
+            try store.saveProject(projectSnapshot)
+        } catch {
+            result.record(error)
         }
+        let bodyWrite = writeBody(
+            store: store,
+            projectID: projectSnapshot.id,
+            chapters: payloadSnapshot.chapters,
+            windowSnapshot: windowSnapshot,
+            bodySnapshot: bodySnapshot,
+            previousManuscript: previousManuscript
+        )
+        result.savedBody = bodyWrite.saved
+        result.savedMeta = bodyWrite.meta
+        if let error = bodyWrite.error {
+            result.record(error)
+        }
+        if kind == .all || kind == .payloadOnly {
+            writePayload(
+                store: store,
+                payloadSnapshot: payloadSnapshot,
+                projectID: projectSnapshot.id,
+                hasPersistedBodyPages: hasPersistedBodyPages,
+                savedBody: result.savedBody,
+                result: &result
+            )
+        }
+        return result
+    }
+
+    private nonisolated static func applyBodyCounts(
+        windowSnapshot: WindowedEditorState?,
+        bodySnapshot: String?,
+        project: inout Project,
+        result: inout FlushWriteResult
+    ) {
+        let counts: (chars: Int, utf16: Int)
         if let windowSnapshot {
-            do {
+            counts = (
+                windowSnapshot.prefixCharacterCount + windowSnapshot.text.count,
+                windowSnapshot.totalLength
+            )
+        } else if let bodySnapshot {
+            counts = (bodySnapshot.count, (bodySnapshot as NSString).length)
+        } else {
+            return
+        }
+        result.computedBodyChars = counts.chars
+        result.computedBodyUTF16 = counts.utf16
+        project.bodyCharacterCount = counts.chars
+        project.bodyUTF16Length = counts.utf16
+    }
+
+    private nonisolated static func writeBody(
+        store: FileStore,
+        projectID: String,
+        chapters: [Chapter],
+        windowSnapshot: WindowedEditorState?,
+        bodySnapshot: String?,
+        previousManuscript: String?
+    ) -> BodyWriteOutcome {
+        var outcome = BodyWriteOutcome()
+        do {
+            if let windowSnapshot {
                 try store.saveBodyWindow(
                     windowSnapshot.text,
                     startPage: windowSnapshot.startPage,
                     windowStart: windowSnapshot.start,
                     prefixCharacterCount: windowSnapshot.prefixCharacterCount,
-                    chapters: payloadSnapshot.chapters,
-                    projectID: projectSnapshot.id
+                    chapters: chapters,
+                    projectID: projectID
                 )
-                result.savedBody = true
-                result.savedMeta = store.loadBodyMeta(projectSnapshot.id)
-            } catch {
-                result.firstError = result.firstError ?? error
-            }
-        } else if let bodySnapshot {
-            let fromPage = changedPageIndex(previous: previousManuscript, current: bodySnapshot)
-            do {
+            } else if let bodySnapshot {
                 try store.saveBody(
                     bodySnapshot,
-                    chapters: payloadSnapshot.chapters,
-                    projectID: projectSnapshot.id,
-                    changedFromPage: fromPage
+                    chapters: chapters,
+                    projectID: projectID,
+                    changedFromPage: changedPageIndex(
+                        previous: previousManuscript,
+                        current: bodySnapshot
+                    )
                 )
-                result.savedBody = true
-                result.savedMeta = store.loadBodyMeta(projectSnapshot.id)
-            } catch {
-                result.firstError = result.firstError ?? error
+            } else {
+                return outcome
             }
+            outcome.saved = true
+            outcome.meta = store.loadBodyMeta(projectID)
+        } catch {
+            outcome.error = error
         }
-        if kind == .all || kind == .payloadOnly {
-            do {
-                var payloadForDisk = payloadSnapshot
-                if (result.savedBody || hasPersistedBodyPages), !payloadForDisk.manuscript.isEmpty {
-                    payloadForDisk.manuscript = ""
-                }
-                try store.savePayload(payloadForDisk, projectID: projectSnapshot.id)
-            } catch {
-                result.firstError = result.firstError ?? error
-            }
+        return outcome
+    }
+
+    private nonisolated static func writePayload(
+        store: FileStore,
+        payloadSnapshot: ProjectPayload,
+        projectID: String,
+        hasPersistedBodyPages: Bool,
+        savedBody: Bool,
+        result: inout FlushWriteResult
+    ) {
+        var payloadForDisk = payloadSnapshot
+        if (savedBody || hasPersistedBodyPages), !payloadForDisk.manuscript.isEmpty {
+            payloadForDisk.manuscript = ""
         }
-        return result
+        do {
+            try store.savePayload(payloadForDisk, projectID: projectID)
+        } catch {
+            result.record(error)
+        }
     }
 
     private func finishFlushSave(

@@ -5,29 +5,81 @@ import Foundation
 /// 并将溢出的阶段摘要滚动合成为全书卷纲（`volumeOneLiners`），保持上下文常量预算且有确定性离线回退。
 enum PyramidConsolidator {
 
-    static let sceneCardRollupThreshold = 6
-    static let plotlineRollupThreshold = 10
-    static let retainedRecentSceneCards = 2
-    static let retainedRecentPlotlines = 2
+    private struct RollupRule<Root> {
+        let source: WritableKeyPath<Root, [String]>
+        let destination: WritableKeyPath<Root, [String]>
+        let threshold: Int
+        let retainedCount: Int
+        let fallbackMaxChars: Int
+        let buildMessages: ([String]) -> [LLMMessage]
+
+        func needsRollup(in root: Root) -> Bool {
+            root[keyPath: source].count >= threshold
+        }
+
+        func pendingItems(in root: Root) -> [String] {
+            let items = root[keyPath: source]
+            guard items.count >= threshold else { return [] }
+            let consumeCount = max(1, items.count - retainedCount)
+            return Array(items.prefix(consumeCount))
+        }
+
+        func apply(summary: String, consumedCount: Int, to root: inout Root) {
+            let cleanSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanSummary.isEmpty, consumedCount > 0 else { return }
+
+            var sourceItems = root[keyPath: source]
+            let removeCount = min(consumedCount, sourceItems.count)
+            if removeCount > 0 {
+                sourceItems.removeFirst(removeCount)
+                root[keyPath: source] = sourceItems
+            }
+
+            var destinationItems = root[keyPath: destination]
+            if !destinationItems.contains(cleanSummary) {
+                destinationItems.append(cleanSummary)
+                root[keyPath: destination] = destinationItems
+            }
+        }
+    }
+
+    private static let sceneRule = RollupRule<NarrativePyramid>(
+        source: \.recentSceneCards,
+        destination: \.closedPlotlines,
+        threshold: NarrativeConfig.Pyramid.sceneCardRollupThreshold,
+        retainedCount: NarrativeConfig.Pyramid.retainedRecentSceneCards,
+        fallbackMaxChars: NarrativeConfig.Pyramid.sceneSummaryMaxChars,
+        buildMessages: { PyramidConsolidator.buildSceneRollupMessages(cards: $0) }
+    )
+
+    private static let volumeRule = RollupRule<NarrativePyramid>(
+        source: \.closedPlotlines,
+        destination: \.volumeOneLiners,
+        threshold: NarrativeConfig.Pyramid.plotlineRollupThreshold,
+        retainedCount: NarrativeConfig.Pyramid.retainedRecentPlotlines,
+        fallbackMaxChars: NarrativeConfig.Pyramid.volumeSummaryMaxChars,
+        buildMessages: { PyramidConsolidator.buildVolumeRollupMessages(plotlines: $0) }
+    )
+
+    private static let rollupRules: [RollupRule<NarrativePyramid>] = [
+        PyramidConsolidator.sceneRule,
+        PyramidConsolidator.volumeRule,
+    ]
 
     static func needsSceneRollup(in pyramid: NarrativePyramid) -> Bool {
-        pyramid.recentSceneCards.count >= sceneCardRollupThreshold
+        sceneRule.needsRollup(in: pyramid)
     }
 
     static func needsVolumeRollup(in pyramid: NarrativePyramid) -> Bool {
-        pyramid.closedPlotlines.count >= plotlineRollupThreshold
+        volumeRule.needsRollup(in: pyramid)
     }
 
     static func pendingSceneCardsForRollup(in pyramid: NarrativePyramid) -> [String] {
-        guard needsSceneRollup(in: pyramid) else { return [] }
-        let consumeCount = max(1, pyramid.recentSceneCards.count - retainedRecentSceneCards)
-        return Array(pyramid.recentSceneCards.prefix(consumeCount))
+        sceneRule.pendingItems(in: pyramid)
     }
 
     static func pendingPlotlinesForRollup(in pyramid: NarrativePyramid) -> [String] {
-        guard needsVolumeRollup(in: pyramid) else { return [] }
-        let consumeCount = max(1, pyramid.closedPlotlines.count - retainedRecentPlotlines)
-        return Array(pyramid.closedPlotlines.prefix(consumeCount))
+        volumeRule.pendingItems(in: pyramid)
     }
 
     static func buildSceneRollupMessages(cards: [String]) -> [LLMMessage] {
@@ -36,7 +88,7 @@ enum PyramidConsolidator {
             【任务】将连续场拍记录合并为紧凑、客观的阶段摘要。
             【硬性约束】
             1. 保留核心事件因果、关键地点与人物关系变化，剥离感官与情绪渲染。
-            2. 控制在 120 字以内，只输出纯文本一至两句话，不加项目符号、编号或前缀。
+            2. 控制在 \(NarrativeConfig.Pyramid.sceneSummaryMaxChars) 字以内，只输出纯文本一至两句话，不加项目符号、编号或前缀。
             """,
             items: cards
         )
@@ -48,7 +100,7 @@ enum PyramidConsolidator {
             【任务】将按时间推进的阶段情节合并为全书卷纲脉络。
             【硬性约束】
             1. 保留核心主线推进、关键决策与主要矛盾转折，剔除局部细节。
-            2. 控制在 150 字以内，只输出纯文本，不加项目符号、编号或多余解释。
+            2. 控制在 \(NarrativeConfig.Pyramid.volumeSummaryMaxChars) 字以内，只输出纯文本，不加项目符号、编号或多余解释。
             """,
             items: plotlines
         )
@@ -77,15 +129,7 @@ enum PyramidConsolidator {
         consumedCount: Int,
         to pyramid: inout NarrativePyramid
     ) {
-        let cleanSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanSummary.isEmpty, consumedCount > 0 else { return }
-        let removeCount = min(consumedCount, pyramid.recentSceneCards.count)
-        if removeCount > 0 {
-            pyramid.recentSceneCards.removeFirst(removeCount)
-        }
-        if !pyramid.closedPlotlines.contains(cleanSummary) {
-            pyramid.closedPlotlines.append(cleanSummary)
-        }
+        sceneRule.apply(summary: summary, consumedCount: consumedCount, to: &pyramid)
     }
 
     static func applyVolumeRollup(
@@ -93,14 +137,68 @@ enum PyramidConsolidator {
         consumedCount: Int,
         to pyramid: inout NarrativePyramid
     ) {
-        let cleanSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanSummary.isEmpty, consumedCount > 0 else { return }
-        let removeCount = min(consumedCount, pyramid.closedPlotlines.count)
-        if removeCount > 0 {
-            pyramid.closedPlotlines.removeFirst(removeCount)
+        volumeRule.apply(summary: summary, consumedCount: consumedCount, to: &pyramid)
+    }
+}
+
+@MainActor
+extension PyramidConsolidator {
+
+    /// 依次滚动合并溢出的场拍卡与阶段摘要，仅在当前金字塔前缀未被并发修改时提交结果。
+    static func consolidatePyramidIfNeeded(
+        context: WorldRequestContext,
+        session: ProjectSession
+    ) async {
+        for rule in rollupRules {
+            await consolidate(
+                rule: rule,
+                context: context,
+                session: session
+            )
         }
-        if !pyramid.volumeOneLiners.contains(cleanSummary) {
-            pyramid.volumeOneLiners.append(cleanSummary)
+    }
+
+    private static func consolidate(
+        rule: RollupRule<NarrativePyramid>,
+        context: WorldRequestContext,
+        session: ProjectSession
+    ) async {
+        guard !Task.isCancelled, let workspace = session.narrativeState else { return }
+        let items = rule.pendingItems(in: workspace.pyramid)
+        guard !items.isEmpty else { return }
+
+        let summary = await rollupSummary(
+            items: items,
+            messages: rule.buildMessages(items),
+            fallbackMaxChars: rule.fallbackMaxChars,
+            context: context
+        )
+        guard !Task.isCancelled, var latest = session.narrativeState else { return }
+        let currentPrefix = Array(latest.pyramid[keyPath: rule.source].prefix(items.count))
+        guard currentPrefix == items else { return }
+
+        rule.apply(summary: summary, consumedCount: items.count, to: &latest.pyramid)
+        session.noteNarrativeStateUpdated(latest)
+    }
+
+    private static func rollupSummary(
+        items: [String],
+        messages: [LLMMessage],
+        fallbackMaxChars: Int,
+        context: WorldRequestContext
+    ) async -> String {
+        do {
+            let raw = try await context.completeStructured(
+                messages,
+                temperature: NarrativeConfig.Sync.deltaTemperature
+            )
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty {
+                return clean
+            }
+        } catch {
+            // 任一次滚动失败均退回确定性摘要，避免阻塞后续同步批次。
         }
+        return deterministicFallbackSummary(items, maxChars: fallbackMaxChars)
     }
 }

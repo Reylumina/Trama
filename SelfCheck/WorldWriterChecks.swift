@@ -145,10 +145,10 @@ extension SelfCheck {
                 explicitBodyRange: .full,
                 inputBudget: 100_000
             )
-            let prepared = WriterPromptBuilder.prepare(snapshot)
+            let prepared = try WriterPromptBuilder.prepare(snapshot)
             try expect(!prepared.messages.isEmpty, "组装结果为空")
-            try expect(prepared.messages.first?.role == "system", "首条应为 system")
-            try expect(prepared.messages.last?.role == "user", "末条应为本轮指令")
+            try expect(prepared.messages.first?.role == .system, "首条应为 system")
+            try expect(prepared.messages.last?.role == .user, "末条应为本轮指令")
             try expect(
                 prepared.messages.last?.content.contains("写到雨停") == true,
                 "本轮指令没有进请求"
@@ -162,9 +162,9 @@ extension SelfCheck {
             try expect(!joinedMessages.contains("开头标记"), "只发末尾时仍带了正文开头")
 
             snapshot.action = .continueWriting
-            let continuation = WriterPromptBuilder.prepare(snapshot)
+            let continuation = try WriterPromptBuilder.prepare(snapshot)
             let assistantMatches = continuation.messages.filter {
-                $0.role == "assistant" && $0.content.hasSuffix("上一段回复")
+                $0.role == .assistant && $0.content.hasSuffix("上一段回复")
             }
             try expect(
                 assistantMatches.count == 1,
@@ -182,9 +182,9 @@ extension SelfCheck {
                 ]
             }
             tightSnapshot.inputBudget = 600
-            let tightPrepared = WriterPromptBuilder.prepare(tightSnapshot)
+            let tightPrepared = try WriterPromptBuilder.prepare(tightSnapshot)
             try expect(
-                tightPrepared.messages.contains { $0.role == "user" && $0.content.contains("第一章 正文锚点") },
+                tightPrepared.messages.contains { $0.role == .user && $0.content.contains("第一章 正文锚点") },
                 "超预算裁剪时不应丢弃权威正文块"
             )
             try expect(

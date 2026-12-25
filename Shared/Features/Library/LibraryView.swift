@@ -325,6 +325,5 @@ struct LibraryView: View {
         store.showToast("已移入回收站", actionTitle: "撤销") {
             store.restore(project)
         }
-        store.toast = "已移入回收站"
     }
 }

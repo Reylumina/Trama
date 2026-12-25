@@ -11,7 +11,7 @@ import UIKit
 /// 流式回调调度于 MainActor 执行，确保对 `ProjectSession` 状态的增量更新处于主线程。
 @MainActor
 @Observable
-final class WriterController {
+final class WriterController: WriterStreamingHost {
 
     // MARK: - 对外状态
 
@@ -86,8 +86,8 @@ final class WriterController {
     /// `displayBuffer` 的字符数，增量维护。
     @ObservationIgnored var displayCharacterCount = 0
     @ObservationIgnored var displayTask: Task<Void, Never>?
-    /// 切后台后向系统申请的额外执行时间；生成结束或过期时归还。
-    @ObservationIgnored var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    /// 切后台后向系统申请的额外执行时间租约；生成结束或过期时归还。
+    @ObservationIgnored var backgroundLease: (any BackgroundTaskLease)?
     /// 系统收回后台时间：收尾时把消息标成中断。
     @ObservationIgnored var backgroundExpired = false
     /// 落盘间隔：只为防崩溃丢字，不驱动界面。

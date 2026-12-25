@@ -40,25 +40,24 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
         guard !trimmed.isEmpty else {
             throw LLMError.badURL(baseURL)
         }
-        let target: String
-        if path == "/responses" {
-            if trimmed.hasSuffix("/responses") {
-                target = trimmed
+        let hasResponsesSuffix = trimmed.lowercased().hasSuffix("/responses")
+        let base: String
+        let resolvedPath: String
+        if hasResponsesSuffix {
+            if path == "/responses" {
+                base = trimmed
+                resolvedPath = ""
             } else {
-                target = trimmed + "/responses"
-            }
-        } else if path == "/models" {
-            if trimmed.hasSuffix("/responses") {
-                let root = String(trimmed.dropLast("/responses".count))
-                target = root + "/models"
-            } else {
-                target = trimmed + "/models"
+                base = String(trimmed.dropLast("/responses".count))
+                resolvedPath = path
             }
         } else {
-            target = trimmed + path
+            base = trimmed
+            resolvedPath = path
         }
-        guard let url = URL(string: target), url.scheme != nil, url.host != nil else {
-            throw LLMError.badURL(target)
+        let url = try LLMHTTPTransport.endpointURL(base: base, path: resolvedPath)
+        guard url.scheme != nil, url.host != nil else {
+            throw LLMError.badURL(url.absoluteString)
         }
         return url
     }
@@ -67,130 +66,109 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
         for request: LLMRequest,
         provider: ProviderSetting
     ) -> Data {
-        let inputItems = encodeInputItems(from: request.messages)
         let resolved = request.resolveThinking(for: provider)
-
-        var body: [String: Any] = [
-            "model": request.model,
-            "input": inputItems,
-            "stream": request.stream,
-            "store": false,
-            "max_output_tokens": max(1, request.maxTokens),
-        ]
+        var body = ResponsesRequestBody(
+            model: request.model,
+            input: encodeInputItems(from: request.messages),
+            stream: request.stream,
+            store: false,
+            max_output_tokens: max(1, request.maxTokens)
+        )
 
         if let tailInstruction = request.ephemeralTailInstruction?
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !tailInstruction.isEmpty {
-            body["instructions"] = tailInstruction
+            body.instructions = tailInstruction
         }
         if let cacheKey = request.promptCacheKey?
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !cacheKey.isEmpty {
-            body["prompt_cache_key"] = cacheKey
+            body.prompt_cache_key = cacheKey
         }
 
         if resolved.isEnabled {
-            body["reasoning"] = [
-                "effort": resolved.wireEffort,
-                "summary": "auto",
-            ]
+            body.reasoning = ResponsesReasoning(effort: resolved.wireEffort, summary: "auto")
         } else {
-            body["temperature"] = request.temperature
+            body.temperature = request.temperature
             if !resolved.omitThinking,
                case .openAIResponses = resolved.wireFormat {
-                body["reasoning"] = ["effort": "none"]
+                body.reasoning = ResponsesReasoning(effort: "none", summary: nil)
             }
         }
 
         let mappedTools = encodeTools(from: request.tools)
         if !mappedTools.isEmpty {
-            body["tools"] = mappedTools
+            body.tools = mappedTools
         }
         if let choiceName = request.toolChoiceName, !choiceName.isEmpty {
-            body["tool_choice"] = [
-                "type": "function",
-                "name": choiceName,
-            ]
+            body.tool_choice = ResponsesToolChoice(type: "function", name: choiceName)
         }
-        if let parallel = request.parallelToolCalls {
-            body["parallel_tool_calls"] = parallel
-        }
+        body.parallel_tool_calls = request.parallelToolCalls
 
-        return (try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])) ?? Data()
+        return LLMWireJSON.encode(body)
     }
 
-    private static func encodeInputItems(from messages: [LLMMessage]) -> [[String: Any]] {
+    private static func encodeInputItems(from messages: [LLMMessage]) -> [ResponsesInputItem] {
         let systemText = messages
-            .filter { $0.role == "system" }
+            .filter { $0.role == .system }
             .map(\.content)
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .joined(separator: "\n\n")
 
-        var inputItems: [[String: Any]] = []
+        var inputItems: [ResponsesInputItem] = []
         if !systemText.isEmpty {
-            inputItems.append([
-                "type": "message",
-                "role": "developer",
-                "content": [["type": "input_text", "text": systemText]],
-            ])
+            inputItems.append(.message(
+                role: "developer",
+                content: [ResponsesContentPart(type: "input_text", text: systemText)]
+            ))
         }
 
-        for msg in messages where msg.role != "system" {
+        for msg in messages where msg.role != .system {
             inputItems.append(contentsOf: encodeInputMessage(msg))
         }
         return inputItems
     }
 
-    private static func encodeInputMessage(_ msg: LLMMessage) -> [[String: Any]] {
-        if msg.role == "tool" {
-            return [[
-                "type": "function_call_output",
-                "call_id": msg.toolCallID ?? "",
-                "output": msg.content,
-            ]]
+    private static func encodeInputMessage(_ msg: LLMMessage) -> [ResponsesInputItem] {
+        if msg.role == .tool {
+            return [.functionCallOutput(callID: msg.toolCallID ?? "", output: msg.content)]
         }
-        if msg.role == "assistant", let calls = msg.toolCalls, !calls.isEmpty {
-            var items: [[String: Any]] = []
+        if msg.role == .assistant, let calls = msg.toolCalls, !calls.isEmpty {
+            var items: [ResponsesInputItem] = []
             if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                items.append([
-                    "type": "message",
-                    "role": "assistant",
-                    "content": [["type": "output_text", "text": msg.content]],
-                ])
+                items.append(.message(
+                    role: "assistant",
+                    content: [ResponsesContentPart(type: "output_text", text: msg.content)]
+                ))
             }
             for call in calls {
-                items.append([
-                    "type": "function_call",
-                    "call_id": call.id,
-                    "name": call.functionName,
-                    "arguments": call.arguments,
-                ])
+                items.append(.functionCall(
+                    callID: call.id,
+                    name: call.functionName,
+                    arguments: call.arguments
+                ))
             }
             return items
         }
-        let isAssistant = msg.role == "assistant"
-        return [[
-            "type": "message",
-            "role": isAssistant ? "assistant" : "user",
-            "content": [[
-                "type": isAssistant ? "output_text" : "input_text",
-                "text": msg.content,
-            ]],
-        ]]
+        let isAssistant = msg.role == .assistant
+        return [.message(
+            role: isAssistant ? "assistant" : "user",
+            content: [ResponsesContentPart(
+                type: isAssistant ? "output_text" : "input_text",
+                text: msg.content
+            )]
+        )]
     }
 
-    private static func encodeTools(from tools: [LLMToolDefinition]?) -> [[String: Any]] {
+    private static func encodeTools(from tools: [LLMToolDefinition]?) -> [ResponsesTool] {
         (tools ?? []).compactMap { tool in
-            guard let data = tool.parametersJSON.data(using: .utf8),
-                  let params = try? JSONSerialization.jsonObject(with: data) else {
-                return nil
-            }
-            return [
-                "type": "function",
-                "name": tool.name,
-                "description": tool.description,
-                "parameters": params,
-            ]
+            guard let parameters = JSONValue.parse(tool.parametersJSON) else { return nil }
+            return ResponsesTool(
+                type: "function",
+                name: tool.name,
+                description: tool.description,
+                parameters: parameters
+            )
         }
     }
 
@@ -526,30 +504,18 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
         outputText: String,
         toolCalls: [LLMToolCall]
     ) {
-        let inputTokens = usage?.input_tokens
-        let outputTokens = usage?.output_tokens
-        let totalTokens = usage?.total_tokens
-        let cachedTokens = usage?.input_tokens_details?.cached_tokens
-        let record = LLMTokenUsage.resolveRecord(
-            reportedPrompt: inputTokens,
-            reportedCompletion: outputTokens,
-            reportedTotal: totalTokens,
-            reportedCached: cachedTokens,
+        LLMTokenUsage.recordAndReport(
+            providerKind: provider.kind.rawValue,
+            reportedPrompt: usage?.input_tokens,
+            reportedCompletion: usage?.output_tokens,
+            reportedTotal: usage?.total_tokens,
+            reportedCached: usage?.input_tokens_details?.cached_tokens,
             request: request,
             outputText: outputText,
             toolCalls: toolCalls,
-            emittedAnything: !outputText.isEmpty || !toolCalls.isEmpty
+            emittedAnything: !outputText.isEmpty || !toolCalls.isEmpty,
+            onUsage: onUsage
         )
-        if let inputTokens, inputTokens > 0 {
-            LLMTokenUsage.recordCacheObservation(
-                provider: provider.kind.rawValue,
-                promptTokens: inputTokens,
-                cachedTokens: cachedTokens ?? 0
-            )
-        }
-        if record.totalTokens > 0 {
-            onUsage?(record)
-        }
     }
 
     // MARK: - 模型列表与连通测试
@@ -569,6 +535,72 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
     }
 
     // MARK: - 线格式
+
+    private struct ResponsesRequestBody: Encodable {
+        var model: String
+        var input: [ResponsesInputItem]
+        var stream: Bool
+        var store: Bool
+        var max_output_tokens: Int
+        var instructions: String? = nil
+        var prompt_cache_key: String? = nil
+        var reasoning: ResponsesReasoning? = nil
+        var temperature: Double? = nil
+        var tools: [ResponsesTool]? = nil
+        var tool_choice: ResponsesToolChoice? = nil
+        var parallel_tool_calls: Bool? = nil
+    }
+
+    private struct ResponsesReasoning: Encodable {
+        var effort: String
+        var summary: String? = nil
+    }
+
+    private struct ResponsesContentPart: Encodable {
+        var type: String
+        var text: String
+    }
+
+    private enum ResponsesInputItem: Encodable {
+        case message(role: String, content: [ResponsesContentPart])
+        case functionCall(callID: String, name: String, arguments: String)
+        case functionCallOutput(callID: String, output: String)
+
+        private enum CodingKeys: String, CodingKey {
+            case type, role, content, call_id, name, arguments, output
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .message(let role, let content):
+                try container.encode("message", forKey: .type)
+                try container.encode(role, forKey: .role)
+                try container.encode(content, forKey: .content)
+            case .functionCall(let callID, let name, let arguments):
+                try container.encode("function_call", forKey: .type)
+                try container.encode(callID, forKey: .call_id)
+                try container.encode(name, forKey: .name)
+                try container.encode(arguments, forKey: .arguments)
+            case .functionCallOutput(let callID, let output):
+                try container.encode("function_call_output", forKey: .type)
+                try container.encode(callID, forKey: .call_id)
+                try container.encode(output, forKey: .output)
+            }
+        }
+    }
+
+    private struct ResponsesTool: Encodable {
+        var type: String
+        var name: String
+        var description: String
+        var parameters: JSONValue
+    }
+
+    private struct ResponsesToolChoice: Encodable {
+        var type: String
+        var name: String
+    }
 
     private struct ResponsesError: Decodable {
         let message: String?

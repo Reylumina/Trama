@@ -20,7 +20,7 @@ extension SelfCheck {
                 knownEntities: [lin],
                 activeThreads: [thread]
             ).messages
-            try expect(messages.count == 2 && messages[0].role == "system", "增量抽取消息应包含系统与用户两段")
+            try expect(messages.count == 2 && messages[0].role == .system, "增量抽取消息应包含系统与用户两段")
 
             let rawResponse = """
             ```json
@@ -345,7 +345,6 @@ extension SelfCheck {
             let plan = ReFoldManager.apply(
                 history: lossless,
                 boundary: ReFoldBoundary(boundaryTurnIndex: 0, stride: 3),
-                modelContextWindow: 32_000,
                 // 滞回低水位 65% ≈ 878，保留第二组 3..5 以便继续验证去重与边界 3。
                 effectiveInputBudget: 1_350
             )
@@ -462,7 +461,7 @@ extension SelfCheck {
                 ProviderSetting(kind: .openAICompatible, model: "go-test", preset: .openCodeGo)
             ]
             fallbackSettings.activeProviderID = fallbackSettings.providers[0].id
-            let preparedFallback = WriterPromptBuilder.prepare(
+            let preparedFallback = try WriterPromptBuilder.prepare(
                 WriterPromptSnapshot(
                     action: .send(instruction: "林昭回忆栈桥下黑漆铁锚的云纹"),
                     manuscript: fullBody,

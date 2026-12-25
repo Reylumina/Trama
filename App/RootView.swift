@@ -192,7 +192,7 @@ struct RootView: View {
             ErrorBanner(message: error) { store.errorMessage = nil }
                 .glassStack()
         } else if !isError, let toast = store.toast {
-            ToastPresenter(text: toast, bottomPadding: Theme.Spacing.xxl * 2)
+            ToastPresenter(toast: toast, bottomPadding: Theme.Spacing.xxl * 2)
                 .glassStack()
         }
     }

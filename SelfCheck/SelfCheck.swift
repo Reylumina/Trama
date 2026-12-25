@@ -398,7 +398,54 @@ enum SelfCheck {
                 overwritten.manuscript == "第二版正文",
                 "覆盖导入后仍是旧正文：\(overwritten.manuscript)"
             )
+            let payloadURL = files.projectDirectory(project.id)
+                .appendingPathComponent("payload.json")
+            guard let plainPayload = files.readEncrypted(payloadURL),
+                  let storedPayload = try? Archive.jsonDecoder.decode(
+                      ProjectPayload.self,
+                      from: plainPayload
+                  )
+            else {
+                throw Failure(message: "恢复后的 payload.json 无法解密")
+            }
+            try expect(
+                storedPayload.manuscript.isEmpty,
+                "payload.json 不应重复保存正文密文"
+            )
             return "覆盖导入重写正文页 ok"
+        }
+
+        // 页起点二分定位：非等长分页（代理对缩页）必须按 pageStartOffsets 定位。
+        check("store.bodyMetaPageIndex") {
+            let meta = FileStore.BodyMeta(
+                characterCount: 0,
+                utf16Length: 30,
+                chapters: [],
+                blocks: [],
+                pageSize: 12,
+                pageCount: 3,
+                pageStartOffsets: [0, 10, 21]
+            )
+            try expect(meta.pageIndex(forUTF16Offset: 0) == 0, "偏移 0 应落在第 0 页")
+            try expect(meta.pageIndex(forUTF16Offset: 9) == 0, "偏移 9 应落在第 0 页")
+            try expect(meta.pageIndex(forUTF16Offset: 10) == 1, "偏移 10 应落在第 1 页")
+            try expect(meta.pageIndex(forUTF16Offset: 20) == 1, "偏移 20 应落在第 1 页")
+            try expect(meta.pageIndex(forUTF16Offset: 21) == 2, "偏移 21 应落在第 2 页")
+            try expect(meta.pageIndex(forUTF16Offset: 999) == 2, "越界偏移应夹到末页")
+            let fallback = FileStore.BodyMeta(
+                characterCount: 0,
+                utf16Length: 30,
+                chapters: [],
+                blocks: [],
+                pageSize: 10,
+                pageCount: 3,
+                pageStartOffsets: []
+            )
+            try expect(
+                fallback.pageIndex(forUTF16Offset: 25) == 2,
+                "缺页起点时应回退固定页宽"
+            )
+            return "页起点二分定位 ok"
         }
 
         // 导入失败必须回滚：旧稿还在，暂存目录不留垃圾

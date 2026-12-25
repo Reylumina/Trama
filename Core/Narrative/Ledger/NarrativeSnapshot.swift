@@ -81,6 +81,8 @@ struct PlotNodeDelta: Codable, Hashable {
     var entityPageUpserts: [EntityPage]
     /// 整页替换实体档案（用于作者手改或清理），重放时直接覆盖同名字段。
     var entityPageReplacements: [EntityPage]
+    /// 删除指定实体档案及其级联事实、认知与事件参与关系。
+    @DefaultEmptyArray<String> var deletedEntityIDs: [String]
     /// 仅作者显式编辑实体页时为 `true`；后台自动抽取为 `false`，避免覆盖锁定档案。
     var allowLockedEntityOverwrite: Bool
     /// 重复实体合并指令：合并档案并迁移关联事实、认知、事件与伏笔。
@@ -95,6 +97,7 @@ struct PlotNodeDelta: Codable, Hashable {
     var isEmpty: Bool {
         entityPageUpserts.isEmpty
             && entityPageReplacements.isEmpty
+            && deletedEntityIDs.isEmpty
             && entityMerges.isEmpty
             && factEvents.isEmpty
             && epistemicBeliefs.isEmpty
@@ -107,6 +110,7 @@ struct PlotNodeDelta: Codable, Hashable {
     init(
         entityPageUpserts: [EntityPage] = [],
         entityPageReplacements: [EntityPage] = [],
+        deletedEntityIDs: [String] = [],
         allowLockedEntityOverwrite: Bool = false,
         entityMerges: [EntityMergeDirective] = [],
         factEvents: [WorldFactEvent] = [],
@@ -118,6 +122,7 @@ struct PlotNodeDelta: Codable, Hashable {
     ) {
         self.entityPageUpserts = entityPageUpserts
         self.entityPageReplacements = entityPageReplacements
+        self.deletedEntityIDs = deletedEntityIDs
         self.allowLockedEntityOverwrite = allowLockedEntityOverwrite
         self.entityMerges = entityMerges
         self.factEvents = factEvents
@@ -170,19 +175,136 @@ struct StateConflictWarning: Identifiable, Codable, Hashable {
     }
 }
 
-/// 沿剧情图重放至指定节点后得到的确定性叙事状态快照。
-struct NarrativeSnapshot: Codable, Hashable {
-    var atNodeID: String
-    var pathNodeIDs: [String]
-    var entityPages: [String: EntityPage]
+/// 叙事账本的七张核心表：事实、事实历史、认知、认知历史、伏笔、关键事件与冲突提示。
+struct NarrativeLedger: Codable, Hashable {
+    var headNodeID: String?
     var activeFacts: [String: WorldFactEvent]
     var factHistory: [WorldFactEvent]
     var epistemicBeliefs: [String: EpistemicBelief]
     var beliefHistory: [EpistemicBelief]
     var threads: [String: ProspectiveThread]
     var episodicEvents: [String: EpisodicEvent]
-    var pyramid: NarrativePyramid
     var conflictWarnings: [StateConflictWarning]
+
+    init(
+        headNodeID: String? = nil,
+        activeFacts: [String: WorldFactEvent] = [:],
+        factHistory: [WorldFactEvent] = [],
+        epistemicBeliefs: [String: EpistemicBelief] = [:],
+        beliefHistory: [EpistemicBelief] = [],
+        threads: [String: ProspectiveThread] = [:],
+        episodicEvents: [String: EpisodicEvent] = [:],
+        conflictWarnings: [StateConflictWarning] = []
+    ) {
+        self.headNodeID = headNodeID
+        self.activeFacts = activeFacts
+        self.factHistory = factHistory
+        self.epistemicBeliefs = epistemicBeliefs
+        self.beliefHistory = beliefHistory
+        self.threads = threads
+        self.episodicEvents = episodicEvents
+        self.conflictWarnings = conflictWarnings
+    }
+
+    /// 从工作区物化当前账本表；事实与认知历史仅在内存快照中保留。
+    init(state: NarrativeState) {
+        let source = state.currentState()
+        self.init(
+            headNodeID: state.storyGraph.headNodeID,
+            activeFacts: source.activeFacts,
+            factHistory: [],
+            epistemicBeliefs: source.epistemicBeliefs,
+            beliefHistory: [],
+            threads: source.threads,
+            episodicEvents: source.episodicEvents,
+            conflictWarnings: source.conflictWarnings
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case headNodeID
+        case activeFacts
+        case factHistory
+        case epistemicBeliefs
+        case beliefHistory
+        case threads
+        case episodicEvents
+        case conflictWarnings
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let headNodeID = try c.decodeIfPresent(String.self, forKey: .headNodeID)
+        let activeFacts = try c.decodeIfPresent([String: WorldFactEvent].self, forKey: .activeFacts) ?? [:]
+        let factHistory = try c.decodeIfPresent([WorldFactEvent].self, forKey: .factHistory) ?? []
+        let epistemicBeliefs = try c.decodeIfPresent([String: EpistemicBelief].self, forKey: .epistemicBeliefs) ?? [:]
+        let beliefHistory = try c.decodeIfPresent([EpistemicBelief].self, forKey: .beliefHistory) ?? []
+        let threads = try c.decodeIfPresent([String: ProspectiveThread].self, forKey: .threads) ?? [:]
+        let episodicEvents = try c.decodeIfPresent([String: EpisodicEvent].self, forKey: .episodicEvents) ?? [:]
+        let conflictWarnings = try c.decodeIfPresent([StateConflictWarning].self, forKey: .conflictWarnings) ?? []
+        self.init(
+            headNodeID: headNodeID,
+            activeFacts: activeFacts,
+            factHistory: factHistory,
+            epistemicBeliefs: epistemicBeliefs,
+            beliefHistory: beliefHistory,
+            threads: threads,
+            episodicEvents: episodicEvents,
+            conflictWarnings: conflictWarnings
+        )
+    }
+
+    var hasAnyContent: Bool {
+        !activeFacts.isEmpty
+            || !epistemicBeliefs.isEmpty
+            || !threads.isEmpty
+            || !episodicEvents.isEmpty
+            || !conflictWarnings.isEmpty
+    }
+}
+
+/// 沿剧情图重放至指定节点后得到的确定性叙事状态快照。
+struct NarrativeSnapshot: Codable, Hashable {
+    var atNodeID: String
+    var pathNodeIDs: [String]
+    var entityPages: [String: EntityPage]
+    var ledger: NarrativeLedger
+    var pyramid: NarrativePyramid
+
+    var activeFacts: [String: WorldFactEvent] {
+        get { ledger.activeFacts }
+        set { ledger.activeFacts = newValue }
+    }
+
+    var factHistory: [WorldFactEvent] {
+        get { ledger.factHistory }
+        set { ledger.factHistory = newValue }
+    }
+
+    var epistemicBeliefs: [String: EpistemicBelief] {
+        get { ledger.epistemicBeliefs }
+        set { ledger.epistemicBeliefs = newValue }
+    }
+
+    var beliefHistory: [EpistemicBelief] {
+        get { ledger.beliefHistory }
+        set { ledger.beliefHistory = newValue }
+    }
+
+    var threads: [String: ProspectiveThread] {
+        get { ledger.threads }
+        set { ledger.threads = newValue }
+    }
+
+    var episodicEvents: [String: EpisodicEvent] {
+        get { ledger.episodicEvents }
+        set { ledger.episodicEvents = newValue }
+    }
+
+    var conflictWarnings: [StateConflictWarning] {
+        get { ledger.conflictWarnings }
+        set { ledger.conflictWarnings = newValue }
+    }
 
     init(
         atNodeID: String,
@@ -200,14 +322,16 @@ struct NarrativeSnapshot: Codable, Hashable {
         self.atNodeID = atNodeID
         self.pathNodeIDs = pathNodeIDs
         self.entityPages = entityPages
-        self.activeFacts = activeFacts
-        self.factHistory = factHistory
-        self.epistemicBeliefs = epistemicBeliefs
-        self.beliefHistory = beliefHistory
-        self.threads = threads
-        self.episodicEvents = episodicEvents
+        self.ledger = NarrativeLedger(
+            activeFacts: activeFacts,
+            factHistory: factHistory,
+            epistemicBeliefs: epistemicBeliefs,
+            beliefHistory: beliefHistory,
+            threads: threads,
+            episodicEvents: episodicEvents,
+            conflictWarnings: conflictWarnings
+        )
         self.pyramid = pyramid
-        self.conflictWarnings = conflictWarnings
     }
 
     func facts(for entityID: String) -> [WorldFactEvent] {

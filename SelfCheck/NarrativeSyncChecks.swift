@@ -120,7 +120,7 @@ extension SelfCheck {
                 enableTools: false
             )
             let mergedTail = mergedPrompt.messages
-                .filter { $0.role != "system" }
+                .filter { $0.role != .system }
                 .map(\.content)
                 .joined(separator: "\n")
             let sharedOccurrences = mergedTail.components(separatedBy: sharedEntry.text).count - 1
@@ -552,8 +552,8 @@ extension SelfCheck {
                 activeThreads: [],
                 activeEvents: [ongoingEvent]
             )
-            let linShort = payload.mapping.entityRealToShort[lin.id] ?? ""
-            let evtShort = payload.mapping.eventRealToShort[ongoingEvent.id] ?? ""
+            let linShort = payload.mapping.entities.shortID(for: lin.id) ?? ""
+            let evtShort = payload.mapping.events.shortID(for: ongoingEvent.id) ?? ""
             try expect(!linShort.isEmpty && !evtShort.isEmpty, "抽取载荷应为已知实体与事件生成短编号")
 
             let rawDelta1 = """
@@ -746,7 +746,7 @@ extension SelfCheck {
                 existingPages: [lin],
                 includeFacts: true
             )
-            let linShort1 = stage1Payload.mapping.entityRealToShort[lin.id] ?? ""
+            let linShort1 = stage1Payload.mapping.entities.shortID(for: lin.id) ?? ""
             let stage1PromptText = stage1Payload.messages.map(\.content).joined(separator: "\n")
             try expect(
                 !linShort1.isEmpty
@@ -822,10 +822,10 @@ extension SelfCheck {
                 activeEvents: [priorEvent]
             )
             let stage2Prompt = stage2Payload.messages.map(\.content).joined(separator: "\n")
-            let linShort2 = stage2Payload.mapping.entityRealToShort[lin.id] ?? ""
-            let shenShort2 = stage2Payload.mapping.entityRealToShort[shenPage?.id ?? ""] ?? ""
-            let evShort2 = stage2Payload.mapping.eventRealToShort[priorEvent.id] ?? ""
-            let thShort2 = stage2Payload.mapping.threadRealToShort[thread.id] ?? ""
+            let linShort2 = stage2Payload.mapping.entities.shortID(for: lin.id) ?? ""
+            let shenShort2 = stage2Payload.mapping.entities.shortID(for: shenPage?.id ?? "") ?? ""
+            let evShort2 = stage2Payload.mapping.events.shortID(for: priorEvent.id) ?? ""
+            let thShort2 = stage2Payload.mapping.threads.shortID(for: thread.id) ?? ""
             try expect(
                 stage2Prompt.contains("双方刚落座试探")
                     && !linShort2.isEmpty
@@ -929,7 +929,7 @@ extension SelfCheck {
                 updatedAt: t0
             )
             let mapping = EntityResolver.ExtractionIDMapping.build(entities: [linYu, linHan])
-            let linYuShort = mapping.entityRealToShort[linYu.id] ?? "E1"
+            let linYuShort = mapping.entities.shortID(for: linYu.id) ?? "E1"
 
             // 1. 模型把 E1（林清羽）误标成林清寒时，必须拒绝合并进林清羽且不得污染林清羽别名。
             let mislabeledRaw = """
@@ -963,7 +963,7 @@ extension SelfCheck {
                 entities: [linYu, linHan],
                 events: [oldEvent]
             )
-            let evShort = evMapping.eventRealToShort[oldEvent.id] ?? "EV1"
+            let evShort = evMapping.events.shortID(for: oldEvent.id) ?? "EV1"
             let eventRaw = """
             {"events":[{"id":"\(evShort)","title":"夜探藏书阁","participants":["\(linYuShort)"],"development":"林清羽追查刺客线索","status":"ongoing","quote":"林清羽追查刺客线索"}]}
             """

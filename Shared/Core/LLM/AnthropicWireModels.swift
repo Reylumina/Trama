@@ -3,11 +3,11 @@ import Foundation
 /// Anthropic Messages API 线格式模型、消息块编码与错误判定辅助。
 extension AnthropicClient {
 
-    static func cacheControl(for request: LLMRequest, provider: ProviderSetting) -> [String: Any] {
+    static func cacheControl(for request: LLMRequest, provider: ProviderSetting) -> AnthropicCacheControl {
         if request.extendedCacheTTL && provider.kind == .anthropic {
-            return ["type": "ephemeral", "ttl": "1h"]
+            return AnthropicCacheControl(type: "ephemeral", ttl: "1h")
         }
-        return ["type": "ephemeral"]
+        return AnthropicCacheControl(type: "ephemeral")
     }
 
     static func isUnsupportedThinking(status: Int, body: String) -> Bool {
@@ -19,31 +19,30 @@ extension AnthropicClient {
     // MARK: - 消息与工具编码
 
     /// Anthropic 要求非 system 消息从 user 开始且角色交替；连续同角色合并，同时保留工具调用与结果块。
-    static func encodeAnthropicMessages(from messages: [LLMMessage]) -> [[String: Any]] {
-        var chatMessages: [[String: Any]] = []
-        for msg in messages where msg.role != "system" {
-            if msg.role == "tool" {
-                let toolResultBlock: [String: Any] = [
-                    "type": "tool_result",
-                    "tool_use_id": msg.toolCallID ?? "",
-                    "content": msg.content,
-                ]
-                appendContentBlocks([toolResultBlock], role: "user", to: &chatMessages)
+    static func encodeAnthropicMessages(from messages: [LLMMessage]) -> [AnthropicMessage] {
+        var chatMessages: [AnthropicMessage] = []
+        for message in messages where message.role != .system {
+            if message.role == .tool {
+                appendContentBlocks(
+                    [.toolResult(toolUseID: message.toolCallID ?? "", content: message.content)],
+                    role: "user",
+                    to: &chatMessages
+                )
                 continue
             }
-            if msg.role == "assistant", let toolCalls = msg.toolCalls, !toolCalls.isEmpty {
-                let blocks = encodeAssistantToolUseBlocks(content: msg.content, toolCalls: toolCalls)
+            if message.role == .assistant, let toolCalls = message.toolCalls, !toolCalls.isEmpty {
+                let blocks = encodeAssistantToolUseBlocks(content: message.content, toolCalls: toolCalls)
                 appendContentBlocks(blocks, role: "assistant", to: &chatMessages)
                 continue
             }
-            let role = msg.role == "assistant" ? "assistant" : "user"
-            appendPlainText(msg.content, role: role, to: &chatMessages)
+            let role = message.role == .assistant ? "assistant" : "user"
+            appendPlainText(message.content, role: role, to: &chatMessages)
         }
-        if chatMessages.first?["role"] as? String == "assistant" {
-            chatMessages.insert(["role": "user", "content": " "], at: 0)
+        if chatMessages.first?.role == "assistant" {
+            chatMessages.insert(AnthropicMessage(role: "user", content: .text(" ")), at: 0)
         }
         if chatMessages.isEmpty {
-            chatMessages.append(["role": "user", "content": " "])
+            chatMessages.append(AnthropicMessage(role: "user", content: .text(" ")))
         }
         return chatMessages
     }
@@ -51,128 +50,111 @@ extension AnthropicClient {
     private static func encodeAssistantToolUseBlocks(
         content: String,
         toolCalls: [LLMToolCall]
-    ) -> [[String: Any]] {
-        var blocks: [[String: Any]] = []
+    ) -> [AnthropicContentBlock] {
+        var blocks: [AnthropicContentBlock] = []
         if !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            blocks.append(["type": "text", "text": content])
+            blocks.append(.text(text: content, cacheControl: nil))
         }
         for call in toolCalls {
-            let parsedInput: Any
-            if let data = call.arguments.data(using: .utf8),
-               let obj = try? JSONSerialization.jsonObject(with: data) {
-                parsedInput = obj
-            } else {
-                parsedInput = [String: Any]()
-            }
-            blocks.append([
-                "type": "tool_use",
-                "id": call.id,
-                "name": call.functionName,
-                "input": parsedInput,
-            ])
+            let input = JSONValue.parse(call.arguments) ?? .object([:])
+            blocks.append(.toolUse(id: call.id, name: call.functionName, input: input, cacheControl: nil))
         }
         return blocks
     }
 
     private static func appendContentBlocks(
-        _ blocks: [[String: Any]],
+        _ blocks: [AnthropicContentBlock],
         role: String,
-        to chatMessages: inout [[String: Any]]
+        to chatMessages: inout [AnthropicMessage]
     ) {
-        guard let last = chatMessages.last, (last["role"] as? String) == role else {
-            chatMessages.append(["role": role, "content": blocks])
+        guard let last = chatMessages.last, last.role == role else {
+            chatMessages.append(AnthropicMessage(role: role, content: .blocks(blocks)))
             return
         }
         var merged = existingBlocks(from: last, dropWhitespaceOnlyText: role == "assistant")
         merged.append(contentsOf: blocks)
-        chatMessages[chatMessages.count - 1]["content"] = merged
+        chatMessages[chatMessages.count - 1].content = .blocks(merged)
     }
 
     private static func appendPlainText(
         _ text: String,
         role: String,
-        to chatMessages: inout [[String: Any]]
+        to chatMessages: inout [AnthropicMessage]
     ) {
-        guard let last = chatMessages.last, (last["role"] as? String) == role else {
-            chatMessages.append(["role": role, "content": text])
+        guard let last = chatMessages.last, last.role == role else {
+            chatMessages.append(AnthropicMessage(role: role, content: .text(text)))
             return
         }
-        if let prev = last["content"] as? String {
-            chatMessages[chatMessages.count - 1]["content"] = prev + "\n\n" + text
+        if case .text(let previous) = last.content {
+            chatMessages[chatMessages.count - 1].content = .text(previous + "\n\n" + text)
             return
         }
         var blocks = existingBlocks(from: last, dropWhitespaceOnlyText: false)
         if !text.isEmpty {
-            blocks.append(["type": "text", "text": text])
+            blocks.append(.text(text: text, cacheControl: nil))
         }
-        chatMessages[chatMessages.count - 1]["content"] = blocks
+        chatMessages[chatMessages.count - 1].content = .blocks(blocks)
     }
 
     private static func existingBlocks(
-        from message: [String: Any],
+        from message: AnthropicMessage,
         dropWhitespaceOnlyText: Bool
-    ) -> [[String: Any]] {
-        if let existing = message["content"] as? [[String: Any]] {
+    ) -> [AnthropicContentBlock] {
+        switch message.content {
+        case .blocks(let existing):
             return existing
-        }
-        if let prev = message["content"] as? String {
+        case .text(let previous):
             let isBlank = dropWhitespaceOnlyText
-                ? prev.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                : prev.isEmpty
-            return isBlank ? [] : [["type": "text", "text": prev]]
+                ? previous.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                : previous.isEmpty
+            return isBlank ? [] : [.text(text: previous, cacheControl: nil)]
         }
-        return []
     }
 
-    static func encodeTools(from tools: [LLMToolDefinition]?) -> [[String: Any]] {
+    static func encodeTools(from tools: [LLMToolDefinition]?) -> [AnthropicTool] {
         (tools ?? []).compactMap { tool in
-            guard let data = tool.parametersJSON.data(using: .utf8),
-                  let params = try? JSONSerialization.jsonObject(with: data) else {
-                return nil
-            }
-            return [
-                "name": tool.name,
-                "description": tool.description,
-                "input_schema": params,
-            ]
+            guard let schema = JSONValue.parse(tool.parametersJSON) else { return nil }
+            return AnthropicTool(
+                name: tool.name,
+                description: tool.description,
+                input_schema: schema,
+                cache_control: nil
+            )
         }
     }
 
-    static func estimateToolsTokens(_ mappedTools: [[String: Any]]) -> Int {
-        guard !mappedTools.isEmpty,
-              let data = try? JSONSerialization.data(withJSONObject: mappedTools, options: [.sortedKeys]),
-              let json = String(data: data, encoding: .utf8) else {
-            return 0
-        }
+    static func estimateToolsTokens(_ mappedTools: [AnthropicTool]) -> Int {
+        guard !mappedTools.isEmpty else { return 0 }
+        let data = LLMWireJSON.encode(mappedTools)
+        guard let json = String(data: data, encoding: .utf8) else { return 0 }
         return TokenEstimator.estimate(json)
     }
 
-    static func estimateMessageContentTokens(_ content: Any?) -> Int {
-        if let text = content as? String {
+    static func estimateMessageContentTokens(_ content: AnthropicMessageContent) -> Int {
+        switch content {
+        case .text(let text):
             return text.isEmpty ? 0 : TokenEstimator.estimate(text)
-        }
-        if let blocks = content as? [[String: Any]] {
+        case .blocks(let blocks):
             return blocks.reduce(0) { sum, block in
-                var blockTokens = 0
-                if let text = block["text"] as? String, !text.isEmpty {
-                    blockTokens += TokenEstimator.estimate(text)
-                }
-                if let toolResult = block["content"] as? String, !toolResult.isEmpty {
-                    blockTokens += TokenEstimator.estimate(toolResult)
-                }
-                if let name = block["name"] as? String, !name.isEmpty {
-                    blockTokens += TokenEstimator.estimate(name)
-                }
-                if let input = block["input"],
-                   JSONSerialization.isValidJSONObject(input),
-                   let data = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys]),
-                   let json = String(data: data, encoding: .utf8) {
-                    blockTokens += TokenEstimator.estimate(json)
-                }
-                return sum + blockTokens
+                sum + estimateBlockTokens(block)
             }
         }
-        return 0
+    }
+
+    private static func estimateBlockTokens(_ block: AnthropicContentBlock) -> Int {
+        switch block {
+        case .text(let text, _):
+            return text.isEmpty ? 0 : TokenEstimator.estimate(text)
+        case .toolResult(_, let content, _):
+            return content.isEmpty ? 0 : TokenEstimator.estimate(content)
+        case .toolUse(_, let name, let input, _):
+            var tokens = name.isEmpty ? 0 : TokenEstimator.estimate(name)
+            let json = input.jsonString()
+            if json != "null" {
+                tokens += TokenEstimator.estimate(json)
+            }
+            return tokens
+        }
     }
 
     // MARK: - 响应模型
@@ -230,9 +212,7 @@ extension AnthropicClient {
             let thinking: String?
             let id: String?
             let name: String?
-            let input: AnyCodableValue?
-
-            var inputObject: Any? { input?.jsonValue }
+            let input: JSONValue?
         }
         let content: [ContentBlock]?
         let stop_reason: String?
@@ -241,34 +221,123 @@ extension AnthropicClient {
     }
 }
 
-/// 轻量 JSON 值包装，用于将 Anthropic `tool_use.input` 还原为 JSON 字符串。
-enum AnyCodableValue: Decodable {
-    case string(String)
-    case number(Double)
-    case bool(Bool)
-    case array([AnyCodableValue])
-    case object([String: AnyCodableValue])
-    case null
+struct AnthropicCacheControl: Encodable, Equatable {
+    var type: String
+    var ttl: String? = nil
+}
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if container.decodeNil() { self = .null; return }
-        if let b = try? container.decode(Bool.self) { self = .bool(b); return }
-        if let d = try? container.decode(Double.self) { self = .number(d); return }
-        if let s = try? container.decode(String.self) { self = .string(s); return }
-        if let arr = try? container.decode([AnyCodableValue].self) { self = .array(arr); return }
-        if let obj = try? container.decode([String: AnyCodableValue].self) { self = .object(obj); return }
-        self = .null
-    }
+struct AnthropicTextBlock: Encodable {
+    var type: String = "text"
+    var text: String
+    var cache_control: AnthropicCacheControl? = nil
+}
 
-    var jsonValue: Any {
+enum AnthropicSystemContent: Encodable {
+    case text(String)
+    case blocks([AnthropicTextBlock])
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
         switch self {
-        case .string(let s): return s
-        case .number(let n): return n
-        case .bool(let b): return b
-        case .array(let arr): return arr.map(\.jsonValue)
-        case .object(let obj): return obj.mapValues(\.jsonValue)
-        case .null: return NSNull()
+        case .text(let text):
+            try container.encode(text)
+        case .blocks(let blocks):
+            try container.encode(blocks)
         }
     }
+}
+
+enum AnthropicMessageContent: Encodable {
+    case text(String)
+    case blocks([AnthropicContentBlock])
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .text(let text):
+            try container.encode(text)
+        case .blocks(let blocks):
+            try container.encode(blocks)
+        }
+    }
+}
+
+enum AnthropicContentBlock: Encodable {
+    case text(text: String, cacheControl: AnthropicCacheControl?)
+    case toolUse(id: String, name: String, input: JSONValue, cacheControl: AnthropicCacheControl?)
+    case toolResult(toolUseID: String, content: String, cacheControl: AnthropicCacheControl?)
+
+    private enum CodingKeys: String, CodingKey {
+        case type, text, cache_control, id, name, input, tool_use_id, content
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .text(let text, let cacheControl):
+            try container.encode("text", forKey: .type)
+            try container.encode(text, forKey: .text)
+            try container.encodeIfPresent(cacheControl, forKey: .cache_control)
+        case .toolUse(let id, let name, let input, let cacheControl):
+            try container.encode("tool_use", forKey: .type)
+            try container.encode(id, forKey: .id)
+            try container.encode(name, forKey: .name)
+            try container.encode(input, forKey: .input)
+            try container.encodeIfPresent(cacheControl, forKey: .cache_control)
+        case .toolResult(let toolUseID, let content, let cacheControl):
+            try container.encode("tool_result", forKey: .type)
+            try container.encode(toolUseID, forKey: .tool_use_id)
+            try container.encode(content, forKey: .content)
+            try container.encodeIfPresent(cacheControl, forKey: .cache_control)
+        }
+    }
+
+    func attachingCacheControl(_ cacheControl: AnthropicCacheControl) -> AnthropicContentBlock {
+        switch self {
+        case .text(let text, _):
+            return .text(text: text, cacheControl: cacheControl)
+        case .toolUse(let id, let name, let input, _):
+            return .toolUse(id: id, name: name, input: input, cacheControl: cacheControl)
+        case .toolResult(let toolUseID, let content, _):
+            return .toolResult(toolUseID: toolUseID, content: content, cacheControl: cacheControl)
+        }
+    }
+}
+
+struct AnthropicMessage: Encodable {
+    var role: String
+    var content: AnthropicMessageContent
+}
+
+struct AnthropicTool: Encodable {
+    var name: String
+    var description: String
+    var input_schema: JSONValue
+    var cache_control: AnthropicCacheControl? = nil
+}
+
+struct AnthropicToolChoice: Encodable {
+    var type: String
+    var name: String? = nil
+    var disable_parallel_tool_use: Bool? = nil
+}
+
+struct AnthropicThinking: Encodable {
+    var type: String
+}
+
+struct AnthropicOutputConfig: Encodable {
+    var effort: String
+}
+
+struct AnthropicRequestBody: Encodable {
+    var model: String
+    var max_tokens: Int
+    var messages: [AnthropicMessage]
+    var stream: Bool
+    var system: AnthropicSystemContent? = nil
+    var tools: [AnthropicTool]? = nil
+    var tool_choice: AnthropicToolChoice? = nil
+    var thinking: AnthropicThinking? = nil
+    var output_config: AnthropicOutputConfig? = nil
 }

@@ -23,7 +23,7 @@ struct EntityPageEditorSheet: View {
     @State private var enabled: Bool
     @State private var isLocked: Bool
 
-    private let allKinds: [EntityKind] = [.character, .location, .artifact, .lore]
+    private let allKinds: [EntityKind] = EntityKind.allCases
 
     init(
         session: ProjectSession,
@@ -218,7 +218,7 @@ struct EntityPageEditorSheet: View {
             page,
             isReplacement: true
         )
-        store.toast = existingPage == nil ? "已添加档案" : "已保存修改"
+        store.showToast(existingPage == nil ? "已添加档案" : "已保存修改")
         dismiss()
     }
 }

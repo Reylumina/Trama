@@ -5,16 +5,8 @@ import SwiftUI
 import UIKit
 
 struct WriterMessageActions {
-    var copy: () -> Void = {}
-    var insert: () -> Void = {}
-    var append: () -> Void = {}
-    var regenerate: () -> Void = {}
-    var rollback: () -> Void = {}
     var selectVariant: (Int) -> Void = { _ in }
-    var cleanupVersions: () -> Void = {}
-    var deleteVariant: () -> Void = {}
     var toggleSelection: () -> Void = {}
-    var beginSelection: () -> Void = {}
 }
 
 /// 一条已完成的助手或用户消息。版本切换条只在有多版本时出现。

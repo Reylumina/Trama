@@ -165,44 +165,71 @@ extension DeltaExtractor {
         idMapping: EntityResolver.ExtractionIDMapping?,
         now: Date
     ) -> [EpistemicBelief] {
-        guard !rawIDs.isEmpty else { return [] }
         let byID = activeBeliefLookup(from: existingBeliefsByCharacter)
-
-        var seen = Set<String>()
-        var retracted: [EpistemicBelief] = []
-        for (idx, raw) in rawIDs.enumerated() {
-            let shortToken = EntityResolver.parseShortIDToken(raw, prefix: "B")
-            let realID: String
-            if let shortToken, let mapped = idMapping?.beliefShortToReal[shortToken] {
-                realID = mapped
-            } else if idMapping == nil || (idMapping?.beliefShortToReal.isEmpty ?? true) {
-                realID = raw
-            } else {
-                continue
-            }
-            guard let target = byID[realID], seen.insert(target.id).inserted else { continue }
-            retracted.append(
-                EpistemicBelief(
-                    id: makeDeterministicItemID(
-                        nodeID: nodeID,
-                        prefix: "neg_belief",
-                        index: idx,
-                        seed: target.id
-                    ),
-                    characterID: target.characterID,
-                    topic: target.topic,
-                    believedTruth: target.believedTruth,
-                    knowsSecret: target.knowsSecret,
-                    authority: .canonProseQuote,
-                    updatedAtNodeID: nodeID,
-                    quoteAnchor: nil,
-                    supersedesBeliefID: target.id,
-                    isRetracted: true,
-                    updatedAt: now
-                )
+        let targets = resolveNegatedTargets(
+            rawIDs,
+            prefix: "B",
+            mapping: idMapping?.beliefs,
+            existingByID: byID,
+            id: \.id
+        )
+        return targets.map { entry in
+            let target = entry.target
+            return EpistemicBelief(
+                id: makeDeterministicItemID(
+                    nodeID: nodeID,
+                    prefix: "neg_belief",
+                    index: entry.index,
+                    seed: target.id
+                ),
+                characterID: target.characterID,
+                topic: target.topic,
+                believedTruth: target.believedTruth,
+                knowsSecret: target.knowsSecret,
+                authority: .canonProseQuote,
+                updatedAtNodeID: nodeID,
+                quoteAnchor: nil,
+                supersedesBeliefID: target.id,
+                isRetracted: true,
+                updatedAt: now
             )
         }
-        return retracted
+    }
+
+    static func resolveNegatedTargets<Item>(
+        _ rawIDs: [String],
+        prefix: String,
+        mapping: EntityResolver.ShortIDBiMap?,
+        existingByID: [String: Item],
+        id: KeyPath<Item, String>
+    ) -> [(index: Int, target: Item)] {
+        guard !rawIDs.isEmpty, !existingByID.isEmpty else { return [] }
+        var seen = Set<String>()
+        var resolved: [(index: Int, target: Item)] = []
+        for (index, raw) in rawIDs.enumerated() {
+            guard let realID = resolveNegatedID(raw, prefix: prefix, mapping: mapping),
+                  let target = existingByID[realID],
+                  seen.insert(target[keyPath: id]).inserted else {
+                continue
+            }
+            resolved.append((index: index, target: target))
+        }
+        return resolved
+    }
+
+    private static func resolveNegatedID(
+        _ raw: String,
+        prefix: String,
+        mapping: EntityResolver.ShortIDBiMap?
+    ) -> String? {
+        if let shortToken = EntityResolver.parseShortIDToken(raw, prefix: prefix),
+           let mapped = mapping?.realID(for: shortToken) {
+            return mapped
+        }
+        if mapping == nil || (mapping?.isEmpty ?? true) {
+            return raw
+        }
+        return nil
     }
 
     static func parseBeliefItems(
@@ -215,39 +242,23 @@ extension DeltaExtractor {
         var epistemicBeliefs: [EpistemicBelief] = []
 
         for (idx, item) in rawBeliefs.enumerated() {
-            let matchedExisting: EpistemicBelief?
-            if !item.beliefID.isEmpty {
-                let shortToken = EntityResolver.parseShortIDToken(item.beliefID, prefix: "B")
-                let realID = shortToken.flatMap { context.idMapping?.beliefShortToReal[$0] } ?? item.beliefID
-                matchedExisting = existingByID[realID]
-            } else {
-                matchedExisting = nil
-            }
-
+            let matchedExisting = matchedBelief(
+                for: item,
+                existingByID: existingByID,
+                context: context
+            )
             let topic = item.topic.isEmpty ? (matchedExisting?.topic ?? "") : item.topic
             guard !topic.isEmpty, !item.believedTruth.isEmpty else {
                 continue
             }
-
-            let resolvedCharID: String
-            if item.characterID.isEmpty {
-                guard let matchedExisting else { continue }
-                resolvedCharID = matchedExisting.characterID
-            } else if let resolved = resolveEntityID(
-                rawID: item.characterID,
-                expectedKind: .character,
-                shouldResolve: context.shouldResolveEntities,
-                lookup: context.entityLookup,
-                mapping: context.idMapping,
-                newEntityRefs: context.newEntityRefs
-            ) {
-                // 角色认知严格限定 .character，禁止跨类型回退到地点/物件/世界观。
-                resolvedCharID = resolved.id
-            } else {
-                droppedSpeculativeCount += 1
+            guard let resolvedCharID = resolveBeliefCharacterID(
+                for: item,
+                matchedExisting: matchedExisting,
+                context: context,
+                droppedSpeculativeCount: &droppedSpeculativeCount
+            ) else {
                 continue
             }
-
             guard let anchor = verifiedAnchor(
                 quote: item.quote,
                 in: context.excerpt,
@@ -258,24 +269,12 @@ extension DeltaExtractor {
                 continue
             }
 
-            let supersedesID: String?
-            if let matchedExisting, matchedExisting.characterID == resolvedCharID {
-                supersedesID = matchedExisting.id
-            } else {
-                let normTopic = EntityResolver.normalizeName(topic)
-                supersedesID = (existingBeliefsByCharacter[resolvedCharID] ?? []).first { existing in
-                    guard !existing.isRetracted else { return false }
-                    let existingNorm = EntityResolver.normalizeName(existing.topic)
-                    guard !normTopic.isEmpty, !existingNorm.isEmpty else { return false }
-                    if normTopic == existingNorm { return true }
-                    let shorter = min(normTopic.count, existingNorm.count)
-                    let longer = max(normTopic.count, existingNorm.count)
-                    // 仅在短主题足够长且占比 >= 60% 时允许子串覆写，避免「身份」误覆盖「幕后黑手身份」。
-                    return shorter >= 4
-                        && Double(shorter) / Double(longer) >= 0.6
-                        && (existingNorm.contains(normTopic) || normTopic.contains(existingNorm))
-                }?.id
-            }
+            let supersedesID = supersededBeliefID(
+                topic: topic,
+                characterID: resolvedCharID,
+                matchedExisting: matchedExisting,
+                existingBeliefsByCharacter: existingBeliefsByCharacter
+            )
 
             epistemicBeliefs.append(
                 EpistemicBelief(
@@ -301,6 +300,73 @@ extension DeltaExtractor {
         return epistemicBeliefs
     }
 
+    private static func matchedBelief(
+        for item: ExtractionSchema.BeliefItemDTO,
+        existingByID: [String: EpistemicBelief],
+        context: DeltaParsingContext
+    ) -> EpistemicBelief? {
+        guard !item.beliefID.isEmpty else { return nil }
+        let shortToken = EntityResolver.parseShortIDToken(item.beliefID, prefix: "B")
+        let realID = shortToken.flatMap {
+            context.idMapping?.beliefs.realID(for: $0)
+        } ?? item.beliefID
+        return existingByID[realID]
+    }
+
+    private static func resolveBeliefCharacterID(
+        for item: ExtractionSchema.BeliefItemDTO,
+        matchedExisting: EpistemicBelief?,
+        context: DeltaParsingContext,
+        droppedSpeculativeCount: inout Int
+    ) -> String? {
+        if item.characterID.isEmpty {
+            return matchedExisting?.characterID
+        }
+        guard let resolved = resolveEntityID(
+            rawID: item.characterID,
+            expectedKind: .character,
+            shouldResolve: context.shouldResolveEntities,
+            lookup: context.entityLookup,
+            mapping: context.idMapping,
+            newEntityRefs: context.newEntityRefs
+        ) else {
+            droppedSpeculativeCount += 1
+            return nil
+        }
+        return resolved.id
+    }
+
+    private static func supersededBeliefID(
+        topic: String,
+        characterID: String,
+        matchedExisting: EpistemicBelief?,
+        existingBeliefsByCharacter: [String: [EpistemicBelief]]
+    ) -> String? {
+        if let matchedExisting, matchedExisting.characterID == characterID {
+            return matchedExisting.id
+        }
+        return (existingBeliefsByCharacter[characterID] ?? []).first { existing in
+            isTopicSupersedingCandidate(existing, incomingTopic: topic)
+        }?.id
+    }
+
+    private static func isTopicSupersedingCandidate(
+        _ existing: EpistemicBelief,
+        incomingTopic: String
+    ) -> Bool {
+        guard !existing.isRetracted else { return false }
+        let normTopic = EntityResolver.normalizeName(incomingTopic)
+        let existingNorm = EntityResolver.normalizeName(existing.topic)
+        guard !normTopic.isEmpty, !existingNorm.isEmpty else { return false }
+        if normTopic == existingNorm { return true }
+        let shorter = min(normTopic.count, existingNorm.count)
+        let longer = max(normTopic.count, existingNorm.count)
+        // 仅在短主题足够长且占比 >= 60% 时允许子串覆写，避免「身份」误覆盖「幕后黑手身份」。
+        return shorter >= 4
+            && Double(shorter) / Double(longer) >= 0.6
+            && (existingNorm.contains(normTopic) || normTopic.contains(existingNorm))
+    }
+
     private static let quoteWrapperCharacters = CharacterSet(charactersIn: "「」『』“”\"\"''")
 
     private static let relaxedAnchorIgnoredChars: Set<Character> = [
@@ -320,20 +386,44 @@ extension DeltaExtractor {
         guard !cleanQuote.isEmpty else { return nil }
         let nsExcerpt = excerpt as NSString
 
-        let exactRange = nsExcerpt.range(of: cleanQuote)
-        if exactRange.location != NSNotFound {
-            let paragraph = excerpt
-                .components(separatedBy: "\n")
-                .first { $0.contains(cleanQuote) }
-            return TextSpanAnchor.make(
-                pageIndex: pageIndex,
-                utf16Start: baseUTF16Offset + exactRange.location,
-                utf16Length: exactRange.length,
-                quote: cleanQuote,
-                paragraphText: paragraph ?? cleanQuote
-            )
+        if let anchor = exactVerifiedAnchor(
+            quote: cleanQuote,
+            in: nsExcerpt,
+            excerpt: excerpt,
+            pageIndex: pageIndex,
+            baseUTF16Offset: baseUTF16Offset
+        ) {
+            return anchor
         }
 
+        let stripped = strippedQuote(cleanQuote)
+        if !stripped.isEmpty,
+           stripped != cleanQuote,
+           let anchor = exactVerifiedAnchor(
+               quote: stripped,
+               in: nsExcerpt,
+               excerpt: excerpt,
+               pageIndex: pageIndex,
+               baseUTF16Offset: baseUTF16Offset
+           ) {
+            return anchor
+        }
+
+        let relaxedQuote = stripped.isEmpty ? cleanQuote : stripped
+        guard let relaxedRange = relaxedAnchorRange(of: relaxedQuote, in: excerpt) else {
+            return nil
+        }
+        let matchedSlice = nsExcerpt.substring(with: relaxedRange)
+        return makeVerifiedAnchor(
+            matchedText: matchedSlice,
+            range: relaxedRange,
+            excerpt: excerpt,
+            pageIndex: pageIndex,
+            baseUTF16Offset: baseUTF16Offset
+        )
+    }
+
+    private static func strippedQuote(_ cleanQuote: String) -> String {
         var stripped = cleanQuote.trimmingCharacters(in: quoteWrapperCharacters)
         while stripped.hasSuffix("…") {
             stripped = String(stripped.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -341,37 +431,44 @@ extension DeltaExtractor {
         while stripped.hasSuffix("...") {
             stripped = String(stripped.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        if !stripped.isEmpty && stripped != cleanQuote {
-            let strippedRange = nsExcerpt.range(of: stripped)
-            if strippedRange.location != NSNotFound {
-                let paragraph = excerpt
-                    .components(separatedBy: "\n")
-                    .first { $0.contains(stripped) }
-                return TextSpanAnchor.make(
-                    pageIndex: pageIndex,
-                    utf16Start: baseUTF16Offset + strippedRange.location,
-                    utf16Length: strippedRange.length,
-                    quote: stripped,
-                    paragraphText: paragraph ?? stripped
-                )
-            }
-        }
+        return stripped
+    }
 
-        if let relaxedRange = relaxedAnchorRange(of: stripped.isEmpty ? cleanQuote : stripped, in: excerpt) {
-            let matchedSlice = nsExcerpt.substring(with: relaxedRange)
-            let paragraph = excerpt
-                .components(separatedBy: "\n")
-                .first { $0.contains(matchedSlice) }
-            return TextSpanAnchor.make(
-                pageIndex: pageIndex,
-                utf16Start: baseUTF16Offset + relaxedRange.location,
-                utf16Length: relaxedRange.length,
-                quote: matchedSlice,
-                paragraphText: paragraph ?? matchedSlice
-            )
-        }
+    private static func exactVerifiedAnchor(
+        quote: String,
+        in nsExcerpt: NSString,
+        excerpt: String,
+        pageIndex: Int,
+        baseUTF16Offset: Int
+    ) -> TextSpanAnchor? {
+        let range = nsExcerpt.range(of: quote)
+        guard range.location != NSNotFound else { return nil }
+        return makeVerifiedAnchor(
+            matchedText: quote,
+            range: range,
+            excerpt: excerpt,
+            pageIndex: pageIndex,
+            baseUTF16Offset: baseUTF16Offset
+        )
+    }
 
-        return nil
+    private static func makeVerifiedAnchor(
+        matchedText: String,
+        range: NSRange,
+        excerpt: String,
+        pageIndex: Int,
+        baseUTF16Offset: Int
+    ) -> TextSpanAnchor {
+        let paragraph = excerpt
+            .components(separatedBy: "\n")
+            .first { $0.contains(matchedText) }
+        return TextSpanAnchor.make(
+            pageIndex: pageIndex,
+            utf16Start: baseUTF16Offset + range.location,
+            utf16Length: range.length,
+            quote: matchedText,
+            paragraphText: paragraph ?? matchedText
+        )
     }
 
     /// 对空白与全半角标点容错的原文对齐：仅在去标点后不少于 4 个字符时启用，返回原始 `excerpt` 的 UTF-16 区间。

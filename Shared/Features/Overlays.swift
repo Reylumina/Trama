@@ -19,7 +19,7 @@ struct ToastView: View {
                 .foregroundStyle(.primary)
             if let actionTitle, let action {
                 Button(actionTitle) {
-                    store.toast = nil
+                    store.clearToast()
                     action()
                 }
                 .font(Font.subheadline.weight(.semibold))
@@ -39,7 +39,7 @@ struct ToastView: View {
 /// 轻提示的展示与自动消失。根视图和 sheet 共用一套计时逻辑，
 /// 避免两处分别维护 `Task.sleep` 与取消逻辑。
 struct ToastPresenter: View {
-    let text: String
+    let toast: AppToast
     var bottomPadding: CGFloat = Theme.Spacing.xxl
 
     @Environment(AppStore.self) private var store
@@ -47,17 +47,17 @@ struct ToastPresenter: View {
 
     var body: some View {
         ToastView(
-            text: text,
-            actionTitle: store.toastActionTitle,
-            action: store.toastAction
+            text: toast.message,
+            actionTitle: toast.actionTitle,
+            action: toast.action
         )
             .padding(.bottom, bottomPadding)
             .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-            .task(id: text) {
+            .task(id: toast.id) {
                 try? await Task.sleep(for: .seconds(2.2))
                 guard !Task.isCancelled else { return }
                 withAnimation(Theme.motion(Theme.motionLayout, reduceMotion: reduceMotion)) {
-                    store.toast = nil
+                    store.clearToast(id: toast.id)
                 }
             }
     }
@@ -107,7 +107,7 @@ struct SheetToastOverlay: ViewModifier {
     func body(content: Content) -> some View {
         content.overlay(alignment: .bottom) {
             if let toast = store.toast {
-                ToastPresenter(text: toast)
+                ToastPresenter(toast: toast)
             }
         }
     }

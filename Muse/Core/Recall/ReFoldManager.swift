@@ -118,13 +118,13 @@ enum ReFoldManager {
         }
 
         // 滑窗边界不能落在 tool 结果中间，避免破坏 assistant(toolCalls) 与 tool 的配对。
-        while boundaryIdx > 0, boundaryIdx < working.count, working[boundaryIdx].role == "tool" {
+        while boundaryIdx > 0, boundaryIdx < working.count, working[boundaryIdx].role == .tool {
             boundaryIdx += 1
         }
         // 活跃窗口从完整 user 轮次开始且保持非空时，跳过首位孤立的 assistant/tool。
         while boundaryIdx > 0,
               boundaryIdx + 1 < working.count,
-              working[boundaryIdx].role == "assistant" || working[boundaryIdx].role == "tool" {
+              working[boundaryIdx].role == .assistant || working[boundaryIdx].role == .tool {
             boundaryIdx += 1
         }
 
@@ -133,7 +133,7 @@ enum ReFoldManager {
         nextBoundary.deduplicatedStubs = [:]
         var seenToolOutputs: [String: Int] = [:]
         let dedupStart = allowRestoreTool ? 0 : boundaryIdx
-        for idx in working.indices where idx >= dedupStart && working[idx].role == "tool" {
+        for idx in working.indices where idx >= dedupStart && working[idx].role == .tool {
             let normalized = working[idx].content.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !normalized.isEmpty else { continue }
             if let firstIdx = seenToolOutputs[normalized] {

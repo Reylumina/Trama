@@ -112,17 +112,19 @@ extension EntityResolver {
         let upperPrefix = prefix.uppercased()
         guard upper.hasPrefix(upperPrefix) else { return nil }
         let afterPrefix = upper.dropFirst(upperPrefix.count)
-        let digits = afterPrefix.prefix(while: \.isNumber)
-        guard !digits.isEmpty else { return nil }
-        let remainder = afterPrefix.dropFirst(digits.count)
-        if let next = remainder.first {
-            let allowedSeparators: Set<Character> = [" ", "\t", "(", "（", ":", "：", "|", "｜", "-", "—", "]", "】", ")", "）"]
-            guard allowedSeparators.contains(next) else { return nil }
-        }
+        let digits = afterPrefix.prefix { $0.isASCII && $0.isNumber }
         // 去掉前导零（如 E01 -> E1）以便命中短编号表。
         guard let num = Int(digits), num > 0 else { return nil }
+        let remainder = afterPrefix.dropFirst(digits.count)
+        if let next = remainder.first, !shortIDSeparators.contains(next) {
+            return nil
+        }
         return "\(upperPrefix)\(num)"
     }
+
+    private static let shortIDSeparators: Set<Character> = [
+        " ", "\t", "(", "（", ":", "：", "|", "｜", "-", "—", "]", "】", ")", "）",
+    ]
 
     /// 校验抽取项的 `name` 是否与已有实体兼容，防止模型把短编号 `E1` 标错给另一个人物导致别名污染。
     static func isNameCompatible(_ incomingName: String, with existing: EntityPage) -> Bool {
@@ -155,7 +157,7 @@ extension EntityResolver {
         if let targetKind {
             orderedKinds = [targetKind]
         } else {
-            orderedKinds = [.character, .location, .artifact, .lore]
+            orderedKinds = EntityKind.allCases
         }
 
         var selected: [EntityPage] = []

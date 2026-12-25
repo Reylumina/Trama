@@ -27,6 +27,10 @@ enum NarrativeConfig {
         static let activeEvents = 12
         static let recentResolvedEvents = 4
         static let consolidationEntities = 12
+        static let entityAnchorCharacters = 40
+        static let plotEntityAnchorCharacters = 36
+        static let resolvedEventOutcomeCharacters = 48
+        static let threadEvidenceCharacters = 40
     }
 
     /// 提示词事件摘要截断长度。
@@ -49,10 +53,30 @@ enum NarrativeConfig {
         static let debounceInterval: Duration = .milliseconds(1_500)
     }
 
+    /// 分层记忆金字塔滚动归并阈值与保留数量。
+    enum Pyramid {
+        static let sceneCardRollupThreshold = 6
+        static let plotlineRollupThreshold = 10
+        static let retainedRecentSceneCards = 2
+        static let retainedRecentPlotlines = 2
+        static let sceneSummaryMaxChars = 120
+        static let volumeSummaryMaxChars = 150
+    }
+
     /// 终态档案整理触发阈值。
     enum Consolidation {
         static let minTouchCount = 2
         static let minFactCount = 4
-        static let summaryTriggerLength = 220
+    }
+
+    /// 离线记忆审计与安全整理阈值。
+    enum MemoryAudit {
+        static let summaryLengthLimit = EntityFieldLimit.summary
+        static let summaryCompactTarget = EntityFieldLimit.summary
+        static let hardBoundaryCountLimit = 12
+        static let activeFactCountLimit = 16
+        static let conflictWarningTrimLimit = 2
+        static let readyThreadAgeThreshold = 6
+        static let pendingThreadAgeThreshold = 12
     }
 }

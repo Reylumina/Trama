@@ -125,6 +125,7 @@ final class NarrativeCoordinator {
         let resolvedParentID = parentID ?? workspace.storyGraph.headNodeID
         let node = PlotNode(
             parentID: resolvedParentID,
+            origin: .planned,
             summary: cleanSummary
         )
         try workspace.storyGraph.appendNode(node)

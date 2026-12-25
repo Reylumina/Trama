@@ -8,6 +8,58 @@ struct ReFoldPlan: Equatable {
     var deduplicatedToolCount: Int
 }
 
+/// 对话历史分块可逆折叠边界：保留前部前缀稳定性并记录按步恢复存根。
+struct ReFoldBoundary: Codable, Hashable {
+    @DefaultZero var boundaryTurnIndex: Int
+    @DefaultOneInt var stride: Int
+    @DefaultEmptyIntStringMap var foldedStepNotes: [Int: String]
+    @DefaultEmptyIntStringMap var deduplicatedStubs: [Int: String]
+
+    init(
+        boundaryTurnIndex: Int = 0,
+        stride: Int = 4,
+        foldedStepNotes: [Int: String] = [:],
+        deduplicatedStubs: [Int: String] = [:]
+    ) {
+        self.boundaryTurnIndex = max(0, boundaryTurnIndex)
+        self.stride = max(1, stride)
+        self.foldedStepNotes = foldedStepNotes
+        self.deduplicatedStubs = deduplicatedStubs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case boundaryTurnIndex, stride, foldedStepNotes, deduplicatedStubs
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedBoundary = try c.decode(Default<ZeroIntDefault>.self, forKey: .boundaryTurnIndex).wrappedValue
+        let decodedStride = try c.decode(Default<OneIntDefault>.self, forKey: .stride).wrappedValue
+        let decodedNotes = try c.decode(Default<EmptyIntStringMapDefault>.self, forKey: .foldedStepNotes).wrappedValue
+        let decodedStubs = try c.decode(Default<EmptyIntStringMapDefault>.self, forKey: .deduplicatedStubs).wrappedValue
+        self.init(
+            boundaryTurnIndex: decodedBoundary,
+            stride: decodedStride,
+            foldedStepNotes: decodedNotes,
+            deduplicatedStubs: decodedStubs
+        )
+    }
+
+    /// 历史消息被删改、撤回或重插后，清理从受影响轮次起的折叠边界与存根，防止错位覆盖后续短消息。
+    mutating func invalidate(fromTurnIndex turnIndex: Int) {
+        if turnIndex <= 0 {
+            boundaryTurnIndex = 0
+            foldedStepNotes = [:]
+            deduplicatedStubs = [:]
+            return
+        }
+        let safeStride = max(1, stride)
+        boundaryTurnIndex = min(boundaryTurnIndex, (turnIndex / safeStride) * safeStride)
+        foldedStepNotes = foldedStepNotes.filter { $0.key < boundaryTurnIndex }
+        deduplicatedStubs = deduplicatedStubs.filter { $0.key < turnIndex }
+    }
+}
+
 /// 确定性对话流可逆折叠器：通过固定边界步长折叠早期冗余交互与重复工具输出，
 /// 保持前部上下文结构稳定以保护前缀缓存，并支持在尾部通过 `restore_turn` 无损复原原文。
 enum ReFoldManager {
@@ -18,7 +70,6 @@ enum ReFoldManager {
     static let hysteresisLowWaterRatio = 0.65
 
     static func adaptiveHorizonTokens(
-        modelContextWindow: Int,
         effectiveInputBudget: Int
     ) -> Int {
         min(max(1_024, effectiveInputBudget), maxHistoryHorizonTokens)
@@ -31,7 +82,6 @@ enum ReFoldManager {
     static func apply(
         history: [LLMMessage],
         boundary: ReFoldBoundary,
-        modelContextWindow: Int,
         effectiveInputBudget: Int,
         allowRestoreTool: Bool = true
     ) -> ReFoldPlan {
@@ -52,7 +102,6 @@ enum ReFoldManager {
         let recentProtectedCount = min(6, working.count)
         let maxFoldableEnd = max(0, working.count - recentProtectedCount)
         let horizon = adaptiveHorizonTokens(
-            modelContextWindow: modelContextWindow,
             effectiveInputBudget: effectiveInputBudget
         )
 
@@ -75,13 +124,13 @@ enum ReFoldManager {
         }
 
         // 确保滑窗边界不会落在 orphan tool 结果中间，避免破坏 assistant(toolCalls) -> tool 配对。
-        while boundaryIdx > 0 && boundaryIdx < working.count && working[boundaryIdx].role == "tool" {
+        while boundaryIdx > 0 && boundaryIdx < working.count && working[boundaryIdx].role == .tool {
             boundaryIdx += 1
         }
         // 尽量跳过边界首位的孤立 assistant/tool，使活跃窗口从完整 user 轮次开始并保留至少一条消息。
         while boundaryIdx > 0,
               boundaryIdx + 1 < working.count,
-              working[boundaryIdx].role == "assistant" || working[boundaryIdx].role == "tool" {
+              working[boundaryIdx].role == .assistant || working[boundaryIdx].role == .tool {
             boundaryIdx += 1
         }
 
@@ -90,7 +139,7 @@ enum ReFoldManager {
         nextBoundary.deduplicatedStubs = [:]
         var seenToolOutputs: [String: Int] = [:]
         let dedupStart = allowRestoreTool ? 0 : boundaryIdx
-        for idx in working.indices where idx >= dedupStart && working[idx].role == "tool" {
+        for idx in working.indices where idx >= dedupStart && working[idx].role == .tool {
             let normalized = working[idx].content.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !normalized.isEmpty else { continue }
             if let firstIdx = seenToolOutputs[normalized] {

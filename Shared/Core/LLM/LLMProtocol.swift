@@ -1,24 +1,34 @@
 import Foundation
 import os
 
+/// 对话消息角色。JSON 编解码沿用 `system` / `user` / `assistant` / `tool` 字符串。
+enum LLMRole: String, Codable, Hashable, Sendable, CustomStringConvertible {
+    case system
+    case user
+    case assistant
+    case tool
+
+    var description: String { rawValue }
+}
+
 /// 发送给 LLM 的消息结构。与 `ChatMessage` 区分：`ChatMessage` 为 UI 层
 /// 编辑实体（包含多分支），此处仅包含实际发送所需的 role 与 content。
 struct LLMMessage: Codable, Hashable {
-    var role: String
+    var role: LLMRole
     var content: String
     var reasoningContent: String? = nil
     /// 模型发起的函数调用清单（工具对话轮次序列化用）。
     var toolCalls: [LLMToolCall]? = nil
-    /// 工具返回消息关联的调用 ID（`role == "tool"` 时附带）。
+    /// 工具返回消息关联的调用 ID（`role == .tool` 时附带）。
     var toolCallID: String? = nil
 
-    static func system(_ s: String) -> LLMMessage { .init(role: "system", content: s) }
-    static func user(_ s: String) -> LLMMessage { .init(role: "user", content: s) }
+    static func system(_ s: String) -> LLMMessage { .init(role: .system, content: s) }
+    static func user(_ s: String) -> LLMMessage { .init(role: .user, content: s) }
     static func assistant(
         _ s: String,
         reasoningContent: String? = nil
     ) -> LLMMessage {
-        .init(role: "assistant", content: s, reasoningContent: reasoningContent)
+        .init(role: .assistant, content: s, reasoningContent: reasoningContent)
     }
     static func assistantToolCalls(
         _ calls: [LLMToolCall],
@@ -26,14 +36,14 @@ struct LLMMessage: Codable, Hashable {
         reasoningContent: String? = nil
     ) -> LLMMessage {
         .init(
-            role: "assistant",
+            role: .assistant,
             content: content,
             reasoningContent: reasoningContent,
             toolCalls: calls.isEmpty ? nil : calls
         )
     }
     static func toolResult(callID: String, content: String) -> LLMMessage {
-        .init(role: "tool", content: content, toolCallID: callID)
+        .init(role: .tool, content: content, toolCallID: callID)
     }
 }
 
@@ -49,33 +59,6 @@ struct LLMToolCall: Codable, Hashable, Sendable {
     var id: String
     var functionName: String
     var arguments: String
-}
-
-/// 推理方言：统一封装不同服务商/模型对 `reasoning_content` 字段的差异。
-enum ReasoningDialect {
-    case deepseek
-    case kimi
-    case glm
-    case standard
-
-    init(isDeepSeek: Bool, model: String) {
-        if isDeepSeek {
-            self = .deepseek
-            return
-        }
-        let lower = model.lowercased()
-        if lower.contains("deepseek") {
-            self = .deepseek
-        } else if lower.contains("kimi") || lower.contains("moonshot") {
-            self = .kimi
-        } else if lower.contains("glm") {
-            self = .glm
-        } else {
-            self = .standard
-        }
-    }
-
-    var supportsReasoningContent: Bool { self != .standard }
 }
 
 /// 一次聊天补全请求。
@@ -112,6 +95,8 @@ struct LLMRequest {
     var promptCacheKey: String?
     /// Anthropic 稳定断点是否请求 1 小时缓存 TTL。
     var extendedCacheTTL: Bool
+    /// 消息尾部是否为断流续写三元组 `[user, assistant(fragment), user(continue)]`。
+    var hasContinuationTailTuple: Bool
 
     init(
         model: String,
@@ -130,7 +115,8 @@ struct LLMRequest {
         forceThinkingDisabledLiteral: Bool = false,
         ephemeralTailInstruction: String? = nil,
         promptCacheKey: String? = nil,
-        extendedCacheTTL: Bool = false
+        extendedCacheTTL: Bool = false,
+        hasContinuationTailTuple: Bool = false
     ) {
         self.model = model
         self.messages = messages
@@ -149,6 +135,7 @@ struct LLMRequest {
         self.ephemeralTailInstruction = ephemeralTailInstruction
         self.promptCacheKey = promptCacheKey
         self.extendedCacheTTL = extendedCacheTTL
+        self.hasContinuationTailTuple = hasContinuationTailTuple
     }
 
     var hasForcedToolChoice: Bool {
@@ -169,142 +156,7 @@ struct LLMRequest {
 
     /// 序列化请求体；思考档位与推理字段按服务商能力档案决定。
     func jsonBody(provider: ProviderSetting) -> Data {
-        let style = provider.requestStyle
-        let resolved = resolveThinking(for: provider)
-        let dialect = ReasoningDialect(isDeepSeek: style.isDeepSeek, model: model)
-        let serializedMessages = messages.map { serializeMessage($0, dialect: dialect) }
-
-        var body: [String: Any] = [
-            "model": model,
-            "messages": serializedMessages,
-            "stream": stream,
-        ]
-        if stream, sendStreamOptions, style.sendsStreamOptions {
-            body["stream_options"] = ["include_usage": true]
-        }
-
-        applyThinkingConfig(
-            to: &body,
-            resolved: resolved
-        )
-
-        let mappedTools: [[String: Any]] = (tools ?? []).compactMap { tool in
-            guard let data = tool.parametersJSON.data(using: .utf8),
-                  let params = try? JSONSerialization.jsonObject(with: data) else {
-                return nil
-            }
-            return [
-                "type": "function",
-                "function": [
-                    "name": tool.name,
-                    "description": tool.description,
-                    "parameters": params,
-                ] as [String: Any],
-            ]
-        }
-        if !mappedTools.isEmpty {
-            body["tools"] = mappedTools
-            if let toolChoiceName, !toolChoiceName.isEmpty {
-                body["tool_choice"] = [
-                    "type": "function",
-                    "function": ["name": toolChoiceName],
-                ] as [String: Any]
-            }
-            if let parallelToolCalls {
-                body["parallel_tool_calls"] = parallelToolCalls
-            }
-        }
-
-        body["max_tokens"] = maxTokens
-
-        // 固定键序序列化，避免嵌套字典 hash 抖动破坏服务端 KV Cache 前缀匹配。
-        return (try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])) ?? Data()
-    }
-
-    private func serializeMessage(_ msg: LLMMessage, dialect: ReasoningDialect) -> [String: Any] {
-        var dict: [String: Any] = ["role": msg.role, "content": msg.content]
-        if msg.role == "tool", let callID = msg.toolCallID, !callID.isEmpty {
-            dict["tool_call_id"] = callID
-            return dict
-        }
-        guard msg.role == "assistant" else { return dict }
-        if dialect.supportsReasoningContent,
-           let reasoning = msg.reasoningContent,
-           !reasoning.isEmpty {
-            dict["reasoning_content"] = reasoning
-        }
-        if let calls = msg.toolCalls, !calls.isEmpty {
-            dict["tool_calls"] = calls.map { call in
-                [
-                    "id": call.id,
-                    "type": "function",
-                    "function": [
-                        "name": call.functionName,
-                        "arguments": call.arguments,
-                    ],
-                ] as [String: Any]
-            }
-        }
-        return dict
-    }
-
-    private func applyThinkingConfig(
-        to body: inout [String: Any],
-        resolved: ResolvedThinking
-    ) {
-        if resolved.forceThinkingDisabledLiteral {
-            body["thinking"] = ["type": "disabled"]
-            body["temperature"] = temperature
-            return
-        }
-        if resolved.omitThinking {
-            body["temperature"] = temperature
-            return
-        }
-
-        if resolved.shouldSendTemperature {
-            body["temperature"] = temperature
-        }
-
-        let effort = resolved.wireEffort
-        switch resolved.wireFormat {
-        case .none:
-            break
-        case .openAIChatEffort(let emitNoneWhenOff):
-            if resolved.isEnabled || emitNoneWhenOff {
-                body["reasoning_effort"] = effort
-            }
-        case .openRouterReasoning:
-            if resolved.isEnabled {
-                body["reasoning"] = ["effort": effort]
-            } else {
-                body["reasoning"] = ["enabled": false]
-            }
-        case .deepSeekChat:
-            if resolved.isEnabled {
-                body["thinking"] = ["type": "enabled"]
-                body["reasoning_effort"] = effort
-            } else {
-                body["thinking"] = ["type": "disabled"]
-            }
-        case .glmChat:
-            body["thinking"] = ["type": "enabled"]
-            body["reasoning_effort"] = effort
-        case .kimiChat:
-            body["reasoning_effort"] = effort
-        case .qwenChat:
-            if resolved.isEnabled {
-                body["enable_thinking"] = true
-                body["reasoning_effort"] = effort
-            } else {
-                body["enable_thinking"] = false
-            }
-        case .hunyuanChat:
-            body["reasoning_effort"] = resolved.isEnabled ? effort : "no_think"
-        case .openAIResponses, .anthropicAdaptive, .anthropicEffortOnly,
-             .anthropicEnabledToggle, .geminiThinkingConfig:
-            break
-        }
+        OpenAICompatibleClient.requestBody(for: self, provider: provider)
     }
 }
 
@@ -416,6 +268,46 @@ enum LLMTokenUsage {
     static func currentCacheStats() -> CacheStats {
         cacheStats.withLock { $0 }
     }
+
+    /// 非流式路径统一收口：记录缓存命中观测、解析用量并回调调用方。
+    @discardableResult
+    static func recordAndReport(
+        providerKind: String,
+        reportedPrompt: Int? = nil,
+        reportedCompletion: Int? = nil,
+        reportedTotal: Int? = nil,
+        reportedCached: Int? = nil,
+        request: LLMRequest,
+        outputText: String = "",
+        reasoningText: String = "",
+        toolCalls: [LLMToolCall] = [],
+        emittedAnything: Bool = true,
+        onUsage: (@Sendable (LLMUsageRecord) -> Void)?
+    ) -> LLMUsageRecord {
+        if let prompt = reportedPrompt, prompt > 0 {
+            recordCacheObservation(
+                provider: providerKind,
+                promptTokens: prompt,
+                cachedTokens: reportedCached ?? 0
+            )
+        }
+        let record = resolveRecord(
+            reportedPrompt: reportedPrompt,
+            reportedCompletion: reportedCompletion,
+            reportedTotal: reportedTotal,
+            reportedCached: reportedCached,
+            request: request,
+            outputText: outputText,
+            reasoningText: reasoningText,
+            toolCalls: toolCalls,
+            emittedAnything: emittedAnything
+        )
+        if record.totalTokens > 0 {
+            onUsage?(record)
+        }
+        return record
+    }
+
     /// 优先采用服务端返回的 `usage` 拆分量；若仅返回一侧或未返回（如部分流式网关或中途停止），
     /// 则在已产生有效输出时按 `TokenEstimator` 补齐缺失侧，返回结构化 `LLMUsageRecord`。
     static func resolveRecord(

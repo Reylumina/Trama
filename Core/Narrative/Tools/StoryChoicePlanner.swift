@@ -1,19 +1,5 @@
 import Foundation
 
-enum StoryChoiceParseError: Error, LocalizedError, Equatable {
-    case noJSON
-    case invalidStructure(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .noJSON:
-            return "推演响应中未找到有效 JSON 对象"
-        case .invalidStructure(let detail):
-            return "分支推演 JSON 结构无效：\(detail)"
-        }
-    }
-}
-
 /// 单条可供作者点选定调的后续剧情分支选项。
 struct StoryChoice: Identifiable, Codable, Hashable {
     var id: String
@@ -110,6 +96,54 @@ struct StoryPlanningContext {
 enum StoryChoicePlanner {
 
     static let recommendedTemperature: Double = 0.75
+
+    /// 按需规划下一步 2-3 个剧情分支选项（不修改任何账本，仅返回候选方案供作者抉择）。
+    @MainActor
+    static func suggestNextChoices(
+        session: ProjectSession,
+        store: AppStore,
+        desiredCount: Int = 3,
+        excludedTitles: [String] = [],
+        preferredAxes: [StoryDirectionAxis] = []
+    ) async throws -> [StoryChoice] {
+        let requestContext = try WorldRequestContext.make(store: store)
+        let workspace = session.ensureNarrativeState()
+        let state = workspace.currentState()
+        let tailSource = session.readManuscriptTail(maxUTF16: 3_000)
+        let tail = PromptComposer.codePointTail(tailSource, limit: 2_500)
+        let enabledUniverses = store.settings.enabledUniverseEntries(
+            for: session.payload.enabledUniverseEntryIDs
+        )
+        let recentUserIntents = session.payload.messages
+            .filter { $0.role == .user }
+            .suffix(2)
+            .map(\.content)
+        let planningContext = StoryPlanningContext(
+            globalPreset: store.settings.globalPreset,
+            skills: store.settings.skills,
+            universes: enabledUniverses,
+            povCharacterID: workspace.activePOVCharacterID,
+            recentUserIntents: recentUserIntents,
+            excludedTitles: excludedTitles,
+            preferredAxes: preferredAxes
+        )
+        let messages = buildPlanningMessages(
+            state: state,
+            manuscriptTail: tail,
+            desiredCount: desiredCount,
+            context: planningContext
+        )
+        let request = WorldRequestContext.request(
+            provider: requestContext.provider,
+            messages: messages,
+            failOnLength: true,
+            thinkingIntent: .disabled,
+            temperature: recommendedTemperature,
+            maxTokens: 2_048
+        )
+        let raw = try await requestContext.client.complete(request)
+        return try parseChoices(from: raw, limit: desiredCount)
+    }
 
     /// 使用外部随机数生成器抽取互不重复的推进维度，优先轮换尚未展示的维度。
     static func sampleAxes(
@@ -272,9 +306,8 @@ enum StoryChoicePlanner {
         let resolvedPOVID = context.povCharacterID.flatMap {
             state.entityPages[$0]?.enabled == true ? $0 : nil
         }
-        let povBlindSpots: [EpistemicBelief] = resolvedPOVID.map {
-            state.beliefs(for: $0).filter { !$0.knowsSecret }
-        } ?? []
+        let povFilter = POVBlindSpotFilter(povCharacterID: resolvedPOVID, state: state)
+        let povBlindSpots = povFilter.blindSpots
 
         if let povID = resolvedPOVID, let povPage = state.entityPages[povID] {
             var povLines = [
@@ -308,7 +341,7 @@ enum StoryChoicePlanner {
             .map(\.page)
         if !sceneCandidates.isEmpty {
             let entityLines = sceneCandidates.map {
-                formatEntityPersonaLine(page: $0, state: state, povCharacterID: resolvedPOVID, povBlindSpots: povBlindSpots)
+                formatEntityPersonaLine(page: $0, state: state, povFilter: povFilter)
             }
             sections.append("【在场及关联角色/设定人设】\n" + entityLines.joined(separator: "\n"))
         }
@@ -340,16 +373,70 @@ enum StoryChoicePlanner {
         return sections
     }
 
+    private struct ChoiceItemDTO: Decodable {
+        @Trimmed var title: String
+        @Trimmed var name: String
+        @Trimmed var label: String
+        @Trimmed var direction: String
+        @Trimmed var plot: String
+        @Trimmed var summary: String
+        @Trimmed var action: String
+        @Trimmed var toneNote: String
+        @Trimmed var toneNoteCamel: String
+        @Trimmed var note: String
+        @Trimmed var tensionHook: String
+        @Trimmed var tensionHookCamel: String
+        @Trimmed var hook: String
+        @Trimmed var risk: String
+        @DelimitedStringList var involvedEntityIDs: [String]
+        @DelimitedStringList var involvedEntityIDsCamel: [String]
+
+        private enum CodingKeys: String, CodingKey {
+            case title, name, label, direction, plot, summary, action
+            case note, hook, risk
+            case toneNote = "tone_note"
+            case toneNoteCamel = "toneNote"
+            case tensionHook = "tension_hook"
+            case tensionHookCamel = "tensionHook"
+            case involvedEntityIDs = "involved_entity_ids"
+            case involvedEntityIDsCamel = "involvedEntityIDs"
+        }
+
+        var resolvedTitle: String {
+            [title, name, label].first { !$0.isEmpty } ?? ""
+        }
+
+        var resolvedDirection: String {
+            [direction, plot, summary, action].first { !$0.isEmpty } ?? ""
+        }
+
+        var resolvedToneNote: String {
+            [toneNote, toneNoteCamel, note, tensionHook, tensionHookCamel, hook, risk]
+                .first { !$0.isEmpty } ?? ""
+        }
+
+        var resolvedEntityIDs: [String] {
+            involvedEntityIDs.isEmpty ? involvedEntityIDsCamel : involvedEntityIDs
+        }
+    }
+
+    private struct ChoiceResponseDTO: Decodable {
+        private var choices: [LenientElement<ChoiceItemDTO>]?
+        private var branches: [LenientElement<ChoiceItemDTO>]?
+        private var options: [LenientElement<ChoiceItemDTO>]?
+
+        var items: [ChoiceItemDTO]? {
+            (choices ?? branches ?? options)?.compactMap(\.value)
+        }
+    }
+
     static func parseChoices(from raw: String, limit: Int = 3) throws -> [StoryChoice] {
-        guard let jsonString = NarrativeJSONScanner.extractFirstJSONObject(from: raw) else {
-            throw StoryChoiceParseError.noJSON
-        }
-        guard let data = jsonString.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else {
-            throw StoryChoiceParseError.invalidStructure("无法解析为 JSON 字典")
-        }
-        guard let rawChoices = (object["choices"] ?? object["branches"] ?? object["options"]) as? [[String: Any]] else {
+        let dto = try ExtractionSchema.decode(
+            ChoiceResponseDTO.self,
+            from: raw,
+            invalidMessage: "分支推演 JSON 结构无效"
+        )
+        guard let rawChoices = dto.items else {
             throw StoryChoiceParseError.invalidStructure("缺少 choices 数组")
         }
 
@@ -358,26 +445,18 @@ enum StoryChoicePlanner {
         var seenTitles = Set<String>()
 
         for item in rawChoices {
-            let title = NarrativeJSONScanner.firstNonEmptyString(item, keys: ["title", "name", "label"])
-            let direction = NarrativeJSONScanner.firstNonEmptyString(item, keys: ["direction", "plot", "summary", "action"])
-            let toneNote = NarrativeJSONScanner.firstNonEmptyString(
-                item,
-                keys: ["tone_note", "toneNote", "note", "tension_hook", "tensionHook", "hook", "risk"]
-            )
+            let title = item.resolvedTitle
+            let direction = item.resolvedDirection
             guard !title.isEmpty, !direction.isEmpty else { continue }
             guard seenTitles.insert(title).inserted else { continue }
-
-            let entityIDs = ((item["involved_entity_ids"] ?? item["involvedEntityIDs"]) as? [String] ?? [])
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
 
             parsed.append(
                 StoryChoice(
                     id: "choice_\(parsed.count + 1)_\(ContentHash.of(title).prefix(8))",
                     title: title,
                     direction: direction,
-                    tensionHook: toneNote,
-                    involvedEntityIDs: entityIDs
+                    tensionHook: item.resolvedToneNote,
+                    involvedEntityIDs: item.resolvedEntityIDs
                 )
             )
             if parsed.count >= maxCount {
@@ -406,8 +485,7 @@ enum StoryChoicePlanner {
     private static func formatEntityPersonaLine(
         page: EntityPage,
         state: NarrativeSnapshot,
-        povCharacterID: String?,
-        povBlindSpots: [EpistemicBelief]
+        povFilter: POVBlindSpotFilter
     ) -> String {
         var parts: [String] = []
         let cleanIdentity = page.identity.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -427,23 +505,14 @@ enum StoryChoicePlanner {
         if !page.hardBoundaries.isEmpty {
             parts.append("\(page.kind.boundariesLabel)：\(page.hardBoundaries.joined(separator: "；"))")
         }
-        let filteredFacts = state.facts(for: page.id)
-            .filter { fact in
-                povBlindSpots.isEmpty
-                    || !ContextOrchestrator.isFactMaskedByPOVBlindSpot(
-                        fact,
-                        page: page,
-                        povBlindSpots: povBlindSpots
-                    )
-            }
+        let filteredFacts = povFilter.visibleFacts(for: page, in: state)
             .prefix(4)
             .map { "\(ContextOrchestrator.localizedFactAttribute($0.attribute))=\($0.value)" }
         if !filteredFacts.isEmpty {
             parts.append("近况：" + filteredFacts.joined(separator: "；"))
         }
-        if page.kind == .character, let povCharacterID, page.id != povCharacterID {
-            let publicBeliefs = state.beliefs(for: page.id)
-                .filter { !$0.knowsSecret }
+        if page.kind == .character, let povCharacterID = povFilter.povCharacterID, page.id != povCharacterID {
+            let publicBeliefs = povFilter.visibleBeliefs(for: page, in: state)
                 .prefix(2)
                 .map { "认知[\($0.topic)]：\($0.believedTruth)" }
             if !publicBeliefs.isEmpty {

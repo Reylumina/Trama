@@ -75,7 +75,7 @@ struct ReaderDocument {
 }
 
 /// 按页取正文的缓存。兼容固定页长与精确页起点（防止非 BMP 代理对缩页后的累积漂移）。
-final class ReaderPageSource {
+final class ReaderPageSource: @unchecked Sendable {
     private struct CacheState {
         var cache: [Int: String] = [:]
         var recency: [Int] = []
@@ -101,22 +101,12 @@ final class ReaderPageSource {
     }
 
     private func pageIndex(for offset: Int) -> Int {
-        guard pageCount > 0 else { return 0 }
-        let safeOffset = max(0, offset)
-        guard pageStartOffsets.count == pageCount else {
-            return min(safeOffset / pageSize, pageCount - 1)
-        }
-        var lo = 0
-        var hi = pageCount - 1
-        while lo < hi {
-            let mid = lo + (hi - lo + 1) / 2
-            if pageStartOffsets[mid] <= safeOffset {
-                lo = mid
-            } else {
-                hi = mid - 1
-            }
-        }
-        return lo
+        FileStore.BodyMeta.pageIndex(
+            forUTF16Offset: offset,
+            pageStartOffsets: pageStartOffsets,
+            pageCount: pageCount,
+            pageSize: pageSize
+        )
     }
 
     private func pageStart(for index: Int) -> Int {
@@ -187,21 +177,12 @@ final class ReaderPageSource {
     }
 
     private func page(_ index: Int) -> String {
-        if let cached = state.withLock({ state -> String? in
-            guard let cached = state.cache[index] else { return nil }
-            Self.touch(index, in: &state.recency)
-            return cached
-        }) {
-            return cached
-        }
-
-        let text = loader(index) ?? ""
-
         return state.withLock { state in
             if let cached = state.cache[index] {
                 Self.touch(index, in: &state.recency)
                 return cached
             }
+            let text = loader(index) ?? ""
             state.cache[index] = text
             Self.touch(index, in: &state.recency)
             if state.recency.count > cacheLimit, let oldest = state.recency.first {

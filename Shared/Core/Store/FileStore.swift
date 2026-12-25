@@ -575,6 +575,48 @@ struct FileStore {
         var pageCount: Int
         /// 各分页在全文中的真实 UTF-16 起点；代理对跨页缩页时避免按固定页长换算偏移漂移。
         var pageStartOffsets: [Int]
+
+        /// 按页起点定位 UTF-16 偏移所在页；页起点缺失时回退固定页宽。
+        func pageIndex(forUTF16Offset offset: Int) -> Int {
+            Self.pageIndex(
+                forUTF16Offset: offset,
+                pageStartOffsets: pageStartOffsets,
+                pageCount: pageCount,
+                pageSize: pageSize
+            )
+        }
+
+        static func pageIndex(
+            forUTF16Offset offset: Int,
+            pageStartOffsets: [Int],
+            pageCount: Int,
+            pageSize: Int
+        ) -> Int {
+            guard pageCount > 0 else { return 0 }
+            let safeOffset = max(0, offset)
+            guard pageStartOffsets.count == pageCount else {
+                return min(safeOffset / max(1, pageSize), pageCount - 1)
+            }
+            var low = 0
+            var high = pageCount - 1
+            while low < high {
+                let mid = low + (high - low + 1) / 2
+                if pageStartOffsets[mid] <= safeOffset {
+                    low = mid
+                } else {
+                    high = mid - 1
+                }
+            }
+            return low
+        }
+
+        /// 指定页在全文中的 UTF-16 起点；页起点缺失时回退固定页宽。
+        func pageStart(forPageIndex index: Int) -> Int {
+            if pageStartOffsets.indices.contains(index) {
+                return pageStartOffsets[index]
+            }
+            return max(0, index) * max(1, pageSize)
+        }
     }
 
     func loadBodyMeta(_ projectID: String) -> BodyMeta? {

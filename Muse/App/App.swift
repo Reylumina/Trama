@@ -12,6 +12,10 @@ struct MuseApp: App {
         return AppStore(installMockProvider: mockStream)
     }()
 
+    init() {
+        BackgroundExecution.register(UIKitBackgroundExecutionProvider())
+    }
+
     var body: some Scene {
         WindowGroup {
 #if DEBUG

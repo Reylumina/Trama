@@ -229,73 +229,141 @@ extension StyleDistiller {
         }
         guard !samples.isEmpty else { return [] }
 
+        let orderedSamples = orderedExemplars(
+            samples: samples,
+            maxCount: maxCount,
+            instructionText: instructionText,
+            queryText: queryText,
+            baselineDialogueRatio: baselineDialogueRatio,
+            anchorCentroid: anchorCentroid
+        )
+        return budgetedExemplars(
+            from: orderedSamples,
+            maxCount: maxCount,
+            tokenBudget: tokenBudget
+        )
+    }
+
+    private struct ScoredExemplar {
+        let offset: Int
+        let entry: PromptAssembly.Corpus
+        let score: Double
+    }
+
+    private static func orderedExemplars(
+        samples: [PromptAssembly.Corpus],
+        maxCount: Int,
+        instructionText: String?,
+        queryText: String?,
+        baselineDialogueRatio: Double?,
+        anchorCentroid: Bool
+    ) -> [PromptAssembly.Corpus] {
         let trimmedInstruction = instructionText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let trimmedQuery = queryText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmedQuery.isEmpty || !trimmedInstruction.isEmpty else { return samples }
 
-        let orderedSamples: [PromptAssembly.Corpus]
-        if !trimmedQuery.isEmpty || !trimmedInstruction.isEmpty {
-            // 仅用本轮指令做关键词匹配，避免正文高频词锁死特定样本；无独立指令时回退兼容 queryText。
-            let keywordSource = instructionText != nil ? trimmedInstruction : trimmedQuery
-            let queryTokens = keywordSource.isEmpty ? [] : Set(ManuscriptIndex.tokenize(keywordSource))
-            let fingerprintSource = trimmedQuery.isEmpty ? trimmedInstruction : trimmedQuery
-            let queryFP = analyzeFingerprint(fingerprintSource)
-
-            var scored = samples.enumerated()
-                .compactMap { idx, entry -> (offset: Int, element: PromptAssembly.Corpus, score: Double)? in
-                    guard let score = exemplarMatchScore(
-                        entry,
-                        queryTokens: queryTokens,
-                        queryFingerprint: queryFP,
-                        baselineDialogueRatio: baselineDialogueRatio,
-                        keywordSource: keywordSource
-                    ) else {
-                        // 语域严重错配的范例会拉低全维度表现，宁缺毋滥。
-                        return nil
-                    }
-                    return (idx, entry, score)
-                }
-                .sorted { lhs, rhs in
-                    let lBucket = Int((lhs.score * 1000.0).rounded())
-                    let rBucket = Int((rhs.score * 1000.0).rounded())
-                    if lBucket != rBucket { return lBucket > rBucket }
-                    return lhs.offset < rhs.offset
-                }
-                .map(\.element)
-
-            if anchorCentroid, maxCount >= 2, let centroid = samples.first, !scored.isEmpty {
-                // 仅当质心本身通过语域筛选时置顶，避免在抑对话等场景强行回注被滤除的质心。
-                if scored.contains(where: { $0.entryID == centroid.entryID }),
-                   !scored.prefix(maxCount).contains(where: { $0.entryID == centroid.entryID }) {
-                    let rest = scored.filter { $0.entryID != centroid.entryID }
-                    scored = [centroid] + rest.prefix(maxCount - 1)
-                }
-            }
-            orderedSamples = scored
-        } else {
-            orderedSamples = samples
+        // 仅用本轮指令做关键词匹配，避免正文高频词锁死特定样本；无独立指令时回退兼容 queryText。
+        let keywordSource = instructionText != nil ? trimmedInstruction : trimmedQuery
+        let queryTokens = keywordSource.isEmpty ? [] : Set(ManuscriptIndex.tokenize(keywordSource))
+        let fingerprintSource = trimmedQuery.isEmpty ? trimmedInstruction : trimmedQuery
+        let queryFP = analyzeFingerprint(fingerprintSource)
+        var scored = rankedExemplars(
+            samples: samples,
+            queryTokens: queryTokens,
+            queryFP: queryFP,
+            baselineDialogueRatio: baselineDialogueRatio,
+            keywordSource: keywordSource
+        )
+        if anchorCentroid, maxCount >= 2, let centroid = samples.first, !scored.isEmpty {
+            scored = pinningCentroid(centroid, in: scored, maxCount: maxCount)
         }
+        return scored
+    }
 
+    /// 质心仅在通过语域筛选时置顶，避免在抑对话等场景强行回注被滤除的质心。
+    private static func pinningCentroid(
+        _ centroid: PromptAssembly.Corpus,
+        in scored: [PromptAssembly.Corpus],
+        maxCount: Int
+    ) -> [PromptAssembly.Corpus] {
+        guard scored.contains(where: { $0.entryID == centroid.entryID }),
+              !scored.prefix(maxCount).contains(where: { $0.entryID == centroid.entryID })
+        else { return scored }
+        let rest = scored.filter { $0.entryID != centroid.entryID }
+        return [centroid] + rest.prefix(maxCount - 1)
+    }
+
+    private static func rankedExemplars(
+        samples: [PromptAssembly.Corpus],
+        queryTokens: Set<String>,
+        queryFP: LinguisticFingerprint,
+        baselineDialogueRatio: Double?,
+        keywordSource: String
+    ) -> [PromptAssembly.Corpus] {
+        samples.enumerated()
+            .compactMap { idx, entry -> ScoredExemplar? in
+                guard let score = exemplarMatchScore(
+                    entry,
+                    queryTokens: queryTokens,
+                    queryFingerprint: queryFP,
+                    baselineDialogueRatio: baselineDialogueRatio,
+                    keywordSource: keywordSource
+                ) else {
+                    // 语域严重错配的范例会拉低全维度表现，宁缺毋滥。
+                    return nil
+                }
+                return ScoredExemplar(offset: idx, entry: entry, score: score)
+            }
+            .sorted { lhs, rhs in
+                let lBucket = Int((lhs.score * 1000.0).rounded())
+                let rBucket = Int((rhs.score * 1000.0).rounded())
+                if lBucket != rBucket { return lBucket > rBucket }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.entry)
+    }
+
+    private static func budgetedExemplars(
+        from orderedSamples: [PromptAssembly.Corpus],
+        maxCount: Int,
+        tokenBudget: Int?
+    ) -> [(entry: PromptAssembly.Corpus, technique: String)] {
         var selected: [(entry: PromptAssembly.Corpus, technique: String)] = []
         var usedTokens = 0
-
         for entry in orderedSamples.prefix(maxCount) {
-            let profile = parseRegister(from: entry.entryName)
-            let rawTitle = profile.technique
-            let isPlaceholder = rawTitle.isEmpty || rawTitle.hasPrefix("原著节选") || rawTitle.hasPrefix("原著范文")
-            let technique = isPlaceholder
-                ? "保持本书的句式节奏与描写分寸。"
-                : rawTitle
+            let technique = exemplarTechnique(for: entry)
             let pairCost = TokenEstimator.estimate(technique) + TokenEstimator.estimate(entry.text) + 40
-            if let tokenBudget, !selected.isEmpty, usedTokens + pairCost > tokenBudget {
-                break
-            }
-            if let tokenBudget, selected.isEmpty, pairCost > tokenBudget {
-                break
-            }
+            guard canAppendExemplar(
+                cost: pairCost,
+                usedTokens: usedTokens,
+                hasSelection: !selected.isEmpty,
+                tokenBudget: tokenBudget
+            ) else { break }
             selected.append((entry, technique))
             usedTokens += pairCost
         }
         return selected
+    }
+
+    private static func exemplarTechnique(for entry: PromptAssembly.Corpus) -> String {
+        let rawTitle = parseRegister(from: entry.entryName).technique
+        let isPlaceholder = rawTitle.isEmpty
+            || rawTitle.hasPrefix("原著节选")
+            || rawTitle.hasPrefix("原著范文")
+        return isPlaceholder ? "保持本书的句式节奏与描写分寸。" : rawTitle
+    }
+
+    private static func canAppendExemplar(
+        cost: Int,
+        usedTokens: Int,
+        hasSelection: Bool,
+        tokenBudget: Int?
+    ) -> Bool {
+        guard let tokenBudget else { return true }
+        if hasSelection {
+            return usedTokens + cost <= tokenBudget
+        }
+        return cost <= tokenBudget
     }
 
     private static func inferredRequestedSceneType(from keywordSource: String) -> String? {
@@ -337,8 +405,7 @@ extension StyleDistiller {
             return nil
         }
 
-        let explicitDialogueRequest = ["对话", "对白", "交谈", "争吵", "质问", "谈话", "辩论", "套话", "审问"]
-            .contains { keywordSource.contains($0) }
+        let explicitDialogueRequest = StyleDistiller.requestsDialogue(keywordSource)
         // 锚定全书基线（无基线时硬封顶 0.38），避免尾段对白飙升后反过来抬高范例上限形成正反馈。
         let dialogueCap = baselineDialogueRatio.map { min(0.45, max(0.25, $0 + 0.12)) } ?? 0.38
         if !explicitDialogueRequest && (textFP.dialogueRatio > dialogueCap || profile.dialogueDensity == "高") && overlapCount == 0 {

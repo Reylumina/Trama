@@ -109,15 +109,24 @@ enum LLMHTTPTransport {
         return (data, http)
     }
 
+    /// 打开 SSE 字节流并返回原始状态码，供需要按 4xx 响应体决定降级重试的客户端使用。
+    static func openRawBytes(
+        _ urlRequest: URLRequest,
+        session: URLSession
+    ) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+        let (bytes, response) = try await session.bytes(for: urlRequest)
+        guard let http = response as? HTTPURLResponse else {
+            throw LLMError.decoding("未获取到 HTTP 状态码")
+        }
+        return (bytes, http)
+    }
+
     /// 打开 SSE 字节流并校验 2xx 状态码；非 2xx 时排空错误响应体并抛出 `LLMError.http`。
     static func openBytes(
         _ urlRequest: URLRequest,
         session: URLSession
     ) async throws -> URLSession.AsyncBytes {
-        let (bytes, response) = try await session.bytes(for: urlRequest)
-        guard let http = response as? HTTPURLResponse else {
-            throw LLMError.decoding("未获取到 HTTP 状态码")
-        }
+        let (bytes, http) = try await openRawBytes(urlRequest, session: session)
         guard (200..<300).contains(http.statusCode) else {
             let body = try await drain(bytes)
             throw LLMError.http(status: http.statusCode, body: body)

@@ -29,8 +29,19 @@ struct Skill: Identifiable, Codable, Hashable {
         else { return nil }
         return PromptLibrary.render(PromptLibrary.skillBlockTemplate, [
             "技能名": name,
-            "技能内容": content,
+            "技能内容": renderedContent(hasGlobalPreset: false),
         ])
+    }
+
+    /// 技能实际注入正文：内置自由写作规范与全局预设冲突时，改用要求以全局预设为准的固定正文。
+    func renderedContent(hasGlobalPreset: Bool) -> String {
+        guard hasGlobalPreset,
+              id == Skill.builtinFreeWritingAgent.id,
+              content == PromptLibrary.freeWritingAgentBase
+        else {
+            return content
+        }
+        return PromptLibrary.freeWritingAgentBaseWithGlobalPreset
     }
 
     /// 自由写作 Agent 基础规范：默认技能，也是没有自定义技能时的默认规范。
@@ -52,22 +63,23 @@ struct Skill: Identifiable, Codable, Hashable {
 /// 提示词集成管理器负责的三类可编辑指令。
 ///
 /// 装配顺序：全局预设 → 技能 → 去 AI 味规则。
-/// 此处不手动拼接字符串，而是构造 `PromptAssembly` 委托 `PromptComposer` 处理，
-/// 保证预览与真正发出去的提示词逐字一致。
+/// 预览与实际发送共用 `PromptComposer.tierZeroBlocks`，保证静态前缀逐字一致。
 enum PromptIntegration {
     static func blocks(
         globalPreset: String,
         skills: [Skill],
-        aiFlavorRules: String
+        aiFlavorRules: String,
+        universes: [UniverseEntry] = [],
+        imitationTemplate: String = "",
+        alwaysOnLorePages: [EntityPage] = []
     ) -> [PromptBlock] {
-        var assembly = PromptAssembly()
-        assembly.globalPreset = globalPreset
-        assembly.skills = skills
-            .filter { $0.enabled && !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .map {
-                PromptAssembly.Skill(id: $0.id, name: $0.name, content: $0.content)
-            }
-        assembly.aiFlavorRules = aiFlavorRules
-        return PromptComposer.writingBlocks(assembly)
+        PromptComposer.tierZeroBlocks(
+            globalPreset: globalPreset,
+            skills: skills,
+            aiFlavorRules: aiFlavorRules,
+            universes: universes,
+            imitationTemplate: imitationTemplate,
+            alwaysOnLorePages: alwaysOnLorePages
+        )
     }
 }

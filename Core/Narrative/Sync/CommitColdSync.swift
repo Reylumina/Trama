@@ -1,5 +1,4 @@
 import Foundation
-import UIKit
 
 extension CommitCoordinator {
 
@@ -11,11 +10,8 @@ extension CommitCoordinator {
         maxCount: Int = 5
     ) async throws -> Int {
         guard maxCount > 0 else { return 0 }
-        guard let provider = store.narrativeSyncProvider else {
-            throw LLMError.notConfigured
-        }
-        let client = try store.clientForNarrativeSync()
-        return try await withProjectSyncLock(projectID: session.project.id) {
+        let context = try WorldRequestContext.makeForNarrativeSync(store: store)
+        return try await NarrativeSyncGate.shared.withLock(projectID: session.project.id) {
             var workspace = session.ensureNarrativeState()
             let candidateIDs = Array(workspace.pendingSyncNodeIDs.prefix(maxCount))
             guard !candidateIDs.isEmpty else { return 0 }
@@ -39,17 +35,15 @@ extension CommitCoordinator {
                     excerpt: slice.excerpt,
                     pageIndex: slice.pageIndex,
                     baseUTF16Offset: slice.baseUTF16Offset,
-                    client: client,
-                    provider: provider,
+                    context: context,
                     session: session,
                     store: store
                 )
                 syncedCount += 1
             }
 
-            await consolidatePyramidIfNeeded(
-                client: client,
-                provider: provider,
+            await PyramidConsolidator.consolidatePyramidIfNeeded(
+                context: context,
                 session: session
             )
             return syncedCount
@@ -57,29 +51,6 @@ extension CommitCoordinator {
     }
 
     // MARK: - 后台冷同步
-
-    private final class BackgroundTaskGuard: @unchecked Sendable {
-        private var identifier: UIBackgroundTaskIdentifier = .invalid
-
-        @MainActor
-        func begin(name: String, onExpire: @escaping @MainActor () -> Void) {
-            identifier = UIApplication.shared.beginBackgroundTask(withName: name) {
-                MainActor.assumeIsolated {
-                    onExpire()
-                    self.end()
-                }
-            }
-        }
-
-        @MainActor
-        func end() {
-            let remaining = identifier
-            identifier = .invalid
-            if remaining != .invalid {
-                UIApplication.shared.endBackgroundTask(remaining)
-            }
-        }
-    }
 
     static func scheduleColdDeltaSync(
         excerpt: String,
@@ -90,46 +61,31 @@ extension CommitCoordinator {
         store: AppStore
     ) {
         let projectID = session.project.id
-        cancelPendingSync(projectID: projectID)
-        let taskToken = UUID()
-
-        let task = Task { @MainActor in
-            let guardBox = BackgroundTaskGuard()
-            guardBox.begin(name: "NarrativeCommitSync") {
-                if syncTasks[projectID]?.token == taskToken {
-                    cancelPendingSync(projectID: projectID)
-                }
-            }
-            defer {
-                guardBox.end()
-                if syncTasks[projectID]?.token == taskToken {
-                    syncTasks[projectID] = nil
-                }
-            }
-
-            try? await Task.sleep(for: NarrativeConfig.Sync.debounceInterval)
-            guard !Task.isCancelled else { return }
-            guard let provider = store.narrativeSyncProvider,
-                  let client = try? store.clientForNarrativeSync()
-            else {
-                return
-            }
-
-            await withProjectSyncLock(projectID: projectID) {
+        Task {
+            await NarrativeSyncGate.shared.scheduleDebouncedTask(
+                projectID: projectID,
+                delay: NarrativeConfig.Sync.debounceInterval,
+                backgroundTaskName: "NarrativeCommitSync"
+            ) {
                 guard !Task.isCancelled else { return }
-                await processColdSyncQueue(
-                    triggerNodeID: nodeID,
-                    excerpt: excerpt,
-                    pageIndex: pageIndex,
-                    baseUTF16Offset: baseUTF16Offset,
-                    client: client,
-                    provider: provider,
-                    session: session,
-                    store: store
-                )
+                guard let context = try? WorldRequestContext.makeForNarrativeSync(store: store) else {
+                    return
+                }
+
+                await NarrativeSyncGate.shared.withLock(projectID: projectID) {
+                    guard !Task.isCancelled else { return }
+                    await processColdSyncQueue(
+                        triggerNodeID: nodeID,
+                        excerpt: excerpt,
+                        pageIndex: pageIndex,
+                        baseUTF16Offset: baseUTF16Offset,
+                        context: context,
+                        session: session,
+                        store: store
+                    )
+                }
             }
         }
-        syncTasks[projectID] = (token: taskToken, task: task)
     }
 
     private static func processColdSyncQueue(
@@ -137,8 +93,7 @@ extension CommitCoordinator {
         excerpt: String,
         pageIndex: Int,
         baseUTF16Offset: Int,
-        client: any LLMClient,
-        provider: ProviderSetting,
+        context: WorldRequestContext,
         session: ProjectSession,
         store: AppStore
     ) async {
@@ -160,8 +115,7 @@ extension CommitCoordinator {
                         excerpt: excerpt,
                         pageIndex: pageIndex,
                         baseUTF16Offset: baseUTF16Offset,
-                        client: client,
-                        provider: provider,
+                        context: context,
                         session: session,
                         store: store
                     )
@@ -176,20 +130,18 @@ extension CommitCoordinator {
                     excerpt: slice.excerpt,
                     pageIndex: slice.pageIndex,
                     baseUTF16Offset: slice.baseUTF16Offset,
-                    client: client,
-                    provider: provider,
+                    context: context,
                     session: session,
                     store: store
                 )
             }
-            await consolidatePyramidIfNeeded(
-                client: client,
-                provider: provider,
+            await PyramidConsolidator.consolidatePyramidIfNeeded(
+                context: context,
                 session: session
             )
         } catch {
             guard !Task.isCancelled, !error.isLLMCancellation else { return }
-            store.toast = "后台世界更新失败，可稍后在世界核查中重试"
+            store.notifySyncToast("后台世界更新失败，可稍后在世界核查中重试")
         }
     }
 
@@ -198,10 +150,9 @@ extension CommitCoordinator {
         excerpt: String,
         pageIndex: Int,
         baseUTF16Offset: Int,
-        client: any LLMClient,
-        provider: ProviderSetting,
+        context: WorldRequestContext,
         session: ProjectSession,
-        store: AppStore? = nil
+        store: AppStore
     ) async throws {
         guard let currentWorkspace = session.narrativeState,
               currentWorkspace.storyGraph.nodes[nodeID] != nil
@@ -226,17 +177,10 @@ extension CommitCoordinator {
             activeEvents: beforeSnapshot.activeEvents,
             recentResolvedEvents: beforeSnapshot.recentResolvedEvents
         )
-        let request = LLMRequest(
-            model: provider.resolvedModel,
-            messages: extractionPayload.messages,
-            stream: false,
-            temperature: deltaExtractionTemperature,
-            maxTokens: max(provider.maxTokens, NarrativeConfig.Sync.stageMaxTokens),
-            thinkingIntent: .disabled,
-            failOnLength: true
+        let raw = try await context.completeStructured(
+            extractionPayload.messages,
+            temperature: NarrativeConfig.Sync.deltaTemperature
         )
-
-        let raw = try await client.complete(request)
         try Task.checkCancellation()
 
         guard var latestWorkspace = session.narrativeState,
@@ -288,10 +232,9 @@ extension CommitCoordinator {
         transition: SceneTransitionSignal?,
         baseUTF16Offset: Int,
         session: ProjectSession,
-        store: AppStore?
+        store: AppStore
     ) {
-        guard let store,
-              store.settings.autoSceneContextPruning,
+        guard store.settings.autoSceneContextPruning,
               let transition,
               transition.shouldAutoPrune
         else {
@@ -310,85 +253,8 @@ extension CommitCoordinator {
             didPrune = true
         }
         if didPrune {
-            store.toast = "检测到换场，已自动收起前场上下文"
+            store.notifySyncToast("检测到换场，已自动收起前场上下文")
         }
-    }
-
-    static func consolidatePyramidIfNeeded(
-        client: any LLMClient,
-        provider: ProviderSetting,
-        session: ProjectSession
-    ) async {
-        guard var workspace = session.narrativeState else { return }
-
-        let sceneCards = PyramidConsolidator.pendingSceneCardsForRollup(in: workspace.pyramid)
-        if !sceneCards.isEmpty {
-            let summary = await rollupSummary(
-                items: sceneCards,
-                messages: PyramidConsolidator.buildSceneRollupMessages(cards: sceneCards),
-                fallbackMaxChars: 120,
-                client: client,
-                provider: provider
-            )
-            guard !Task.isCancelled, var latest = session.narrativeState else { return }
-            if Array(latest.pyramid.recentSceneCards.prefix(sceneCards.count)) == sceneCards {
-                PyramidConsolidator.applySceneRollup(
-                    summary: summary,
-                    consumedCount: sceneCards.count,
-                    to: &latest.pyramid
-                )
-                session.noteNarrativeStateUpdated(latest)
-                workspace = latest
-            }
-        }
-
-        let plotlines = PyramidConsolidator.pendingPlotlinesForRollup(in: workspace.pyramid)
-        if !plotlines.isEmpty {
-            let summary = await rollupSummary(
-                items: plotlines,
-                messages: PyramidConsolidator.buildVolumeRollupMessages(plotlines: plotlines),
-                fallbackMaxChars: 150,
-                client: client,
-                provider: provider
-            )
-            guard !Task.isCancelled, var latest = session.narrativeState else { return }
-            if Array(latest.pyramid.closedPlotlines.prefix(plotlines.count)) == plotlines {
-                PyramidConsolidator.applyVolumeRollup(
-                    summary: summary,
-                    consumedCount: plotlines.count,
-                    to: &latest.pyramid
-                )
-                session.noteNarrativeStateUpdated(latest)
-            }
-        }
-    }
-
-    private static func rollupSummary(
-        items: [String],
-        messages: [LLMMessage],
-        fallbackMaxChars: Int,
-        client: any LLMClient,
-        provider: ProviderSetting
-    ) async -> String {
-        let request = LLMRequest(
-            model: provider.resolvedModel,
-            messages: messages,
-            stream: false,
-            temperature: deltaExtractionTemperature,
-            maxTokens: min(max(provider.maxTokens, 512), 1_024),
-            thinkingIntent: .disabled,
-            failOnLength: false
-        )
-        if let raw = try? await client.complete(request) {
-            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !clean.isEmpty {
-                return clean
-            }
-        }
-        return PyramidConsolidator.deterministicFallbackSummary(
-            items,
-            maxChars: fallbackMaxChars
-        )
     }
 
     private static func safeUTF16Substring(

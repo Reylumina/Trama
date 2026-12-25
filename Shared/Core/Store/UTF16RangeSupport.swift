@@ -47,4 +47,47 @@ enum UTF16Boundary {
     static func safeSubstring(in ns: NSString, location: Int, length: Int) -> String {
         safeSubstring(in: ns, start: location, end: location + max(0, length))
     }
+
+    /// 将偏移向左对齐到完整组合字符序列起点。
+    static func alignComposedBackward(_ offset: Int, in ns: NSString) -> Int {
+        let clamped = max(0, min(offset, ns.length))
+        guard clamped < ns.length else { return clamped }
+        return ns.rangeOfComposedCharacterSequence(at: clamped).location
+    }
+
+    /// 将切分终点对齐到覆盖 `end - 1` 的组合字符序列末尾。
+    static func alignComposedEnd(_ end: Int, in ns: NSString, minEnd: Int = 0) -> Int {
+        let clampedEnd = max(minEnd, min(end, ns.length))
+        guard clampedEnd > minEnd, ns.length > 0 else { return clampedEnd }
+        let probe = max(minEnd, min(clampedEnd - 1, ns.length - 1))
+        let composed = ns.rangeOfComposedCharacterSequence(at: probe)
+        return min(ns.length, max(minEnd, composed.location + composed.length))
+    }
+
+    /// 按组合字符边界安全截取前缀 `[0, offset)`。
+    static func safePrefix(_ ns: NSString, upTo offset: Int) -> (text: String, offset: Int) {
+        let safeOffset = alignComposedBackward(offset, in: ns)
+        return (ns.substring(to: safeOffset), safeOffset)
+    }
+
+    /// 按组合字符边界安全截取后缀 `[offset, length)`。
+    static func safeSuffix(_ ns: NSString, from offset: Int) -> (text: String, offset: Int) {
+        let clamped = max(0, min(offset, ns.length))
+        guard clamped < ns.length else { return ("", ns.length) }
+        let safeOffset = ns.rangeOfComposedCharacterSequence(at: clamped).location
+        return (ns.substring(from: safeOffset), safeOffset)
+    }
+
+    /// 按末尾 `limit` 个 Unicode 标量逆向切片，复杂度 O(limit)。
+    static func codePointTail(_ text: String, limit: Int) -> String {
+        guard limit > 0 else { return "" }
+        let scalars = text.unicodeScalars
+        var index = scalars.endIndex
+        var count = 0
+        while index > scalars.startIndex, count < limit {
+            index = scalars.index(before: index)
+            count += 1
+        }
+        return index == scalars.startIndex ? text : String(scalars[index...])
+    }
 }

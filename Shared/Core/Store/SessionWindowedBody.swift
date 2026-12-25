@@ -1,17 +1,51 @@
 import Foundation
 
+/// 窗口编辑状态：仅保留正文末尾指定页数，起止均对齐分页边界。
+struct WindowedEditorState {
+    var startPage: Int
+    var start: Int
+    var text: String
+    var prefixCharacterCount: Int
+    var totalLength: Int
+}
+
+/// 窗口正文编辑引擎的宿主契约：提供分页元数据、正文载荷与持久化入口。
+@MainActor
+protocol WindowedManuscriptSession: AnyObject {
+    var project: Project { get set }
+    var payload: ProjectPayload { get set }
+    var store: FileStore { get }
+    var isReadOnly: Bool { get set }
+    var manuscriptRevision: Int { get set }
+    var manuscriptCharacterCount: Int { get set }
+    var bodyLoaded: Bool { get set }
+    var bodyDirty: Bool { get set }
+    var bodyPageCount: Int { get }
+    var bodyUTF16Length: Int { get }
+    var bodyPageStartOffsets: [Int] { get }
+    var editorWindow: WindowedEditorState? { get set }
+    var chapterScanGeneration: Int { get set }
+    var onSaveError: ((String) -> Void)? { get set }
+
+    func loadManuscriptIfNeeded()
+    func updateManuscript(_ text: String)
+    func adjustOffsetsForManuscriptEdit(oldText: String, newText: String, baseOffset: Int)
+    func scheduleBodySave()
+    func scanChaptersIfNeeded(_ source: String, updatesCharacterCount: Bool)
+    func didMutateManuscriptContent()
+    func didApplyManuscriptRewrite(range: NSRange, replacement: String)
+}
+
+extension WindowedManuscriptSession {
+    func didMutateManuscriptContent() {}
+
+    func didApplyManuscriptRewrite(range: NSRange, replacement: String) {}
+}
+
 /// 正文分页窗口编辑与分页读取引擎。
 ///
 /// 集中维护窗口编辑状态、全文按需解密与按页切片读取逻辑。
 extension ProjectSession {
-
-    struct EditorWindowState {
-        var startPage: Int
-        var start: Int
-        var text: String
-        var prefixCharacterCount: Int
-        var totalLength: Int
-    }
 
     var isWindowEditing: Bool { editorWindow != nil }
 
@@ -51,11 +85,8 @@ extension ProjectSession {
             return
         }
         let pageCount = meta.pageCount
-        let pageSize = meta.pageSize
         let startPage = max(0, pageCount - 2)
-        let start = meta.pageStartOffsets.indices.contains(startPage)
-            ? meta.pageStartOffsets[startPage]
-            : startPage * pageSize
+        let start = meta.pageStart(forPageIndex: startPage)
         guard let text = loadBodyPageRange(startPage..<pageCount) else {
             loadManuscriptIfNeeded()
             return
@@ -65,7 +96,7 @@ extension ProjectSession {
             loadManuscriptIfNeeded()
             return
         }
-        editorWindow = EditorWindowState(
+        editorWindow = WindowedEditorState(
             startPage: startPage,
             start: start,
             text: text,
@@ -101,8 +132,7 @@ extension ProjectSession {
             return
         }
         let pageCount = meta.pageCount
-        let pageSize = meta.pageSize
-        let targetPage = min(max(0, offset / pageSize), pageCount - 1)
+        let targetPage = min(meta.pageIndex(forUTF16Offset: offset), pageCount - 1)
         guard targetPage < current.startPage else { return }
         // 只从磁盘补读前面新增的页，保留当前窗口里尚未落盘的编辑内容。
         guard let earlierText = loadBodyPageRange(targetPage..<current.startPage) else { return }
@@ -110,7 +140,7 @@ extension ProjectSession {
         let earlierUTF16 = (earlierText as NSString).length
         let newStart = max(0, current.start - earlierUTF16)
         let newTotalLength = newStart + (combined as NSString).length
-        editorWindow = EditorWindowState(
+        editorWindow = WindowedEditorState(
             startPage: targetPage,
             start: newStart,
             text: combined,
@@ -286,80 +316,84 @@ extension ProjectSession {
         fromUTF16 startOffset: Int
     ) -> [(pageIndex: Int, utf16Start: Int, text: String)] {
         let clampedStart = max(0, startOffset)
-        var slices: [(pageIndex: Int, utf16Start: Int, text: String)] = []
-
         if bodyLoaded {
-            let ns = payload.manuscript as NSString
-            guard ns.length > 0 else { return [] }
-            let ranges = FileStore.pageRanges(payload.manuscript)
-            for (idx, range) in ranges.enumerated() {
-                if range.location + range.length > clampedStart {
-                    slices.append((
-                        pageIndex: idx,
-                        utf16Start: range.location,
-                        text: ns.substring(with: range)
-                    ))
-                }
-            }
-            return slices
+            return textPageSlices(
+                payload.manuscript,
+                pageBase: 0,
+                utf16Base: 0,
+                fromUTF16: clampedStart
+            )
         }
-
         if let editorWindow {
-            for pageIdx in 0..<editorWindow.startPage {
-                let pageStart = pageStartOffset(for: pageIdx)
-                let pageEnd = (pageIdx + 1 < editorWindow.startPage)
-                    ? pageStartOffset(for: pageIdx + 1)
-                    : editorWindow.start
-                guard pageEnd > clampedStart else { continue }
-                guard let page = store.loadBodyPage(project.id, index: pageIdx) else { continue }
-                if pageStart + (page as NSString).length > clampedStart {
-                    slices.append((pageIndex: pageIdx, utf16Start: pageStart, text: page))
-                }
-            }
-            let ns = editorWindow.text as NSString
-            if ns.length > 0 {
-                let ranges = FileStore.pageRanges(editorWindow.text)
-                for (offset, range) in ranges.enumerated() {
-                    let globalStart = editorWindow.start + range.location
-                    if globalStart + range.length > clampedStart {
-                        slices.append((
-                            pageIndex: editorWindow.startPage + offset,
-                            utf16Start: globalStart,
-                            text: ns.substring(with: range)
-                        ))
-                    }
-                }
-            }
-            return slices
+            return windowedPageSlices(fromUTF16: clampedStart, window: editorWindow)
         }
-
         if bodyPageCount > 0 {
-            for pageIdx in 0..<bodyPageCount {
-                let pageStart = pageStartOffset(for: pageIdx)
-                let pageEnd = (pageIdx + 1 < bodyPageCount)
-                    ? pageStartOffset(for: pageIdx + 1)
-                    : bodyUTF16Length
-                if pageEnd > 0, pageEnd <= clampedStart { continue }
-                guard let page = store.loadBodyPage(project.id, index: pageIdx) else { continue }
-                if pageStart + (page as NSString).length > clampedStart {
-                    slices.append((pageIndex: pageIdx, utf16Start: pageStart, text: page))
-                }
-            }
-            return slices
+            return storedPageSlices(fromUTF16: clampedStart)
         }
+        return textPageSlices(
+            payload.manuscript,
+            pageBase: 0,
+            utf16Base: 0,
+            fromUTF16: clampedStart
+        )
+    }
 
-        if !payload.manuscript.isEmpty {
-            let ns = payload.manuscript as NSString
-            let ranges = FileStore.pageRanges(payload.manuscript)
-            for (idx, range) in ranges.enumerated() {
-                if range.location + range.length > clampedStart {
-                    slices.append((
-                        pageIndex: idx,
-                        utf16Start: range.location,
-                        text: ns.substring(with: range)
-                    ))
-                }
-            }
+    private func textPageSlices(
+        _ text: String,
+        pageBase: Int,
+        utf16Base: Int,
+        fromUTF16 clampedStart: Int
+    ) -> [(pageIndex: Int, utf16Start: Int, text: String)] {
+        guard !text.isEmpty else { return [] }
+        let ns = text as NSString
+        return FileStore.pageRanges(text).enumerated().compactMap { offset, range in
+            let globalStart = utf16Base + range.location
+            guard globalStart + range.length > clampedStart else { return nil }
+            return (
+                pageIndex: pageBase + offset,
+                utf16Start: globalStart,
+                text: ns.substring(with: range)
+            )
+        }
+    }
+
+    private func windowedPageSlices(
+        fromUTF16 clampedStart: Int,
+        window: WindowedEditorState
+    ) -> [(pageIndex: Int, utf16Start: Int, text: String)] {
+        var slices: [(pageIndex: Int, utf16Start: Int, text: String)] = []
+        for pageIdx in 0..<window.startPage {
+            let pageStart = pageStartOffset(for: pageIdx)
+            let pageEnd = pageIdx + 1 < window.startPage
+                ? pageStartOffset(for: pageIdx + 1)
+                : window.start
+            guard pageEnd > clampedStart else { continue }
+            guard let page = store.loadBodyPage(project.id, index: pageIdx) else { continue }
+            guard pageStart + (page as NSString).length > clampedStart else { continue }
+            slices.append((pageIndex: pageIdx, utf16Start: pageStart, text: page))
+        }
+        slices.append(contentsOf: textPageSlices(
+            window.text,
+            pageBase: window.startPage,
+            utf16Base: window.start,
+            fromUTF16: clampedStart
+        ))
+        return slices
+    }
+
+    private func storedPageSlices(
+        fromUTF16 clampedStart: Int
+    ) -> [(pageIndex: Int, utf16Start: Int, text: String)] {
+        var slices: [(pageIndex: Int, utf16Start: Int, text: String)] = []
+        for pageIdx in 0..<bodyPageCount {
+            let pageStart = pageStartOffset(for: pageIdx)
+            let pageEnd = pageIdx + 1 < bodyPageCount
+                ? pageStartOffset(for: pageIdx + 1)
+                : bodyUTF16Length
+            guard pageEnd > clampedStart else { continue }
+            guard let page = store.loadBodyPage(project.id, index: pageIdx) else { continue }
+            guard pageStart + (page as NSString).length > clampedStart else { continue }
+            slices.append((pageIndex: pageIdx, utf16Start: pageStart, text: page))
         }
         return slices
     }

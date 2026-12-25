@@ -20,40 +20,9 @@ struct NarrativeCommitReceipt {
 @MainActor
 enum CommitCoordinator {
 
-    static let deltaExtractionTemperature: Double = NarrativeConfig.Sync.deltaTemperature
-    static var syncTasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
-    private static var lockedProjects: Set<String> = []
-    private static var lockWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
-    private static let chapterBreakRegex: NSRegularExpression = {
-        let pattern = #"^(第[零一二三四五六七八九十百千万0-9]+[章节回幕卷部篇]|序章|楔子|尾声)"#
-        return try! NSRegularExpression(pattern: pattern)
-    }()
-
-    /// 按书目串行化后台同步、手动补抽与全书同步，避免并发重复应用增量与双倍折叠金字塔。
-    static func withProjectSyncLock<T>(
-        projectID: String,
-        _ operation: () async throws -> T
-    ) async rethrows -> T {
-        while lockedProjects.contains(projectID) {
-            await withCheckedContinuation { continuation in
-                lockWaiters[projectID, default: []].append(continuation)
-            }
-        }
-        lockedProjects.insert(projectID)
-        defer {
-            lockedProjects.remove(projectID)
-            if var waiters = lockWaiters[projectID], !waiters.isEmpty {
-                let next = waiters.removeFirst()
-                if waiters.isEmpty {
-                    lockWaiters.removeValue(forKey: projectID)
-                } else {
-                    lockWaiters[projectID] = waiters
-                }
-                next.resume()
-            }
-        }
-        return try await operation()
-    }
+    private static let chapterBreakRegex = try? Regex(
+        #"^(?:第[零一二三四五六七八九十百千万0-9]+[章节回幕卷部篇]|序章|楔子|尾声)"#
+    )
 
     /// 采纳正文后的同步落盘主入口，并将符合条件的节拍登记至待同步队列按需后台提取。
     @discardableResult
@@ -116,6 +85,7 @@ enum CommitCoordinator {
         let node = PlotNode(
             id: nodeID,
             parentID: previousHeadID,
+            origin: .userCommit,
             summary: summarySnippet.isEmpty ? "采纳正文" : "采纳正文：\(summarySnippet)",
             manuscriptAnchor: anchor,
             sourceMessageID: sourceMessageID,
@@ -203,8 +173,7 @@ enum CommitCoordinator {
         if firstLine.hasPrefix("# ") {
             return true
         }
-        let range = NSRange(location: 0, length: (firstLine as NSString).length)
-        return chapterBreakRegex.firstMatch(in: firstLine, range: range) != nil
+        return chapterBreakRegex?.firstMatch(in: firstLine) != nil
     }
 
     /// 重做对应采纳提交：将已撤销的剧情节拍放回图谱、恢复机械锚点，并在增量尚未抽取时重新入队待同步。
@@ -242,57 +211,8 @@ enum CommitCoordinator {
     }
 
     static func cancelPendingSync(projectID: String) {
-        syncTasks[projectID]?.task.cancel()
-        syncTasks[projectID] = nil
-    }
-
-    /// 按需规划下一步 2-3 个剧情分支选项（不修改任何账本，仅返回候选方案供作者抉择）。
-    static func suggestNextChoices(
-        session: ProjectSession,
-        store: AppStore,
-        desiredCount: Int = 3,
-        excludedTitles: [String] = [],
-        preferredAxes: [StoryDirectionAxis] = []
-    ) async throws -> [StoryChoice] {
-        guard let provider = store.settings.activeProvider else {
-            throw LLMError.notConfigured
+        Task {
+            await NarrativeSyncGate.shared.cancelScheduledTask(projectID: projectID)
         }
-        let client = try store.clientForActiveProvider()
-        let workspace = session.ensureNarrativeState()
-        let state = workspace.currentState()
-        let tailSource = session.readManuscriptTail(maxUTF16: 3_000)
-        let tail = PromptComposer.codePointTail(tailSource, limit: 2_500)
-        let enabledUniverses = store.settings.enabledUniverseEntries(
-            for: session.payload.enabledUniverseEntryIDs
-        )
-        let recentUserIntents = session.payload.messages
-            .filter { $0.role == .user }
-            .suffix(2)
-            .map(\.content)
-        let planningContext = StoryPlanningContext(
-            globalPreset: store.settings.globalPreset,
-            skills: store.settings.skills,
-            universes: enabledUniverses,
-            povCharacterID: workspace.activePOVCharacterID,
-            recentUserIntents: recentUserIntents,
-            excludedTitles: excludedTitles,
-            preferredAxes: preferredAxes
-        )
-        let messages = StoryChoicePlanner.buildPlanningMessages(
-            state: state,
-            manuscriptTail: tail,
-            desiredCount: desiredCount,
-            context: planningContext
-        )
-        let request = LLMRequest(
-            model: provider.resolvedModel,
-            messages: messages,
-            stream: false,
-            temperature: StoryChoicePlanner.recommendedTemperature,
-            maxTokens: max(provider.maxTokens, 2_048),
-            failOnLength: true
-        )
-        let raw = try await client.complete(request)
-        return try StoryChoicePlanner.parseChoices(from: raw, limit: desiredCount)
     }
 }

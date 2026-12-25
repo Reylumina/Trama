@@ -442,7 +442,7 @@ private struct EpisodicEventEditorSheet: View {
                 delta,
                 summary: "\(existing == nil ? "新建" : "更新")事件：\(String(trimmedTitle.prefix(16)))"
             )
-            store.toast = existing == nil ? "已添加关键事件" : "关键事件已更新"
+            store.showToast(existing == nil ? "已添加关键事件" : "关键事件已更新")
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

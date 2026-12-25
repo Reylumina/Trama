@@ -90,11 +90,8 @@ enum WorldViewSupport {
         guard !trimmed.isEmpty else {
             throw EntityRefreshError.emptyInput
         }
-        guard let provider = store.narrativeSyncProvider else {
-            throw LLMError.notConfigured
-        }
-        let client = try store.clientForNarrativeSync()
-        return try await CommitCoordinator.withProjectSyncLock(projectID: session.project.id) {
+        let context = try WorldRequestContext.makeForNarrativeSync(store: store)
+        return try await NarrativeSyncGate.shared.withLock(projectID: session.project.id) {
             let snapshot = session.ensureNarrativeState().extractionSnapshot()
             let excerpt = PromptComposer.codePointTail(trimmed, limit: 6_000)
 
@@ -104,16 +101,7 @@ enum WorldViewSupport {
                 existingFactsByEntity: snapshot.factsByEntity,
                 targetKind: targetKind
             )
-            let request = LLMRequest(
-                model: provider.resolvedModel,
-                messages: extractionPayload.messages,
-                stream: false,
-                temperature: 0.2,
-                maxTokens: max(provider.maxTokens, 2_048),
-                thinkingIntent: .disabled,
-                failOnLength: true
-            )
-            let raw = try await client.complete(request)
+            let raw = try await context.completeStructured(extractionPayload.messages)
             try Task.checkCancellation()
 
             let latestPages = Array(
@@ -163,19 +151,19 @@ enum WorldViewSupport {
         _ finding: MemoryFinding,
         in state: NarrativeSnapshot
     ) -> Bool {
-        switch finding.kind {
-        case .entityPageBloat:
+        switch finding.action {
+        case .compactEntityPage:
             guard let page = state.entityPages[finding.targetID] else { return false }
             let hasDuplicateBoundaries = Set(page.hardBoundaries.map {
                 $0.trimmingCharacters(in: .whitespacesAndNewlines)
             }).count < page.hardBoundaries.count
-            return page.summary.count > 360
+            return page.summary.count > NarrativeConfig.MemoryAudit.summaryLengthLimit
                 || hasDuplicateBoundaries
-                || page.hardBoundaries.count > 12
-                || page.conflictWarnings.count > 2
-        case .overdueThread:
+                || page.hardBoundaries.count > NarrativeConfig.MemoryAudit.hardBoundaryCountLimit
+                || page.conflictWarnings.count > NarrativeConfig.MemoryAudit.conflictWarningTrimLimit
+        case .promoteThreadReady:
             return state.threads[finding.targetID]?.state == .pending
-        case .staleBelief, .ungroundedFact:
+        case .syncLatestFact, .manualReview:
             return false
         }
     }
@@ -185,17 +173,12 @@ enum WorldViewSupport {
         for finding: MemoryFinding,
         workspace: NarrativeState
     ) -> Bool {
-        guard finding.kind == .staleBelief else { return false }
+        guard finding.action == .syncLatestFact else { return false }
         let state = workspace.currentState()
-        guard let belief = state.epistemicBeliefs[finding.targetID],
-              let lineage = try? workspace.storyGraph.lineage(to: workspace.storyGraph.headNodeID)
-        else {
+        guard let belief = state.epistemicBeliefs[finding.targetID] else {
             return false
         }
-        var depthByNodeID: [String: Int] = [:]
-        for (idx, node) in lineage.enumerated() {
-            depthByNodeID[node.id] = idx
-        }
+        let depthByNodeID = workspace.storyGraph.nodeDepthByID()
         return MemoryAuditor.matchingLatestFact(
             for: belief,
             in: state,
@@ -226,52 +209,7 @@ enum WorldViewSupport {
 
     /// 将内部英文属性槽位转换为自然可读的中文标签，去除工具感。
     static func humanFactLabel(for attribute: String) -> String {
-        let trimmed = attribute.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("relation:") {
-            let target = String(trimmed.dropFirst("relation:".count))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return target.isEmpty ? "关系" : "对\(target)"
-        }
-        if lower.hasPrefix("possession:") {
-            let target = String(trimmed.dropFirst("possession:".count))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return target.isEmpty ? "持有" : "持有·\(target)"
-        }
-        if lower.hasPrefix("condition:") {
-            let target = String(trimmed.dropFirst("condition:".count))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return target.isEmpty ? "近况" : "近况·\(target)"
-        }
-        if lower.hasPrefix("custom:") {
-            let name = String(trimmed.dropFirst("custom:".count))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return name.isEmpty ? "补充设定" : name
-        }
-        if lower.hasPrefix("memory:") {
-            return "往事"
-        }
-        switch lower {
-        case "location": return "所在"
-        case "possession": return "持有"
-        case "condition": return "近况"
-        case "goal": return "心念目标"
-        case "status": return "眼下状态"
-        case "relation": return "人际"
-        case "personality": return "性情"
-        case "layout": return "格局"
-        case "atmosphere": return "氛围"
-        case "access": return "出入"
-        case "owner": return "归属"
-        case "capability": return "功用"
-        case "cost": return "代价"
-        case "rule": return "铁律"
-        case "faction": return "势力"
-        case "history": return "渊源"
-        case "exception": return "例外"
-        case "lore": return "设定"
-        default: return trimmed
-        }
+        FactAttribute.humanLabel(attribute)
     }
 }
 

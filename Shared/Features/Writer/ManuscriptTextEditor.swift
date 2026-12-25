@@ -93,6 +93,11 @@ struct ManuscriptTextEditor: UIViewRepresentable {
         return view
     }
 
+    static func dismantleUIView(_ uiView: UITextView, coordinator: Coordinator) {
+        uiView.delegate = nil
+        coordinator.cancelPendingWrites()
+    }
+
     func updateUIView(_ uiView: UITextView, context: Context) {
         // 视图重建后委托手里还握着旧的 Binding，每次都换新。
         context.coordinator.parent = self
@@ -197,7 +202,10 @@ struct ManuscriptTextEditor: UIViewRepresentable {
         func reportUndoManagerIfNeeded(_ manager: UndoManager?) {
             guard let manager, manager !== lastReportedUndoManager else { return }
             lastReportedUndoManager = manager
-            parent.onUndoManagerReady?(manager)
+            let onReady = parent.onUndoManagerReady
+            Task { @MainActor in
+                onReady?(manager)
+            }
         }
 
         /// 外部内容更新前取消挂起的防抖写入任务，避免旧数据回写。

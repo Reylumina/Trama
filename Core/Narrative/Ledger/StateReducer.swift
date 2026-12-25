@@ -1,5 +1,186 @@
 import Foundation
 
+/// 供状态归约器复用的槽位记录协议：统一事实与认知的归属、权威与撤回语义。
+private protocol SlotLedgerRecord {
+    var id: String { get set }
+    var ownerID: String { get set }
+    var slotKey: String { get }
+    var authority: AuthorityRank { get }
+    var supersedesID: String? { get set }
+    var isRetracted: Bool { get }
+    var recordValue: String { get }
+    var warningAttribute: String { get }
+    var recordDate: Date { get }
+
+    static func normalized(
+        _ record: Self,
+        active: [String: Self],
+        entityKind: EntityKind?
+    ) -> Self?
+    static func existingCandidate(
+        for record: Self,
+        in active: [String: Self]
+    ) -> (key: String, record: Self)?
+    static func isConflicting(_ incoming: Self, against existing: Self) -> Bool
+    static func keysToRemove(for incoming: Self, in active: [String: Self]) -> [String]
+    static func conflictMessage(incoming: Self, existing: Self, attempted: String) -> String
+}
+
+extension WorldFactEvent: SlotLedgerRecord {
+    var ownerID: String {
+        get { entityID }
+        set { entityID = newValue }
+    }
+
+    var supersedesID: String? {
+        get { supersedesEventID }
+        set { supersedesEventID = newValue }
+    }
+
+    var recordValue: String { value }
+    var warningAttribute: String { attribute }
+    var recordDate: Date { createdAt }
+
+    static func normalized(
+        _ record: WorldFactEvent,
+        active: [String: WorldFactEvent],
+        entityKind: EntityKind?
+    ) -> WorldFactEvent? {
+        guard !record.attribute.isEmpty else { return nil }
+        var event = record
+        if event.isRetracted {
+            if active[event.slotKey] == nil,
+               let canonical = FactAttribute.canonical(event.attribute, entityKind: entityKind),
+               active[SlotKey.make(ownerID: event.entityID, attribute: canonical)] != nil {
+                event.attribute = canonical
+            }
+        } else if let canonical = FactAttribute.canonical(event.attribute, entityKind: entityKind) {
+            event.attribute = canonical
+        } else if event.authority < .authorDirective {
+            return nil
+        }
+        return event
+    }
+
+    static func existingCandidate(
+        for record: WorldFactEvent,
+        in active: [String: WorldFactEvent]
+    ) -> (key: String, record: WorldFactEvent)? {
+        active[record.slotKey].map { (key: record.slotKey, record: $0) }
+    }
+
+    static func isConflicting(_ incoming: WorldFactEvent, against existing: WorldFactEvent) -> Bool {
+        incoming.isRetracted || incoming.value != existing.value
+    }
+
+    static func keysToRemove(
+        for incoming: WorldFactEvent,
+        in active: [String: WorldFactEvent]
+    ) -> [String] {
+        _ = active
+        return [incoming.slotKey]
+    }
+
+    static func conflictMessage(
+        incoming: WorldFactEvent,
+        existing: WorldFactEvent,
+        attempted: String
+    ) -> String {
+        "「\(incoming.attribute)」保留高权威设定「\(existing.value)」，已拦截低权威变更为「\(attempted)」"
+    }
+}
+
+extension EpistemicBelief: SlotLedgerRecord {
+    var ownerID: String {
+        get { characterID }
+        set { characterID = newValue }
+    }
+
+    var supersedesID: String? {
+        get { supersedesBeliefID }
+        set { supersedesBeliefID = newValue }
+    }
+
+    var recordValue: String { believedTruth }
+    var warningAttribute: String { "belief:\(topic)" }
+    var recordDate: Date { updatedAt }
+
+    private static func supersededKey(
+        for record: EpistemicBelief,
+        in active: [String: EpistemicBelief]
+    ) -> String? {
+        guard let targetID = record.supersedesBeliefID, !targetID.isEmpty else { return nil }
+        return active.first {
+            $0.value.characterID == record.characterID && $0.value.id == targetID
+        }?.key
+    }
+
+    static func normalized(
+        _ record: EpistemicBelief,
+        active: [String: EpistemicBelief],
+        entityKind: EntityKind?
+    ) -> EpistemicBelief? {
+        _ = active
+        _ = entityKind
+        return record.topic.isEmpty ? nil : record
+    }
+
+    static func existingCandidate(
+        for record: EpistemicBelief,
+        in active: [String: EpistemicBelief]
+    ) -> (key: String, record: EpistemicBelief)? {
+        let superseded: (key: String, record: EpistemicBelief)?
+        if let key = supersededKey(for: record, in: active), let value = active[key] {
+            superseded = (key: key, record: value)
+        } else {
+            superseded = nil
+        }
+        let slot = active[record.slotKey].map {
+            (key: record.slotKey, record: $0)
+        }
+        let candidates: [(key: String, record: EpistemicBelief)] = [superseded, slot].compactMap { $0 }
+        return candidates.max { lhs, rhs in
+            if lhs.record.authority != rhs.record.authority {
+                return lhs.record.authority < rhs.record.authority
+            }
+            return lhs.record.updatedAt < rhs.record.updatedAt
+        }
+    }
+
+    static func isConflicting(_ incoming: EpistemicBelief, against existing: EpistemicBelief) -> Bool {
+        incoming.isRetracted
+            || incoming.believedTruth != existing.believedTruth
+            || incoming.knowsSecret != existing.knowsSecret
+    }
+
+    static func keysToRemove(
+        for incoming: EpistemicBelief,
+        in active: [String: EpistemicBelief]
+    ) -> [String] {
+        let superseded = supersededKey(for: incoming, in: active)
+        var keys: [String] = []
+        if let superseded, superseded != incoming.slotKey {
+            keys.append(superseded)
+        }
+        if incoming.isRetracted {
+            let target = superseded ?? incoming.slotKey
+            if !keys.contains(target) {
+                keys.append(target)
+            }
+        }
+        return keys
+    }
+
+    static func conflictMessage(
+        incoming: EpistemicBelief,
+        existing: EpistemicBelief,
+        attempted: String
+    ) -> String {
+        _ = attempted
+        return "角色认知「\(incoming.topic)」保留高权威记录「\(existing.believedTruth)」，已拦截低权威修改"
+    }
+}
+
 /// 确定性状态归约器：统一仲裁权威等级覆写、分离客观事实与角色认知，并推进伏笔状态机。
 enum StateReducer {
     static func emptyState(rootNodeID: String) -> NarrativeSnapshot {
@@ -13,6 +194,9 @@ enum StateReducer {
         timestamp: Date = Date(),
         to state: inout NarrativeSnapshot
     ) -> [EntityMergeDirective] {
+        _ = timestamp
+        applyDeletedEntityPages(delta.deletedEntityIDs, to: &state)
+
         var affectedEntityIDs = mergeEntityPages(delta.entityPageUpserts, into: &state)
         affectedEntityIDs.formUnion(
             replaceEntityPages(
@@ -23,14 +207,23 @@ enum StateReducer {
         )
         let mergeResult = applyEntityMerges(delta.entityMerges, to: &state)
         affectedEntityIDs.formUnion(mergeResult.affected)
-        applyFactEvents(
-            delta.factEvents,
-            nodeID: nodeID,
-            affectedEntityIDs: &affectedEntityIDs,
-            to: &state
+        affectedEntityIDs.formUnion(
+            applySlotRecords(
+                delta.factEvents,
+                nodeID: nodeID,
+                to: &state,
+                activePath: \.activeFacts,
+                historyPath: \.factHistory
+            )
         )
         recomputeCurrentFactIDs(for: affectedEntityIDs, in: &state)
-        applyEpistemicBeliefs(delta.epistemicBeliefs, nodeID: nodeID, to: &state)
+        _ = applySlotRecords(
+            delta.epistemicBeliefs,
+            nodeID: nodeID,
+            to: &state,
+            activePath: \.epistemicBeliefs,
+            historyPath: \.beliefHistory
+        )
         applyThreadEvents(delta.threadEvents, to: &state)
         applyEpisodicEvents(
             delta.episodicEvents,
@@ -44,6 +237,24 @@ enum StateReducer {
         state.atNodeID = nodeID
         state.pathNodeIDs.append(nodeID)
         return mergeResult.accepted
+    }
+
+    private static func applyDeletedEntityPages(
+        _ ids: [String],
+        to state: inout NarrativeSnapshot
+    ) {
+        var removed = Set<String>()
+        for id in ids where !id.isEmpty {
+            if state.entityPages.removeValue(forKey: id) != nil {
+                removed.insert(id)
+            }
+        }
+        guard !removed.isEmpty else { return }
+        state.activeFacts = state.activeFacts.filter { !removed.contains($0.value.entityID) }
+        state.epistemicBeliefs = state.epistemicBeliefs.filter { !removed.contains($0.value.characterID) }
+        for key in Array(state.episodicEvents.keys) {
+            state.episodicEvents[key]?.participantEntityIDs.removeAll { removed.contains($0) }
+        }
     }
 
     private static func mergeEntityPages(
@@ -155,12 +366,118 @@ enum StateReducer {
             affected.insert(merge.targetID)
             accepted.append(merge)
 
-            migrateFacts(from: merge.sourceID, to: merge.targetID, in: &state)
-            migrateBeliefs(from: merge.sourceID, to: merge.targetID, in: &state)
+            migrateRecords(
+                from: merge.sourceID,
+                to: merge.targetID,
+                active: \.activeFacts,
+                history: \.factHistory,
+                in: &state.ledger
+            )
+            migrateRecords(
+                from: merge.sourceID,
+                to: merge.targetID,
+                active: \.epistemicBeliefs,
+                history: \.beliefHistory,
+                in: &state.ledger
+            )
             migrateEventsAndThreads(from: merge.sourceID, to: merge.targetID, in: &state)
             migrateConflictWarnings(from: merge.sourceID, to: merge.targetID, in: &state)
         }
         return (affected, accepted)
+    }
+
+    private static func migrateRecords<T: SlotLedgerRecord>(
+        from sourceID: String,
+        to targetID: String,
+        active activePath: WritableKeyPath<NarrativeLedger, [String: T]>,
+        history historyPath: WritableKeyPath<NarrativeLedger, [T]>,
+        in ledger: inout NarrativeLedger
+    ) {
+        var active = ledger[keyPath: activePath]
+        for (oldKey, original) in Array(active) where original.ownerID == sourceID {
+            active.removeValue(forKey: oldKey)
+            var migrated = original
+            migrated.ownerID = targetID
+            let targetSlot = migrated.slotKey
+            if let existing = active[targetSlot],
+               existing.authority > migrated.authority
+                || (existing.authority == migrated.authority && existing.recordDate >= migrated.recordDate) {
+                continue
+            }
+            active[targetSlot] = migrated
+        }
+        ledger[keyPath: activePath] = active
+
+        var history = ledger[keyPath: historyPath]
+        for index in history.indices where history[index].ownerID == sourceID {
+            history[index].ownerID = targetID
+        }
+        ledger[keyPath: historyPath] = history
+    }
+
+    private static func applySlotRecords<T: SlotLedgerRecord>(
+        _ records: [T],
+        nodeID: String,
+        to state: inout NarrativeSnapshot,
+        activePath: WritableKeyPath<NarrativeLedger, [String: T]>,
+        historyPath: WritableKeyPath<NarrativeLedger, [T]>
+    ) -> Set<String> {
+        var active = state.ledger[keyPath: activePath]
+        var history = state.ledger[keyPath: historyPath]
+        var affected = Set<String>()
+
+        for raw in records where !raw.ownerID.isEmpty {
+            guard let page = state.entityPages[raw.ownerID] else { continue }
+            guard var incoming = T.normalized(raw, active: active, entityKind: page.kind) else {
+                continue
+            }
+            history.append(incoming)
+
+            let candidate = T.existingCandidate(for: incoming, in: active)
+            if let candidate, incoming.authority < candidate.record.authority {
+                if T.isConflicting(incoming, against: candidate.record) {
+                    let attempted = incoming.isRetracted ? "<撤回>" : incoming.recordValue
+                    let warning = StateConflictWarning(
+                        entityID: incoming.ownerID,
+                        attribute: incoming.warningAttribute,
+                        existingEventID: candidate.record.id,
+                        existingAuthority: candidate.record.authority,
+                        existingValue: candidate.record.recordValue,
+                        rejectedEventID: incoming.id,
+                        rejectedAuthority: incoming.authority,
+                        rejectedValue: attempted,
+                        nodeID: nodeID,
+                        message: T.conflictMessage(
+                            incoming: incoming,
+                            existing: candidate.record,
+                            attempted: attempted
+                        )
+                    )
+                    recordWarning(warning, entityID: incoming.ownerID, in: &state)
+                }
+                continue
+            }
+
+            let keysToRemove = T.keysToRemove(for: incoming, in: active)
+            if incoming.isRetracted {
+                for key in keysToRemove {
+                    active.removeValue(forKey: key)
+                }
+            } else {
+                for key in keysToRemove where key != incoming.slotKey {
+                    active.removeValue(forKey: key)
+                }
+                if incoming.supersedesID == nil {
+                    incoming.supersedesID = candidate?.record.id
+                }
+                active[incoming.slotKey] = incoming
+            }
+            affected.insert(incoming.ownerID)
+        }
+
+        state.ledger[keyPath: activePath] = active
+        state.ledger[keyPath: historyPath] = history
+        return affected
     }
 
     private static func migrateConflictWarnings(
@@ -168,52 +485,8 @@ enum StateReducer {
         to targetID: String,
         in state: inout NarrativeSnapshot
     ) {
-        for idx in state.conflictWarnings.indices where state.conflictWarnings[idx].entityID == sourceID {
-            state.conflictWarnings[idx].entityID = targetID
-        }
-    }
-
-    private static func migrateFacts(
-        from sourceID: String,
-        to targetID: String,
-        in state: inout NarrativeSnapshot
-    ) {
-        for (oldKey, fact) in Array(state.activeFacts) where fact.entityID == sourceID {
-            state.activeFacts.removeValue(forKey: oldKey)
-            var migrated = fact
-            migrated.entityID = targetID
-            let targetSlot = migrated.slotKey
-            if let existing = state.activeFacts[targetSlot],
-               existing.authority > migrated.authority
-                || (existing.authority == migrated.authority && existing.createdAt >= migrated.createdAt) {
-                continue
-            }
-            state.activeFacts[targetSlot] = migrated
-        }
-        for idx in state.factHistory.indices where state.factHistory[idx].entityID == sourceID {
-            state.factHistory[idx].entityID = targetID
-        }
-    }
-
-    private static func migrateBeliefs(
-        from sourceID: String,
-        to targetID: String,
-        in state: inout NarrativeSnapshot
-    ) {
-        for (oldKey, belief) in Array(state.epistemicBeliefs) where belief.characterID == sourceID {
-            state.epistemicBeliefs.removeValue(forKey: oldKey)
-            var migrated = belief
-            migrated.characterID = targetID
-            let targetSlot = migrated.slotKey
-            if let existing = state.epistemicBeliefs[targetSlot],
-               existing.authority > migrated.authority
-                || (existing.authority == migrated.authority && existing.updatedAt >= migrated.updatedAt) {
-                continue
-            }
-            state.epistemicBeliefs[targetSlot] = migrated
-        }
-        for idx in state.beliefHistory.indices where state.beliefHistory[idx].characterID == sourceID {
-            state.beliefHistory[idx].characterID = targetID
+        for index in state.conflictWarnings.indices where state.conflictWarnings[index].entityID == sourceID {
+            state.conflictWarnings[index].entityID = targetID
         }
     }
 
@@ -240,71 +513,6 @@ enum StateReducer {
         }
     }
 
-    private static func applyFactEvents(
-        _ events: [WorldFactEvent],
-        nodeID: String,
-        affectedEntityIDs: inout Set<String>,
-        to state: inout NarrativeSnapshot
-    ) {
-        for rawEvent in events where !rawEvent.entityID.isEmpty && !rawEvent.attribute.isEmpty {
-            guard state.entityPages[rawEvent.entityID] != nil else { continue }
-            var event = rawEvent
-            if event.isRetracted {
-                if state.activeFacts[event.slotKey] == nil,
-                   let canonicalAttr = WorldFactEvent.canonicalAttribute(
-                       event.attribute,
-                       entityKind: state.entityPages[event.entityID]?.kind
-                   ),
-                   state.activeFacts["\(event.entityID)\u{1F}\(canonicalAttr)"] != nil {
-                    event.attribute = canonicalAttr
-                }
-            } else {
-                let canonicalAttr = WorldFactEvent.canonicalAttribute(
-                    event.attribute,
-                    entityKind: state.entityPages[event.entityID]?.kind
-                )
-                if let canonicalAttr {
-                    event.attribute = canonicalAttr
-                } else if event.authority < .authorDirective {
-                    continue
-                }
-            }
-            state.factHistory.append(event)
-            affectedEntityIDs.insert(event.entityID)
-
-            if let current = state.activeFacts[event.slotKey], event.authority < current.authority {
-                if event.isRetracted || event.value != current.value {
-                    let attempted = event.isRetracted ? "<撤回>" : event.value
-                    let warning = StateConflictWarning(
-                        entityID: event.entityID,
-                        attribute: event.attribute,
-                        existingEventID: current.id,
-                        existingAuthority: current.authority,
-                        existingValue: current.value,
-                        rejectedEventID: event.id,
-                        rejectedAuthority: event.authority,
-                        rejectedValue: attempted,
-                        nodeID: nodeID,
-                        message: "「\(event.attribute)」保留高权威设定「\(current.value)」，已拦截低权威变更为「\(attempted)」"
-                    )
-                    recordWarning(warning, entityID: event.entityID, in: &state)
-                }
-                continue
-            }
-
-            let previousID = state.activeFacts[event.slotKey]?.id
-            if event.isRetracted {
-                state.activeFacts.removeValue(forKey: event.slotKey)
-            } else {
-                var accepted = event
-                if accepted.supersedesEventID == nil {
-                    accepted.supersedesEventID = previousID
-                }
-                state.activeFacts[event.slotKey] = accepted
-            }
-        }
-    }
-
     private static func recomputeCurrentFactIDs(
         for entityIDs: Set<String>,
         in state: inout NarrativeSnapshot
@@ -313,68 +521,6 @@ enum StateReducer {
             guard var page = state.entityPages[entityID] else { continue }
             page.currentFactIDs = state.facts(for: entityID).map(\.id)
             state.entityPages[entityID] = page
-        }
-    }
-
-    private static func applyEpistemicBeliefs(
-        _ beliefs: [EpistemicBelief],
-        nodeID: String,
-        to state: inout NarrativeSnapshot
-    ) {
-        for belief in beliefs where !belief.characterID.isEmpty && !belief.topic.isEmpty {
-            guard state.entityPages[belief.characterID] != nil else { continue }
-            state.beliefHistory.append(belief)
-
-            // 若显式指向被覆盖的旧认知 ID，仅限同一角色内按 ID 定位原槽位，防止跨角色误删或换措辞残留双份。
-            let supersededEntry: (key: String, value: EpistemicBelief)?
-            if let targetID = belief.supersedesBeliefID, !targetID.isEmpty {
-                supersededEntry = state.epistemicBeliefs.first {
-                    $0.value.characterID == belief.characterID && $0.value.id == targetID
-                }
-            } else {
-                supersededEntry = nil
-            }
-            let targetSlotCurrent = state.epistemicBeliefs[belief.slotKey]
-            let candidates = [supersededEntry?.value, targetSlotCurrent].compactMap { $0 }
-            let current = candidates.max { lhs, rhs in
-                if lhs.authority != rhs.authority { return lhs.authority < rhs.authority }
-                return lhs.updatedAt < rhs.updatedAt
-            }
-
-            if let current, belief.authority < current.authority {
-                if belief.isRetracted
-                    || belief.believedTruth != current.believedTruth
-                    || belief.knowsSecret != current.knowsSecret {
-                    let attempted = belief.isRetracted ? "<撤回>" : belief.believedTruth
-                    let warning = StateConflictWarning(
-                        entityID: belief.characterID,
-                        attribute: "belief:\(belief.topic)",
-                        existingEventID: current.id,
-                        existingAuthority: current.authority,
-                        existingValue: current.believedTruth,
-                        rejectedEventID: belief.id,
-                        rejectedAuthority: belief.authority,
-                        rejectedValue: attempted,
-                        nodeID: nodeID,
-                        message: "角色认知「\(belief.topic)」保留高权威记录「\(current.believedTruth)」，已拦截低权威修改"
-                    )
-                    recordWarning(warning, entityID: belief.characterID, in: &state)
-                }
-                continue
-            }
-
-            if let oldKey = supersededEntry?.key, oldKey != belief.slotKey {
-                state.epistemicBeliefs.removeValue(forKey: oldKey)
-            }
-            if belief.isRetracted {
-                state.epistemicBeliefs.removeValue(forKey: supersededEntry?.key ?? belief.slotKey)
-            } else {
-                var accepted = belief
-                if accepted.supersedesBeliefID == nil {
-                    accepted.supersedesBeliefID = current?.id
-                }
-                state.epistemicBeliefs[accepted.slotKey] = accepted
-            }
         }
     }
 
@@ -388,6 +534,350 @@ enum StateReducer {
            !page.conflictWarnings.contains(warning.message) {
             page.conflictWarnings.append(warning.message)
             state.entityPages[entityID] = page
+        }
+    }
+
+    private static func applyThreadEvents(
+        _ events: [ProspectiveThreadEvent],
+        to state: inout NarrativeSnapshot
+    ) {
+        for event in events where !event.threadID.isEmpty {
+            applyThreadEvent(event, to: &state)
+        }
+    }
+
+    private static func applyThreadEvent(
+        _ event: ProspectiveThreadEvent,
+        to state: inout NarrativeSnapshot
+    ) {
+        switch event.kind {
+        case .plant:
+            applyThreadPlant(event, to: &state)
+        case .promoteReady:
+            applyThreadPromoteReady(event, to: &state)
+        case .markEnacted:
+            applyThreadLifecycle(event, target: .enacted, respectsTerminalLock: true, to: &state)
+        case .markSatisfied:
+            applyThreadLifecycle(event, target: .satisfied, respectsTerminalLock: false, to: &state)
+        case .invalidate:
+            applyThreadLifecycle(event, target: .invalidated, respectsTerminalLock: false, to: &state)
+        case .updateMetadata:
+            applyThreadMetadataUpdate(event, to: &state)
+        }
+    }
+
+    private static func applyThreadPlant(
+        _ event: ProspectiveThreadEvent,
+        to state: inout NarrativeSnapshot
+    ) {
+        guard var existing = state.threads[event.threadID] else {
+            state.threads[event.threadID] = makePlantedThread(from: event)
+            return
+        }
+        guard event.authority >= existing.authority else { return }
+        mergeThreadMetadata(from: event, into: &existing)
+        state.threads[event.threadID] = existing
+    }
+
+    private static func makePlantedThread(from event: ProspectiveThreadEvent) -> ProspectiveThread {
+        let goalText = (event.goal?.isEmpty == false)
+            ? (event.goal ?? event.threadID)
+            : event.threadID
+        return ProspectiveThread(
+            id: event.threadID,
+            goal: goalText,
+            activationCue: event.activationCue ?? "",
+            recurrence: event.recurrence ?? .once,
+            relatedEntityIDs: deduplicatedStrings(event.relatedEntityIDs ?? []),
+            intendedHorizonNodeOffset: event.intendedHorizonNodeOffset,
+            evidenceAnchors: event.evidenceAnchor.map { [$0] } ?? [],
+            state: .pending,
+            authority: event.authority,
+            plantedAtNodeID: event.nodeID,
+            updatedAtNodeID: event.nodeID,
+            updatedAt: event.createdAt
+        )
+    }
+
+    private static func applyThreadPromoteReady(
+        _ event: ProspectiveThreadEvent,
+        to state: inout NarrativeSnapshot
+    ) {
+        guard var existing = state.threads[event.threadID] else { return }
+        if existing.state.isTerminal, event.authority < .authorDirective {
+            return
+        }
+        // 一次性伏笔进入 enacted 后加锁，防止被低权威事件重复激活。
+        if existing.state == .enacted,
+           existing.recurrence == .once,
+           event.authority < .authorDirective {
+            state.conflictWarnings.append(enactedLockWarning(for: event, thread: existing))
+            return
+        }
+        guard event.authority >= existing.authority else { return }
+        existing.state = .ready
+        mergeThreadMetadata(from: event, into: &existing)
+        state.threads[event.threadID] = existing
+    }
+
+    private static func enactedLockWarning(
+        for event: ProspectiveThreadEvent,
+        thread: ProspectiveThread
+    ) -> StateConflictWarning {
+        StateConflictWarning(
+            entityID: thread.relatedEntityIDs.first ?? thread.id,
+            attribute: "thread:\(thread.id)",
+            existingEventID: thread.id,
+            existingAuthority: thread.authority,
+            existingValue: thread.state.rawValue,
+            rejectedEventID: event.id,
+            rejectedAuthority: event.authority,
+            rejectedValue: ThreadLifecycle.ready.rawValue,
+            nodeID: event.nodeID,
+            message: "一次性伏笔「\(thread.goal)」已处于 enacted 锁定态，已阻止重复激活"
+        )
+    }
+
+    private static func applyThreadLifecycle(
+        _ event: ProspectiveThreadEvent,
+        target: ThreadLifecycle,
+        respectsTerminalLock: Bool,
+        to state: inout NarrativeSnapshot
+    ) {
+        guard var existing = state.threads[event.threadID] else { return }
+        if respectsTerminalLock, existing.state.isTerminal, event.authority < .authorDirective {
+            return
+        }
+        guard event.authority >= existing.authority else { return }
+        existing.state = target
+        mergeThreadMetadata(from: event, into: &existing)
+        state.threads[event.threadID] = existing
+    }
+
+    private static func applyThreadMetadataUpdate(
+        _ event: ProspectiveThreadEvent,
+        to state: inout NarrativeSnapshot
+    ) {
+        guard var existing = state.threads[event.threadID],
+              event.authority >= existing.authority else { return }
+        mergeThreadMetadata(from: event, into: &existing)
+        state.threads[event.threadID] = existing
+    }
+
+    private static func mergeThreadMetadata(
+        from event: ProspectiveThreadEvent,
+        into thread: inout ProspectiveThread
+    ) {
+        if let goal = event.goal, !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            thread.goal = goal
+        }
+        if let cue = event.activationCue, !cue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            thread.activationCue = cue
+        }
+        if let recurrence = event.recurrence {
+            thread.recurrence = recurrence
+        }
+        if let related = event.relatedEntityIDs {
+            thread.relatedEntityIDs = deduplicatedStrings(thread.relatedEntityIDs + related)
+        }
+        if let horizon = event.intendedHorizonNodeOffset {
+            thread.intendedHorizonNodeOffset = horizon
+        }
+        if let anchor = event.evidenceAnchor, !thread.evidenceAnchors.contains(anchor) {
+            thread.evidenceAnchors.append(anchor)
+        }
+        if event.authority > thread.authority {
+            thread.authority = event.authority
+        }
+        thread.updatedAtNodeID = event.nodeID
+        thread.updatedAt = event.createdAt
+    }
+
+    private static func applyEpisodicEvents(
+        _ events: [EpisodicEvent],
+        removedIDs: [String],
+        nodeID: String,
+        to state: inout NarrativeSnapshot
+    ) {
+        for removedID in removedIDs where !removedID.isEmpty {
+            state.episodicEvents.removeValue(forKey: removedID)
+        }
+
+        for incoming in events {
+            let trimmedTitle = incoming.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedTitle.isEmpty else { continue }
+
+            let resolvedNodeID = incoming.nodeID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? nodeID
+                : incoming.nodeID
+            let incomingParticipants = deduplicatedStrings(incoming.participantEntityIDs)
+
+            guard let targetKey = findMatchingEpisodicEventKey(
+                id: incoming.id,
+                trimmedTitle: trimmedTitle,
+                in: state.episodicEvents
+            ), var merged = state.episodicEvents[targetKey] else {
+                let created = makeEpisodicEvent(
+                    from: incoming,
+                    trimmedTitle: trimmedTitle,
+                    participants: incomingParticipants,
+                    nodeID: resolvedNodeID
+                )
+                state.episodicEvents[created.id] = created
+                continue
+            }
+
+            merged.participantEntityIDs = deduplicatedStrings(merged.participantEntityIDs + incomingParticipants)
+            if let incomingOffset = incoming.firstSeenUTF16Offset ?? incoming.quoteAnchor?.utf16Start {
+                merged.firstSeenUTF16Offset = merged.firstSeenUTF16Offset.map { min($0, incomingOffset) } ?? incomingOffset
+            }
+            if incoming.authority < merged.authority {
+                mergeLowAuthorityEpisodicEvent(incoming, into: &merged)
+            } else {
+                mergeAuthorizedEpisodicEvent(
+                    incoming,
+                    trimmedTitle: trimmedTitle,
+                    resolvedNodeID: resolvedNodeID,
+                    into: &merged
+                )
+            }
+            state.episodicEvents[targetKey] = merged
+        }
+    }
+
+    private static func findMatchingEpisodicEventKey(
+        id: String,
+        trimmedTitle: String,
+        in events: [String: EpisodicEvent]
+    ) -> String? {
+        if !id.isEmpty, events[id] != nil {
+            return id
+        }
+        return events.keys.sorted().first { key in
+            guard let candidate = events[key] else { return false }
+            return candidate.title
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .caseInsensitiveCompare(trimmedTitle) == .orderedSame
+        }
+    }
+
+    private static func makeEpisodicEvent(
+        from incoming: EpisodicEvent,
+        trimmedTitle: String,
+        participants: [String],
+        nodeID: String
+    ) -> EpisodicEvent {
+        let assignedID = incoming.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "evt_\(ContentHash.of(trimmedTitle).prefix(12))"
+            : incoming.id
+        return EpisodicEvent(
+            id: assignedID,
+            title: trimmedTitle,
+            arcTitle: incoming.arcTitle.trimmingCharacters(in: .whitespacesAndNewlines),
+            scene: incoming.scene.trimmingCharacters(in: .whitespacesAndNewlines),
+            participantEntityIDs: participants,
+            cause: incoming.cause.trimmingCharacters(in: .whitespacesAndNewlines),
+            development: incoming.development.trimmingCharacters(in: .whitespacesAndNewlines),
+            outcome: incoming.outcome.trimmingCharacters(in: .whitespacesAndNewlines),
+            status: incoming.status,
+            authority: incoming.authority,
+            quoteAnchor: incoming.quoteAnchor,
+            firstSeenUTF16Offset: incoming.firstSeenUTF16Offset ?? incoming.quoteAnchor?.utf16Start,
+            nodeID: nodeID,
+            updatedAt: incoming.updatedAt
+        )
+    }
+
+    private static func mergeLowAuthorityEpisodicEvent(
+        _ incoming: EpisodicEvent,
+        into merged: inout EpisodicEvent
+    ) {
+        fillIfEmpty(&merged.arcTitle, from: incoming.arcTitle)
+        fillIfEmpty(&merged.scene, from: incoming.scene)
+        fillIfEmpty(&merged.cause, from: incoming.cause)
+        fillIfEmpty(&merged.development, from: incoming.development)
+        fillIfEmpty(&merged.outcome, from: incoming.outcome)
+        if merged.quoteAnchor == nil {
+            merged.quoteAnchor = incoming.quoteAnchor
+        }
+    }
+
+    private static func mergeAuthorizedEpisodicEvent(
+        _ incoming: EpisodicEvent,
+        trimmedTitle: String,
+        resolvedNodeID: String,
+        into merged: inout EpisodicEvent
+    ) {
+        // 仅作者显式编辑或旧标题为空时才覆写标题，防止后台抽取误标 EV 编号洗掉原事件标题。
+        if incoming.authority == .authorDirective
+            || merged.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            merged.title = trimmedTitle
+        }
+        replaceIfNonEmpty(&merged.arcTitle, from: incoming.arcTitle)
+        replaceIfNonEmpty(&merged.scene, from: incoming.scene)
+        appendFieldIfNonEmpty(&merged.cause, from: incoming.cause)
+        appendFieldIfNonEmpty(&merged.development, from: incoming.development)
+        appendFieldIfNonEmpty(&merged.outcome, from: incoming.outcome)
+        if merged.status != .resolved || incoming.authority == .authorDirective || incoming.status == .resolved {
+            merged.status = incoming.status
+        }
+        if incoming.authority > merged.authority {
+            merged.authority = incoming.authority
+        }
+        if let anchor = incoming.quoteAnchor {
+            merged.quoteAnchor = anchor
+        }
+        merged.nodeID = resolvedNodeID
+        if incoming.updatedAt >= merged.updatedAt {
+            merged.updatedAt = incoming.updatedAt
+        }
+    }
+
+    private static func fillIfEmpty(_ target: inout String, from raw: String) {
+        if target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            target = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    private static func replaceIfNonEmpty(_ target: inout String, from raw: String) {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clean.isEmpty { target = clean }
+    }
+
+    private static func appendFieldIfNonEmpty(_ target: inout String, from raw: String) {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clean.isEmpty {
+            target = EntityResolver.appendUniqueSentences(target, clean, separator: "")
+        }
+    }
+
+    static func applyPyramidPatch(
+        _ patch: NarrativePyramidPatch,
+        to pyramid: inout NarrativePyramid
+    ) {
+        if patch.consumedRecentSceneCardsCount > 0 {
+            let removeCount = min(patch.consumedRecentSceneCardsCount, pyramid.recentSceneCards.count)
+            if removeCount > 0 {
+                pyramid.recentSceneCards.removeFirst(removeCount)
+            }
+        }
+        if patch.consumedClosedPlotlinesCount > 0 {
+            let removeCount = min(patch.consumedClosedPlotlinesCount, pyramid.closedPlotlines.count)
+            if removeCount > 0 {
+                pyramid.closedPlotlines.removeFirst(removeCount)
+            }
+        }
+        pyramid.volumeOneLiners = deduplicatedStrings(
+            pyramid.volumeOneLiners + patch.addedVolumeOneLiners
+        )
+        pyramid.closedPlotlines = deduplicatedStrings(
+            pyramid.closedPlotlines + patch.addedClosedPlotlines
+        )
+        pyramid.recentSceneCards = deduplicatedStrings(
+            pyramid.recentSceneCards + patch.addedRecentSceneCards
+        )
+        if let version = patch.anchorIndexVersion, version > pyramid.anchorIndexVersion {
+            pyramid.anchorIndexVersion = version
         }
     }
 

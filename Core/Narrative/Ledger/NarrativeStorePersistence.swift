@@ -7,52 +7,15 @@ extension NarrativeStore {
         try saveWorkspace(workspace, previous: nil, projectID: projectID)
     }
 
-    private struct LedgerSnapshot {
-        var facts: [String: WorldFactEvent]
-        var beliefs: [String: EpistemicBelief]
-        var threads: [String: ProspectiveThread]
-        var events: [String: EpisodicEvent]
-        var warnings: [StateConflictWarning]
-
-        var hasAnyContent: Bool {
-            !facts.isEmpty
-                || !beliefs.isEmpty
-                || !threads.isEmpty
-                || !events.isEmpty
-                || !warnings.isEmpty
-        }
-
-        static func from(_ workspace: NarrativeState) -> LedgerSnapshot {
-            if workspace.hasLiveLedgers {
-                return LedgerSnapshot(
-                    facts: workspace.activeFacts,
-                    beliefs: workspace.epistemicBeliefs,
-                    threads: workspace.threads,
-                    events: workspace.episodicEvents,
-                    warnings: workspace.conflictWarnings
-                )
-            }
-            let materialized = workspace.currentState()
-            return LedgerSnapshot(
-                facts: materialized.activeFacts,
-                beliefs: materialized.epistemicBeliefs,
-                threads: materialized.threads,
-                events: materialized.episodicEvents,
-                warnings: materialized.conflictWarnings
-            )
-        }
-    }
-
     private struct SaveContext {
         let projectID: String
         let entitiesDir: URL
         let encoder: JSONEncoder
         let fileManager: FileManager
         let canDiff: Bool
-        let sameLineage: Bool
     }
 
-    /// 增量落盘叙事状态：利用子域修订号 O(1) 判脏，剧情时间线直接加密原子写入 `story_graph.json`。
+    /// 增量落盘叙事状态：按内容快照判脏，剧情时间线直接加密原子写入 `story_graph.json`。
     func saveWorkspace(
         _ workspace: NarrativeState,
         previous: NarrativeState?,
@@ -77,14 +40,12 @@ extension NarrativeStore {
                 && fm.fileExists(atPath: manifestURL(projectID).path)
                 && fm.fileExists(atPath: storyGraphURL(projectID).path)
                 && fm.fileExists(atPath: pyramidURL(projectID).path)
-            let sameLineage = canDiff && previous?.sectionRevisions.lineageID == workspace.sectionRevisions.lineageID
             let ctx = SaveContext(
                 projectID: projectID,
                 entitiesDir: entDir,
                 encoder: Self.makeEncoder(),
                 fileManager: fm,
-                canDiff: canDiff,
-                sameLineage: sameLineage
+                canDiff: canDiff
             )
 
             let graphChanged = try writeStoryGraphIfNeeded(workspace, previous: previous, ctx: ctx)
@@ -115,9 +76,7 @@ extension NarrativeStore {
         previous: NarrativeState?,
         ctx: SaveContext
     ) throws -> Bool {
-        let graphChanged = !ctx.canDiff
-            || previous?.sectionRevisions.storyGraph != workspace.sectionRevisions.storyGraph
-            || previous?.storyGraph.lineageID != workspace.storyGraph.lineageID
+        let graphChanged = !ctx.canDiff || previous?.storyGraph != workspace.storyGraph
         if graphChanged {
             try fileStore.writeEncrypted(
                 try ctx.encoder.encode(workspace.storyGraph),
@@ -135,13 +94,9 @@ extension NarrativeStore {
     ) throws {
         let ledgersPathExists = ctx.fileManager.fileExists(atPath: ledgersURL(ctx.projectID).path)
         let headChanged = previous?.storyGraph.headNodeID != workspace.storyGraph.headNodeID
-        let bodyChanged = ctx.sameLineage
-            ? previous?.sectionRevisions.ledgers != workspace.sectionRevisions.ledgers
-            : (previous?.activeFacts != workspace.activeFacts
-                || previous?.epistemicBeliefs != workspace.epistemicBeliefs
-                || previous?.threads != workspace.threads
-                || previous?.episodicEvents != workspace.episodicEvents
-                || previous?.conflictWarnings != workspace.conflictWarnings)
+        let currentLedger = NarrativeLedger(state: workspace)
+        let previousLedger = previous.map { NarrativeLedger(state: $0) }
+        let bodyChanged = previousLedger.map { $0 != currentLedger } ?? true
         let ledgersChanged = !ctx.canDiff
             || !ledgersPathExists
             || headChanged
@@ -149,20 +104,11 @@ extension NarrativeStore {
             || bodyChanged
         guard ledgersChanged else { return }
 
-        let snapshot = LedgerSnapshot.from(workspace)
-        guard !ctx.canDiff || workspace.hasLiveLedgers || snapshot.hasAnyContent || ledgersPathExists else {
+        guard !ctx.canDiff || workspace.hasLiveLedgers || currentLedger.hasAnyContent || ledgersPathExists else {
             return
         }
-        let ledgers = LedgerBundle(
-            headNodeID: workspace.storyGraph.headNodeID,
-            activeFacts: snapshot.facts,
-            epistemicBeliefs: snapshot.beliefs,
-            threads: snapshot.threads,
-            episodicEvents: snapshot.events,
-            conflictWarnings: snapshot.warnings
-        )
         try fileStore.writeEncrypted(
-            try ctx.encoder.encode(ledgers),
+            try ctx.encoder.encode(currentLedger),
             to: ledgersURL(ctx.projectID)
         )
     }
@@ -172,9 +118,8 @@ extension NarrativeStore {
         previous: NarrativeState?,
         ctx: SaveContext
     ) throws {
-        let bodyChanged = ctx.sameLineage
-            ? previous?.sectionRevisions.pyramid != workspace.sectionRevisions.pyramid
-            : (previous?.pyramid != workspace.pyramid || previous?.anchorIndex != workspace.anchorIndex)
+        let bodyChanged = previous?.pyramid != workspace.pyramid
+            || previous?.anchorIndex != workspace.anchorIndex
         guard !ctx.canDiff || bodyChanged else { return }
         let bundle = PyramidBundle(pyramid: workspace.pyramid, anchorIndex: workspace.anchorIndex)
         try fileStore.writeEncrypted(
@@ -189,10 +134,7 @@ extension NarrativeStore {
         sortedEntityIDs: [String],
         ctx: SaveContext
     ) throws -> (changed: Bool, expectedFiles: Set<String>?) {
-        let bodyChanged = ctx.sameLineage
-            ? previous?.sectionRevisions.entities != workspace.sectionRevisions.entities
-            : previous?.entityPages != workspace.entityPages
-        let entitiesChanged = !ctx.canDiff || bodyChanged
+        let entitiesChanged = !ctx.canDiff || previous?.entityPages != workspace.entityPages
         guard entitiesChanged else { return (false, nil) }
 
         var expected = Set<String>()
@@ -221,15 +163,14 @@ extension NarrativeStore {
         entitiesChanged: Bool,
         ctx: SaveContext
     ) throws {
-        let manifestFieldChanged = ctx.sameLineage
-            ? previous?.sectionRevisions.manifest != workspace.sectionRevisions.manifest
-            : (previous?.schemaVersion != workspace.schemaVersion
-                || previous?.reFoldBoundary != workspace.reFoldBoundary
-                || previous?.preservedStyle != workspace.preservedStyle
-                || previous?.latestStyleLint != workspace.latestStyleLint
-                || previous?.pendingSyncNodeIDs != workspace.pendingSyncNodeIDs
-                || previous?.syncedManuscriptUTF16Offset != workspace.syncedManuscriptUTF16Offset
-                || previous?.activePOVCharacterID != workspace.activePOVCharacterID)
+        let manifestFieldChanged = !ctx.canDiff
+            || previous?.schemaVersion != workspace.schemaVersion
+            || previous?.reFoldBoundary != workspace.reFoldBoundary
+            || previous?.preservedStyle != workspace.preservedStyle
+            || previous?.latestStyleLint != workspace.latestStyleLint
+            || previous?.pendingSyncNodeIDs != workspace.pendingSyncNodeIDs
+            || previous?.syncedManuscriptUTF16Offset != workspace.syncedManuscriptUTF16Offset
+            || previous?.activePOVCharacterID != workspace.activePOVCharacterID
         let entityIndexChanged = entitiesChanged
             && (previous.map { Set($0.entityPages.keys) != Set(workspace.entityPages.keys) } ?? true)
         guard !ctx.canDiff || manifestFieldChanged || entityIndexChanged else { return }

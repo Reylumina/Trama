@@ -28,7 +28,7 @@ extension SelfCheck {
             )
             let promptText = payload.messages.map(\.content).joined(separator: "\n")
             try expect(
-                promptText.contains("B1[铁牌来历]") && payload.mapping.beliefShortToReal["B1"] == "b_iron_token",
+                promptText.contains("B1[铁牌来历]") && payload.mapping.beliefs.realID(for: "B1") == "b_iron_token",
                 "增量抽取应向模型注入活跃认知与 B1 短编号"
             )
 
@@ -435,7 +435,7 @@ extension SelfCheck {
             defaultSettings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-chat")]
             defaultSettings.activeProviderID = defaultSettings.providers[0].id
 
-            let singleTurn = WriterPromptBuilder.prepare(
+            let singleTurn = try WriterPromptBuilder.prepare(
                 WriterPromptSnapshot(
                     action: .send(instruction: "林昭暗中打听当年锻造玄铁印的铁匠沈青锋与封印之约"),
                     manuscript: p0 + p1 + p2,
@@ -461,7 +461,7 @@ extension SelfCheck {
 
             var experimentalSettings = defaultSettings
             experimentalSettings.enableWriterReadOnlyTools = true
-            let withTools = WriterPromptBuilder.prepare(
+            let withTools = try WriterPromptBuilder.prepare(
                 WriterPromptSnapshot(
                     action: .send(instruction: "林昭继续前行"),
                     manuscript: p0 + p1 + p2,

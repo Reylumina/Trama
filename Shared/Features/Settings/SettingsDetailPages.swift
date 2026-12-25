@@ -73,7 +73,7 @@ struct SettingsArchivePage: View {
     private func handleExportResult(_ result: Result<URL, Error>) {
         switch result {
         case .success:
-            store.toast = exportToast
+            store.showToast(exportToast)
         case .failure(let error):
             guard !settingsIsUserCancelled(error) else { return }
             store.errorMessage = "导出失败：\(error.localizedDescription)"

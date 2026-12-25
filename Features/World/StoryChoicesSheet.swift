@@ -148,7 +148,7 @@ struct StoryChoicesSheet: View {
         defer { isLoading = false }
         let axes = StoryChoicePlanner.sampleAxes(count: 3, excluding: usedAxes)
         do {
-            let result = try await CommitCoordinator.suggestNextChoices(
+            let result = try await StoryChoicePlanner.suggestNextChoices(
                 session: session,
                 store: store,
                 desiredCount: 3,

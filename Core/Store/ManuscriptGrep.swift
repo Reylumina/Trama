@@ -21,7 +21,8 @@ extension ManuscriptIndex {
         regex: Bool = false,
         causalLimit: Int? = nil,
         maxMatches: Int = 12,
-        aliasGroups: [[String]] = []
+        aliasGroups: [[String]] = [],
+        isExcluded: (GrepMatch) -> Bool = { _ in false }
     ) -> GrepSearchResult {
         let query = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty, maxMatches > 0 else {
@@ -76,7 +77,8 @@ extension ManuscriptIndex {
                 compiledRegex: compiledRegex,
                 literalGroups: literalGroups,
                 contextLines: safeContext,
-                perPageCap: perPageCap
+                perPageCap: perPageCap,
+                isExcluded: isExcluded
             )
             if pageScan.hitCount > 0 {
                 totalMatchCount += pageScan.hitCount
@@ -171,11 +173,7 @@ extension ManuscriptIndex {
             return rawPage
         }
         let rawNS = rawPage as NSString
-        let rawCutoff = max(0, min(limit - pageStartUTF16, rawNS.length))
-        let safeCutoff = rawCutoff < rawNS.length
-            ? rawNS.rangeOfComposedCharacterSequence(at: rawCutoff).location
-            : rawCutoff
-        return rawNS.substring(to: safeCutoff)
+        return UTF16Boundary.safePrefix(rawNS, upTo: limit - pageStartUTF16).text
     }
 
     private static func scanPageForGrep(
@@ -185,7 +183,8 @@ extension ManuscriptIndex {
         compiledRegex: NSRegularExpression?,
         literalGroups: [[String]],
         contextLines: Int,
-        perPageCap: Int
+        perPageCap: Int,
+        isExcluded: (GrepMatch) -> Bool
     ) -> (keptMatches: [GrepMatch], hitCount: Int) {
         let lines = splitLinesWithUTF16Offsets(visiblePage)
         var pageKeptHead: [GrepMatch] = []
@@ -199,8 +198,6 @@ extension ManuscriptIndex {
                 literalGroups: literalGroups
             )
             guard matchRange.location != NSNotFound else { continue }
-            hitCount += 1
-
             let match = buildGrepMatch(
                 lines: lines,
                 lineIndex: lineArrayIdx,
@@ -209,6 +206,8 @@ extension ManuscriptIndex {
                 pageStartUTF16: pageStartUTF16,
                 contextLines: contextLines
             )
+            guard !isExcluded(match) else { continue }
+            hitCount += 1
             if pageKeptHead.count < perPageCap {
                 pageKeptHead.append(match)
             } else {

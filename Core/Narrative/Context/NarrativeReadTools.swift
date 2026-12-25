@@ -7,19 +7,22 @@ struct NarrativeToolContext {
     var materializedState: NarrativeSnapshot
     var losslessHistory: [LLMMessage]
     var bm25Index: ManuscriptIndex.IncrementalBM25Index?
+    var povCharacterID: String?
 
     init(
         pages: [String] = [],
         causalLimit: Int? = nil,
         materializedState: NarrativeSnapshot,
         losslessHistory: [LLMMessage] = [],
-        bm25Index: ManuscriptIndex.IncrementalBM25Index? = nil
+        bm25Index: ManuscriptIndex.IncrementalBM25Index? = nil,
+        povCharacterID: String? = nil
     ) {
         self.pages = pages
         self.causalLimit = causalLimit
         self.materializedState = materializedState
         self.losslessHistory = losslessHistory
         self.bm25Index = bm25Index
+        self.povCharacterID = povCharacterID
     }
 }
 
@@ -78,9 +81,9 @@ enum NarrativeReadTools {
 
         switch call.functionName {
         case grepManuscriptName:
-            let pattern = NarrativeJSONScanner.firstNonEmptyString(args, keys: ["pattern", "query", "keyword"])
-            let contextLines = (args["context_lines"] as? Int) ?? 1
-            let regex = (args["regex"] as? Bool) ?? false
+            let pattern = argumentString(args, keys: ["pattern", "query", "keyword"])
+            let contextLines = argumentInt(args, keys: ["context_lines"]) ?? 1
+            let regex = argumentBool(args, key: "regex") ?? false
             output = executeGrep(
                 pattern: pattern,
                 contextLines: contextLines,
@@ -88,15 +91,20 @@ enum NarrativeReadTools {
                 context: context
             )
         case readEntityPageName:
-            let entityKey = NarrativeJSONScanner.firstNonEmptyString(args, keys: ["entity_id", "name", "entity_name", "query"])
-            let section = args["section"] as? String
+            let entityKey = argumentString(args, keys: ["entity_id", "name", "entity_name", "query"])
+            let section = args?["section"]?.stringValue
+            let povFilter = POVBlindSpotFilter(
+                povCharacterID: context.povCharacterID,
+                state: context.materializedState
+            )
             output = executeReadEntity(
                 entityKey: entityKey,
                 section: section,
-                state: context.materializedState
+                state: context.materializedState,
+                povFilter: povFilter
             )
         case restoreTurnName:
-            let stepRange = NarrativeJSONScanner.firstNonEmptyString(args, keys: ["step_range", "range", "turn"])
+            let stepRange = argumentString(args, keys: ["step_range", "range", "turn"])
             output = ReFoldManager.restoreTurns(
                 stepRange: stepRange,
                 from: context.losslessHistory
@@ -125,6 +133,10 @@ enum NarrativeReadTools {
         let aliasGroups: [[String]] = regex ? [] : context.materializedState.entityPages.values
             .filter { $0.enabled && !$0.aliases.isEmpty }
             .map { [$0.name] + $0.aliases }
+        let povFilter = POVBlindSpotFilter(
+            povCharacterID: context.povCharacterID,
+            state: context.materializedState
+        )
         let result = ManuscriptIndex.grepManuscriptDetailed(
             pages: context.pages,
             pattern: trimmed,
@@ -132,7 +144,10 @@ enum NarrativeReadTools {
             regex: regex,
             causalLimit: context.causalLimit,
             maxMatches: 8,
-            aliasGroups: aliasGroups
+            aliasGroups: aliasGroups,
+            isExcluded: { hit in
+                povFilter.masks(text: hit.contextSnippet) || povFilter.masks(text: hit.matchedText)
+            }
         )
         if let regexError = result.regexError {
             return "正则表达式「\(trimmed)」语法无效（\(regexError)）。请修正正则表达式，或将 regex 设为 false 后改用关键词检索。"
@@ -160,7 +175,7 @@ enum NarrativeReadTools {
             let fallbackExcerpts = recallBM25Fallback(
                 query: trimmed,
                 context: context
-            )
+            ).filter { !povFilter.masks(text: $0.text) }
             if !fallbackExcerpts.isEmpty {
                 let blocks = fallbackExcerpts.enumerated().map { idx, item in
                     "[BM25相关段落 \(idx + 1)]\n\(item.text)"
@@ -203,23 +218,6 @@ enum NarrativeReadTools {
         return output
     }
 
-    private static func domainLexiconTerms(from state: NarrativeSnapshot) -> Set<String> {
-        var terms = Set<String>()
-        for page in state.entityPages.values where page.enabled {
-            let cleanName = page.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if cleanName.count >= 2 { terms.insert(cleanName) }
-            for alias in page.aliases {
-                let clean = alias.trimmingCharacters(in: .whitespacesAndNewlines)
-                if clean.count >= 2 { terms.insert(clean) }
-            }
-            for kw in page.triggerKeywords {
-                let clean = kw.trimmingCharacters(in: .whitespacesAndNewlines)
-                if clean.count >= 2 { terms.insert(clean) }
-            }
-        }
-        return terms
-    }
-
     private static func recallBM25Fallback(
         query: String,
         context: NarrativeToolContext
@@ -230,7 +228,7 @@ enum NarrativeReadTools {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         let queryTerms = splitTerms.count > 1 ? splitTerms : [query]
-        let domainTerms = domainLexiconTerms(from: context.materializedState)
+        let domainTerms = context.materializedState.domainTerms()
 
         // 优先复用已缓存的按页增量 BM25 索引，避免将全书拼回单串并全量重分词。
         if let cachedIndex = context.bm25Index, cachedIndex.cachedPageCount > 0 {
@@ -272,7 +270,8 @@ enum NarrativeReadTools {
     private static func executeReadEntity(
         entityKey: String,
         section: String?,
-        state: NarrativeSnapshot
+        state: NarrativeSnapshot,
+        povFilter: POVBlindSpotFilter
     ) -> String {
         let needle = entityKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else {
@@ -280,61 +279,124 @@ enum NarrativeReadTools {
         }
 
         if let exactByID = state.entityPages[needle] {
-            return renderEntityPage(exactByID, section: section, state: state)
+            return renderEntityPage(
+                exactByID,
+                section: section,
+                state: state,
+                povFilter: povFilter
+            )
         }
 
-        let allPages = state.entityPages.values.sorted { lhs, rhs in
-            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
-            return lhs.id < rhs.id
-        }
+        let allPages = sortedEntityPages(in: state)
         let normalizedNeedle = EntityResolver.normalizeName(needle)
-
-        let exactNormalizedHits = allPages.filter { page in
-            let nameMatch = EntityResolver.normalizeName(page.name) == normalizedNeedle
-            let aliasMatch = page.aliases.contains {
-                EntityResolver.normalizeName($0) == normalizedNeedle
-            }
-            let keywordMatch = page.triggerKeywords.contains {
-                EntityResolver.normalizeName($0) == normalizedNeedle
-            }
-            return nameMatch || aliasMatch || keywordMatch
-        }
+        let exactNormalizedHits = exactNameMatches(in: allPages, normalizedNeedle: normalizedNeedle)
         if !exactNormalizedHits.isEmpty {
-            return exactNormalizedHits.prefix(3)
-                .map { renderEntityPage($0, section: section, state: state) }
-                .joined(separator: "\n\n---\n\n")
+            return renderEntityMatches(
+                Array(exactNormalizedHits.prefix(3)),
+                section: section,
+                state: state,
+                povFilter: povFilter
+            )
         }
 
         if normalizedNeedle.count >= 2 {
-            let fuzzyHits = allPages.filter { page in
-                let haystacks = [page.name] + page.aliases + page.triggerKeywords
-                return haystacks.contains { raw in
-                    let norm = EntityResolver.normalizeName(raw)
-                    guard norm.count >= 2 else { return false }
-                    return norm.contains(normalizedNeedle) || normalizedNeedle.contains(norm)
-                }
-            }
+            let fuzzyHits = fuzzyNameMatches(in: allPages, normalizedNeedle: normalizedNeedle)
             if !fuzzyHits.isEmpty {
-                if fuzzyHits.count <= 3 {
-                    return fuzzyHits
-                        .map { renderEntityPage($0, section: section, state: state) }
-                        .joined(separator: "\n\n---\n\n")
-                }
-                let candidates = fuzzyHits.prefix(10).map {
-                    "- \($0.name)（\($0.kind.displayName)，ID: \($0.id)）"
-                }
-                return "「\(needle)」匹配到多个档案，请改用以下更精确的实体 ID 或全名查询：\n"
-                    + candidates.joined(separator: "\n")
+                return renderFuzzyEntityMatches(
+                    fuzzyHits,
+                    needle: needle,
+                    section: section,
+                    state: state,
+                    povFilter: povFilter
+                )
             }
         }
 
-        let relatedBlocks = searchEventsAndThreads(matching: needle, state: state)
+        let relatedBlocks = searchEventsAndThreads(
+            matching: needle,
+            state: state,
+            povFilter: povFilter
+        )
         if !relatedBlocks.isEmpty {
             return "未找到与「\(needle)」直接匹配的实体档案，但在剧情事件与伏笔中检索到关联条目：\n\n"
                 + relatedBlocks.joined(separator: "\n\n")
         }
+        return renderUnmatchedEntityHint(needle: needle, allPages: allPages)
+    }
 
-        let available = allPages.prefix(12).map { "- \($0.name)（\($0.kind.displayName)，ID: \($0.id)）" }
+    private static func sortedEntityPages(in state: NarrativeSnapshot) -> [EntityPage] {
+        state.entityPages.values.sorted { lhs, rhs in
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+            return lhs.id < rhs.id
+        }
+    }
+
+    private static func normalizedNames(of page: EntityPage) -> [String] {
+        ([page.name] + page.aliases + page.triggerKeywords)
+            .map(EntityResolver.normalizeName)
+    }
+
+    private static func exactNameMatches(
+        in pages: [EntityPage],
+        normalizedNeedle: String
+    ) -> [EntityPage] {
+        pages.filter { page in
+            normalizedNames(of: page).contains(normalizedNeedle)
+        }
+    }
+
+    private static func fuzzyNameMatches(
+        in pages: [EntityPage],
+        normalizedNeedle: String
+    ) -> [EntityPage] {
+        pages.filter { page in
+            normalizedNames(of: page).contains { norm in
+                guard norm.count >= 2 else { return false }
+                return norm.contains(normalizedNeedle) || normalizedNeedle.contains(norm)
+            }
+        }
+    }
+
+    private static func renderEntityMatches(
+        _ pages: [EntityPage],
+        section: String?,
+        state: NarrativeSnapshot,
+        povFilter: POVBlindSpotFilter
+    ) -> String {
+        pages
+            .map { renderEntityPage($0, section: section, state: state, povFilter: povFilter) }
+            .joined(separator: "\n\n---\n\n")
+    }
+
+    private static func renderFuzzyEntityMatches(
+        _ fuzzyHits: [EntityPage],
+        needle: String,
+        section: String?,
+        state: NarrativeSnapshot,
+        povFilter: POVBlindSpotFilter
+    ) -> String {
+        if fuzzyHits.count <= 3 {
+            return renderEntityMatches(
+                fuzzyHits,
+                section: section,
+                state: state,
+                povFilter: povFilter
+            )
+        }
+        let candidates = fuzzyHits.prefix(10).map {
+            "- \($0.name)（\($0.kind.displayName)，ID: \($0.id)）"
+        }
+        return "「\(needle)」匹配到多个档案，请改用以下更精确的实体 ID 或全名查询：\n"
+            + candidates.joined(separator: "\n")
+    }
+
+    private static func renderUnmatchedEntityHint(
+        needle: String,
+        allPages: [EntityPage]
+    ) -> String {
+        let available = allPages.prefix(12).map {
+            "- \($0.name)（\($0.kind.displayName)，ID: \($0.id)）"
+        }
         if available.isEmpty {
             return "未找到与「\(needle)」匹配的实体档案页，当前尚未建立任何实体档案。"
         }
@@ -345,35 +407,161 @@ enum NarrativeReadTools {
     private static func renderEntityPage(
         _ page: EntityPage,
         section: String?,
-        state: NarrativeSnapshot
+        state: NarrativeSnapshot,
+        povFilter: POVBlindSpotFilter
     ) -> String {
-        let fullMarkdown = page.renderedMarkdown(
-            resolvedFacts: state.facts(for: page.id),
-            beliefs: state.beliefs(for: page.id),
-            relatedEvents: state.events(for: page.id)
+        let visibleEvents = state.events(for: page.id)
+            .filter { !povFilter.masks(text: $0.formattedSummaryLine) }
+        let sections = structuredEntitySections(
+            page: page,
+            facts: povFilter.visibleFacts(for: page, in: state),
+            beliefs: povFilter.visibleBeliefs(for: page, in: state),
+            relatedEvents: visibleEvents
         )
         let cleanSection = section?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !cleanSection.isEmpty else {
-            return fullMarkdown
+            return renderFullEntityPage(page, sections: sections)
         }
 
         let lowerSection = cleanSection.lowercased()
-        let blocks = fullMarkdown.components(separatedBy: "\n## ")
-        if let hit = blocks.dropFirst().first(where: { $0.lowercased().contains(lowerSection) }) {
-            return "# \(page.name)\n\n## \(hit)"
+        if let hit = sections.first(where: {
+            $0.title.lowercased().contains(lowerSection)
+                || $0.body.lowercased().contains(lowerSection)
+        }) {
+            return "# \(page.name)\n\n## \(hit.title)\n\(hit.body)"
         }
-        return fullMarkdown
+        return renderFullEntityPage(page, sections: sections)
+    }
+
+    private struct StructuredEntitySection {
+        let title: String
+        let body: String
+    }
+
+    private static func structuredEntitySections(
+        page: EntityPage,
+        facts: [WorldFactEvent],
+        beliefs: [EpistemicBelief],
+        relatedEvents: [EpisodicEvent]
+    ) -> [StructuredEntitySection] {
+        var sections: [StructuredEntitySection] = []
+
+        var overview: [String] = []
+        let cleanIdentity = page.identity.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSummary = page.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanIdentity.isEmpty { overview.append(cleanIdentity) }
+        if !cleanSummary.isEmpty, cleanSummary != cleanIdentity {
+            overview.append(cleanSummary)
+        }
+        if !overview.isEmpty {
+            sections.append(StructuredEntitySection(
+                title: page.kind.markdownOverviewHeading,
+                body: overview.joined(separator: "\n")
+            ))
+        }
+
+        let cleanVoice = page.voiceProfile.trimmingCharacters(in: .whitespacesAndNewlines)
+        if page.kind == .character, !cleanVoice.isEmpty {
+            sections.append(StructuredEntitySection(title: "声音档案", body: cleanVoice))
+        }
+
+        if !page.hardBoundaries.isEmpty {
+            sections.append(StructuredEntitySection(
+                title: page.kind.boundariesLabel,
+                body: page.hardBoundaries.map { "- \($0)" }.joined(separator: "\n")
+            ))
+        }
+
+        let ownFacts = facts
+            .filter { $0.entityID == page.id && !$0.isRetracted }
+            .sorted { lhs, rhs in
+                if lhs.attribute != rhs.attribute { return lhs.attribute < rhs.attribute }
+                return lhs.id < rhs.id
+            }
+        if !ownFacts.isEmpty {
+            let lines = ownFacts.map { fact -> String in
+                if let quote = fact.quoteAnchor?.quote, !quote.isEmpty {
+                    return "- `\(fact.attribute)`: \(fact.value)（原文「\(quote)」）"
+                }
+                return "- `\(fact.attribute)`: \(fact.value)"
+            }
+            sections.append(StructuredEntitySection(
+                title: "当前事实",
+                body: lines.joined(separator: "\n")
+            ))
+        }
+
+        let ownBeliefs = beliefs
+            .filter { $0.characterID == page.id }
+            .sorted { lhs, rhs in
+                if lhs.topic != rhs.topic { return lhs.topic < rhs.topic }
+                return lhs.id < rhs.id
+            }
+        if !ownBeliefs.isEmpty {
+            let lines = ownBeliefs.map { belief in
+                let secretTag = belief.knowsSecret ? "已掌握" : "尚未知晓/存在盲区"
+                return "- [\(secretTag)] \(belief.topic)：\(belief.believedTruth)"
+            }
+            sections.append(StructuredEntitySection(
+                title: "角色认知 B[c]",
+                body: lines.joined(separator: "\n")
+            ))
+        }
+
+        if !page.conflictWarnings.isEmpty {
+            let lines = page.conflictWarnings.map { "- [冲突] \($0)" }
+            sections.append(StructuredEntitySection(
+                title: "待确认冲突",
+                body: lines.joined(separator: "\n")
+            ))
+        }
+
+        if !relatedEvents.isEmpty {
+            let lines = relatedEvents.prefix(6).map { "- \($0.formattedSummaryLine)" }
+            sections.append(StructuredEntitySection(
+                title: "关联关键事件",
+                body: lines.joined(separator: "\n")
+            ))
+        }
+        return sections
+    }
+
+    private static func renderFullEntityPage(
+        _ page: EntityPage,
+        sections: [StructuredEntitySection]
+    ) -> String {
+        var parts: [String] = ["# \(page.name)"]
+        var metaLines: [String] = []
+        if !page.aliases.isEmpty {
+            metaLines.append("- 别名：\(page.aliases.joined(separator: "、"))")
+        }
+        if page.kind == .lore {
+            metaLines.append("- 生效方式：\(page.activationMode.displayName)")
+        }
+        if !page.triggerKeywords.isEmpty {
+            metaLines.append("- 触发词：\(page.triggerKeywords.joined(separator: "、"))")
+        }
+        if !metaLines.isEmpty {
+            parts.append(metaLines.joined(separator: "\n"))
+        }
+        for section in sections {
+            parts.append("## \(section.title)\n\(section.body)")
+        }
+        return parts.joined(separator: "\n\n")
     }
 
     private static func searchEventsAndThreads(
         matching needle: String,
-        state: NarrativeSnapshot
+        state: NarrativeSnapshot,
+        povFilter: POVBlindSpotFilter
     ) -> [String] {
         var sections: [String] = []
         let lowerNeedle = needle.lowercased()
         let eventHits = state.sortedEpisodicEvents().filter { event in
-            [event.title, event.arcTitle, event.scene, event.cause, event.development, event.outcome]
+            let combined = [event.title, event.arcTitle, event.scene, event.cause, event.development, event.outcome]
+            let matches = combined
                 .contains { !$0.isEmpty && $0.lowercased().contains(lowerNeedle) }
+            return matches && !povFilter.masks(text: combined.joined(separator: " "))
         }
         if !eventHits.isEmpty {
             let lines = eventHits.prefix(4).map { "- \($0.formattedSummaryLine)" }
@@ -383,8 +571,9 @@ enum NarrativeReadTools {
         let threadHits = state.threads.values
             .sorted { $0.updatedAt > $1.updatedAt }
             .filter { thread in
-                thread.goal.lowercased().contains(lowerNeedle)
+                let matches = thread.goal.lowercased().contains(lowerNeedle)
                     || thread.activationCue.lowercased().contains(lowerNeedle)
+                return matches && !povFilter.masks(text: thread.goal + " " + thread.activationCue)
             }
         if !threadHits.isEmpty {
             let lines = threadHits.prefix(4).map {
@@ -396,11 +585,30 @@ enum NarrativeReadTools {
         return sections
     }
 
-    private static func parseArguments(_ raw: String) -> [String: Any] {
-        guard let data = raw.data(using: .utf8),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return [:] }
-        return dict
+    private static func parseArguments(_ raw: String) -> JSONValue? {
+        JSONValue.parse(raw)
+    }
+
+    private static func argumentString(_ args: JSONValue?, keys: [String]) -> String {
+        for key in keys {
+            guard let raw = args?[key]?.stringValue else { continue }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return ""
+    }
+
+    private static func argumentInt(_ args: JSONValue?, keys: [String]) -> Int? {
+        for key in keys {
+            guard let value = args?[key] else { continue }
+            if let intValue = value.intValue { return intValue }
+            if let doubleValue = value.doubleValue { return Int(doubleValue) }
+        }
+        return nil
+    }
+
+    private static func argumentBool(_ args: JSONValue?, key: String) -> Bool? {
+        args?[key]?.boolValue
     }
 
     private static func boundedOutput(_ text: String, maxChars: Int) -> String {

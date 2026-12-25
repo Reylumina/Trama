@@ -47,6 +47,7 @@ struct WriterPreparedPrompt {
     var toolHistory: [LLMMessage] = []
     var ephemeralTailInstruction: String? = nil
     var promptCacheKey: String? = nil
+    var hasContinuationTailTuple: Bool = false
 }
 
 /// 预算重试的三种结果。
@@ -60,31 +61,18 @@ enum WriterPromptRetryResult {
 
 enum WriterPromptBuilder {
 
-    /// 一次组装。纯函数，不碰会话与磁盘；不做取消检查（自检这类纯逻辑调用用）。
-    static func prepare(_ snapshot: WriterPromptSnapshot) -> WriterPreparedPrompt {
-        build(snapshot, checkpoint: {})
+    /// 一次组装。纯函数，不碰会话与磁盘；每个耗时阶段前通过 `Task.checkCancellation()` 响应取消。
+    static func prepare(_ snapshot: WriterPromptSnapshot) throws -> WriterPreparedPrompt {
+        try build(snapshot)
     }
 
-    /// 可取消的组装：每个耗时阶段前检查任务取消。
-    ///
-    /// 阶段间执行取消检查，确保在任务取消时及时中断计算。
-    static func prepareCancellable(_ snapshot: WriterPromptSnapshot) throws -> WriterPreparedPrompt {
-        try build(snapshot) {
-            try Task.checkCancellation()
-        }
-    }
-
-    /// 组装本体。`checkpoint` 在每个阶段前调用，调用方决定要不要检查取消。
-    private static func build(
-        _ snapshot: WriterPromptSnapshot,
-        checkpoint: () throws -> Void
-    ) rethrows -> WriterPreparedPrompt {
-        try checkpoint()
+    /// 组装本体，阶段间执行任务取消检查。
+    private static func build(_ snapshot: WriterPromptSnapshot) throws -> WriterPreparedPrompt {
+        try Task.checkCancellation()
         let workspace = snapshot.narrativeState ?? NarrativeState()
         return try buildWithNarrativeOrchestrator(
             snapshot,
-            workspace: workspace,
-            checkpoint: checkpoint
+            workspace: workspace
         )
     }
 
@@ -103,10 +91,9 @@ enum WriterPromptBuilder {
 
     private static func buildWithNarrativeOrchestrator(
         _ snapshot: WriterPromptSnapshot,
-        workspace: NarrativeState,
-        checkpoint: () throws -> Void
-    ) rethrows -> WriterPreparedPrompt {
-        try checkpoint()
+        workspace: NarrativeState
+    ) throws -> WriterPreparedPrompt {
+        try Task.checkCancellation()
         let reasoningPolicy = snapshot.settings.reasoningContextPolicy
         let tailTier: ManuscriptTailTier = snapshot.bodyPromptSendWhole
             ? .long
@@ -155,10 +142,10 @@ enum WriterPromptBuilder {
                 reasoningPolicy: reasoningPolicy
             )
             var extractedInstruction: String?
-            if let last = regenHistory.last, last.role == "assistant" {
+            if let last = regenHistory.last, last.role == .assistant {
                 regenHistory.removeLast()
                 continuationFragment = last.content
-            } else if let last = regenHistory.last, last.role == "user" {
+            } else if let last = regenHistory.last, last.role == .user {
                 regenHistory.removeLast()
                 extractedInstruction = last.content
             }
@@ -166,7 +153,7 @@ enum WriterPromptBuilder {
             userInstruction = extractedInstruction
         }
 
-        try checkpoint()
+        try Task.checkCancellation()
         let orchestrated = ContextOrchestrator.compose(
             workspace: workspace,
             manuscript: snapshot.manuscript,
@@ -184,12 +171,14 @@ enum WriterPromptBuilder {
             bm25Index: snapshot.bm25Index,
             useOutOfBandTailInstruction: usesResponsesAPI
         )
-        try checkpoint()
+        try Task.checkCancellation()
 
         var finalMessages = orchestrated.messages
+        var hasContinuationTailTuple = false
         if let fragment = continuationFragment, !fragment.isEmpty {
             finalMessages.append(.assistant(PromptComposer.codePointTail(fragment, limit: 2_000)))
             finalMessages.append(.user(PromptLibrary.continueLastFragmentInstruction))
+            hasContinuationTailTuple = true
         }
 
         var sourceIDs = ["narrative:frozen-prefix", "narrative:query-cone"]
@@ -212,7 +201,8 @@ enum WriterPromptBuilder {
             updatedReFoldBoundary: orchestrated.updatedReFoldBoundary,
             toolHistory: orchestrated.tools.isEmpty ? [] : history,
             ephemeralTailInstruction: orchestrated.ephemeralTailInstruction,
-            promptCacheKey: promptCacheKey
+            promptCacheKey: promptCacheKey,
+            hasContinuationTailTuple: hasContinuationTailTuple
         )
     }
 
@@ -221,7 +211,7 @@ enum WriterPromptBuilder {
         try Task.checkCancellation()
         var full = snapshot
         full.explicitBodyRange = .full
-        let preparedFull = try prepareCancellable(full)
+        let preparedFull = try prepare(full)
         try Task.checkCancellation()
 
         // 预算基数基于实际待发送正文片段计算，避免全量正文干扰裁剪口径。
@@ -255,7 +245,7 @@ enum WriterPromptBuilder {
         // 保留原始 manuscript、continuationAnchor 与 sceneBoundaryOffset，
         // 仅通过 explicitBodyRange 收缩尾段正文窗口，防止重试时丢失因果与换场边界造成剧透。
         next.explicitBodyRange = .tail(count: trimmed.unicodeScalars.count)
-        let prepared = try prepareCancellable(next)
+        let prepared = try prepare(next)
         try Task.checkCancellation()
         guard prepared.estimatedInputTokens <= snapshot.inputBudget else {
             return .stillTooLarge(characters: trimmed.count)

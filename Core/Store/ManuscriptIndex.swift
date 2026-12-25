@@ -304,23 +304,27 @@ enum ManuscriptIndex {
             }
 
             guard accumulator.totalDocCount > 0, !accumulator.matchedCandidates.isEmpty else { return [] }
-            let docCount = Double(accumulator.totalDocCount)
-            let avgBodyLen = max(1.0, Double(accumulator.totalBodyTokens) / docCount)
-            let avgEntityLen = max(1.0, Double(accumulator.totalEntityTokens) / Double(max(1, accumulator.nonEmptyEntityDocs)))
-            let entitySpec = ManuscriptIndex.windowFieldSpecs[0]
-            let bodySpec = ManuscriptIndex.windowFieldSpecs[1]
+            let stats = BM25FEngine.CorpusStats(
+                documentCount: accumulator.totalDocCount,
+                fieldTokenTotals: [
+                    "entities": accumulator.totalEntityTokens,
+                    "body": accumulator.totalBodyTokens,
+                ],
+                fieldNonEmptyCounts: [
+                    "entities": accumulator.nonEmptyEntityDocs,
+                    "body": accumulator.totalDocCount,
+                ],
+                documentFrequencies: accumulator.globalDF,
+                fieldSpecs: ManuscriptIndex.windowFieldSpecs
+            )
 
             let scored: [Excerpt] = accumulator.matchedCandidates.compactMap { item in
                 scoreCandidateWindow(
                     item: item,
                     queryTokenSet: queryTokenSet,
                     weightedQuery: weightedQuery,
-                    globalDF: accumulator.globalDF,
-                    totalDocCount: accumulator.totalDocCount,
-                    avgBodyLen: avgBodyLen,
-                    avgEntityLen: avgEntityLen,
-                    entitySpec: entitySpec,
-                    bodySpec: bodySpec
+                    stats: stats,
+                    totalDocCount: accumulator.totalDocCount
                 )
             }
 
@@ -333,7 +337,6 @@ enum ManuscriptIndex {
 
         private static let bm25K1 = 1.5
         private static let minScoreThreshold = 0.35
-        private static let recencyBiasWeight = 0.05
 
         private struct BM25ScanAccumulator {
             var totalDocCount = 0
@@ -412,12 +415,8 @@ enum ManuscriptIndex {
             item: (globalIndex: Int, text: String, bodyTokens: [String], entityTokens: [String]),
             queryTokenSet: Set<String>,
             weightedQuery: [BM25FEngine.QueryTerm],
-            globalDF: [String: Int],
-            totalDocCount: Int,
-            avgBodyLen: Double,
-            avgEntityLen: Double,
-            entitySpec: BM25FEngine.FieldSpec,
-            bodySpec: BM25FEngine.FieldSpec
+            stats: BM25FEngine.CorpusStats,
+            totalDocCount: Int
         ) -> Excerpt? {
             var bodyTF: [String: Int] = [:]
             for t in item.bodyTokens where queryTokenSet.contains(t) { bodyTF[t, default: 0] += 1 }
@@ -425,31 +424,25 @@ enum ManuscriptIndex {
             for t in item.entityTokens where queryTokenSet.contains(t) { entityTF[t, default: 0] += 1 }
             guard !bodyTF.isEmpty || !entityTF.isEmpty else { return nil }
 
-            let docCount = Double(totalDocCount)
-            let bodyNorm = max(0.1, (1.0 - bodySpec.b) + bodySpec.b * (Double(item.bodyTokens.count) / avgBodyLen))
-            let entityNorm = max(0.1, (1.0 - entitySpec.b) + entitySpec.b * (Double(item.entityTokens.count) / avgEntityLen))
-
-            var score = 0.0
-            for q in weightedQuery {
-                let df = Double(globalDF[q.token, default: 0])
-                guard df > 0 else { continue }
-                var pseudoTF = 0.0
-                if let ef = entityTF[q.token], ef > 0 {
-                    pseudoTF += entitySpec.weight * (Double(ef) / entityNorm)
-                }
-                if let bf = bodyTF[q.token], bf > 0 {
-                    pseudoTF += bodySpec.weight * (Double(bf) / bodyNorm)
-                }
-                guard pseudoTF > 0 else { continue }
-                let idf = log((docCount - df + 0.5) / (df + 0.5) + 1.0)
-                let saturated = (pseudoTF * (Self.bm25K1 + 1.0)) / (pseudoTF + Self.bm25K1)
-                score += q.weight * idf * saturated
-            }
-
-            guard score >= Self.minScoreThreshold else { return nil }
-            if totalDocCount > 1 {
-                score += Self.recencyBiasWeight * (Double(item.globalIndex) / Double(totalDocCount - 1))
-            }
+            let recencyBias = totalDocCount > 1
+                ? Double(item.globalIndex) / Double(totalDocCount - 1)
+                : 0.0
+            guard let score = BM25FEngine.score(
+                termFrequencies: [
+                    "entities": entityTF,
+                    "body": bodyTF,
+                ],
+                fieldLengths: [
+                    "entities": item.entityTokens.count,
+                    "body": item.bodyTokens.count,
+                ],
+                queryTerms: weightedQuery,
+                stats: stats,
+                fieldSpecs: ManuscriptIndex.windowFieldSpecs,
+                k1: Self.bm25K1,
+                minScore: Self.minScoreThreshold,
+                recencyBias: recencyBias
+            ) else { return nil }
             return Excerpt(index: item.globalIndex, text: item.text, score: score)
         }
     }
@@ -652,10 +645,7 @@ enum ManuscriptIndex {
             if limit == 0 {
                 return ""
             }
-            let safeLimit = limit < ns.length
-                ? ns.rangeOfComposedCharacterSequence(at: limit).location
-                : limit
-            causalText = ns.substring(to: safeLimit)
+            causalText = UTF16Boundary.safePrefix(ns, upTo: limit).text
         } else {
             causalText = fullManuscript
         }

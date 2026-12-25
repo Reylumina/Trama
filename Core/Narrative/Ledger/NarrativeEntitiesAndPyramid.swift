@@ -1,6 +1,6 @@
 import Foundation
 
-enum EntityKind: String, Codable, Hashable {
+enum EntityKind: String, Codable, Hashable, CaseIterable {
     case character
     case location
     case artifact
@@ -67,21 +67,25 @@ enum EntityActivationMode: String, Codable, Hashable, CaseIterable {
 
 /// 按单个实体拆分的独立档案页，支持按需按页读写。
 struct EntityPage: Identifiable, Codable, Hashable {
+    private enum ActivationModeDefault: DefaultValueProvider {
+        static let defaultValue: EntityActivationMode = .mentioned
+    }
+
     var id: String
     var kind: EntityKind
     var name: String
-    var aliases: [String]
-    var triggerKeywords: [String]
-    var activationMode: EntityActivationMode
-    var summary: String
-    var identity: String
-    var voiceProfile: String
-    var hardBoundaries: [String]
-    var currentFactIDs: [String]
-    var conflictWarnings: [String]
-    var enabled: Bool
+    @DefaultEmptyArray<String> var aliases: [String]
+    @DefaultEmptyArray<String> var triggerKeywords: [String]
+    @Default<ActivationModeDefault> var activationMode: EntityActivationMode
+    @DefaultEmptyString var summary: String
+    @DefaultEmptyString var identity: String
+    @DefaultEmptyString var voiceProfile: String
+    @DefaultEmptyArray<String> var hardBoundaries: [String]
+    @DefaultEmptyArray<String> var currentFactIDs: [String]
+    @DefaultEmptyArray<String> var conflictWarnings: [String]
+    @DefaultTrue var enabled: Bool
     /// 人工锁定：开启后后台自动同步、终态整理与离线审计不覆写基础设定字段（仍允许记录动态近况）。
-    var isLocked: Bool
+    @DefaultFalse var isLocked: Bool
     var updatedAt: Date
 
     init(
@@ -127,21 +131,21 @@ struct EntityPage: Identifiable, Codable, Hashable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let decodedKind = try c.decode(EntityKind.self, forKey: .kind)
-        let decodedActivation = try c.decode(EntityActivationMode.self, forKey: .activationMode)
+        let decodedActivation = try c.decodeIfPresent(EntityActivationMode.self, forKey: .activationMode) ?? .mentioned
         self.id = try c.decode(String.self, forKey: .id)
         self.kind = decodedKind
         self.name = try c.decode(String.self, forKey: .name)
-        self.aliases = try c.decode([String].self, forKey: .aliases)
-        self.triggerKeywords = try c.decode([String].self, forKey: .triggerKeywords)
+        self.aliases = try c.decode(Default<EmptyArrayDefault<String>>.self, forKey: .aliases).wrappedValue
+        self.triggerKeywords = try c.decode(Default<EmptyArrayDefault<String>>.self, forKey: .triggerKeywords).wrappedValue
         self.activationMode = decodedKind == .lore ? decodedActivation : .mentioned
-        self.summary = try c.decode(String.self, forKey: .summary)
-        self.identity = try c.decode(String.self, forKey: .identity)
-        self.voiceProfile = try c.decode(String.self, forKey: .voiceProfile)
-        self.hardBoundaries = try c.decode([String].self, forKey: .hardBoundaries)
-        self.currentFactIDs = try c.decode([String].self, forKey: .currentFactIDs)
-        self.conflictWarnings = try c.decode([String].self, forKey: .conflictWarnings)
-        self.enabled = try c.decode(Bool.self, forKey: .enabled)
-        self.isLocked = try c.decode(Bool.self, forKey: .isLocked)
+        self.summary = try c.decode(Default<EmptyStringDefault>.self, forKey: .summary).wrappedValue
+        self.identity = try c.decode(Default<EmptyStringDefault>.self, forKey: .identity).wrappedValue
+        self.voiceProfile = try c.decode(Default<EmptyStringDefault>.self, forKey: .voiceProfile).wrappedValue
+        self.hardBoundaries = try c.decode(Default<EmptyArrayDefault<String>>.self, forKey: .hardBoundaries).wrappedValue
+        self.currentFactIDs = try c.decode(Default<EmptyArrayDefault<String>>.self, forKey: .currentFactIDs).wrappedValue
+        self.conflictWarnings = try c.decode(Default<EmptyArrayDefault<String>>.self, forKey: .conflictWarnings).wrappedValue
+        self.enabled = try c.decode(Default<TrueDefault>.self, forKey: .enabled).wrappedValue
+        self.isLocked = try c.decode(Default<FalseDefault>.self, forKey: .isLocked).wrappedValue
         self.updatedAt = try c.decode(Date.self, forKey: .updatedAt)
     }
 
@@ -490,97 +494,3 @@ struct AnchorIndex: Codable, Hashable {
     }
 }
 
-/// 对话历史分块可逆折叠边界：保留前部前缀稳定性并记录按步恢复存根。
-struct ReFoldBoundary: Codable, Hashable {
-    var boundaryTurnIndex: Int
-    var stride: Int
-    var foldedStepNotes: [Int: String]
-    var deduplicatedStubs: [Int: String]
-
-    init(
-        boundaryTurnIndex: Int = 0,
-        stride: Int = 4,
-        foldedStepNotes: [Int: String] = [:],
-        deduplicatedStubs: [Int: String] = [:]
-    ) {
-        self.boundaryTurnIndex = max(0, boundaryTurnIndex)
-        self.stride = max(1, stride)
-        self.foldedStepNotes = foldedStepNotes
-        self.deduplicatedStubs = deduplicatedStubs
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case boundaryTurnIndex, stride, foldedStepNotes, deduplicatedStubs
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let decodedStride = try c.decode(Int.self, forKey: .stride)
-        self.boundaryTurnIndex = try c.decode(Int.self, forKey: .boundaryTurnIndex)
-        self.stride = max(1, decodedStride)
-        self.foldedStepNotes = try c.decode([Int: String].self, forKey: .foldedStepNotes)
-        self.deduplicatedStubs = try c.decode([Int: String].self, forKey: .deduplicatedStubs)
-    }
-
-    /// 历史消息被删改、撤回或重插后，清理从受影响轮次起的折叠边界与存根，防止错位覆盖后续短消息。
-    mutating func invalidate(fromTurnIndex turnIndex: Int) {
-        if turnIndex <= 0 {
-            boundaryTurnIndex = 0
-            foldedStepNotes = [:]
-            deduplicatedStubs = [:]
-            return
-        }
-        let safeStride = max(1, stride)
-        boundaryTurnIndex = min(boundaryTurnIndex, (turnIndex / safeStride) * safeStride)
-        foldedStepNotes = foldedStepNotes.filter { $0.key < boundaryTurnIndex }
-        deduplicatedStubs = deduplicatedStubs.filter { $0.key < turnIndex }
-    }
-}
-
-/// 静态中文文风密度检查报告：记录每千字频次指标与标红原文片段。
-struct StyleLintReport: Codable, Hashable {
-    var metricsPer1KChars: [String: Double]
-    var flaggedSpans: [TextSpanAnchor]
-    var checkedAt: Date
-
-    init(
-        metricsPer1KChars: [String: Double] = [:],
-        flaggedSpans: [TextSpanAnchor] = [],
-        checkedAt: Date = Date()
-    ) {
-        self.metricsPer1KChars = metricsPer1KChars
-        self.flaggedSpans = flaggedSpans
-        self.checkedAt = checkedAt
-    }
-}
-
-/// 本书文风档案：保存仿写模板、笔记与代表性示范节选。
-struct StyleDistillation: Codable, Hashable {
-    var styleTemplate: String
-    var styleNotes: String
-    var centroidExemplar: CorpusEntry?
-    var exemplars: [CorpusEntry]
-    /// 全书对白占比基线（0.0–1.0），用于筛选范例与纠正尾段对白过多。
-    var baselineDialogueRatio: Double?
-
-    var isEmpty: Bool {
-        styleTemplate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && styleNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && centroidExemplar == nil
-            && exemplars.isEmpty
-    }
-
-    init(
-        styleTemplate: String = "",
-        styleNotes: String = "",
-        centroidExemplar: CorpusEntry? = nil,
-        exemplars: [CorpusEntry] = [],
-        baselineDialogueRatio: Double? = nil
-    ) {
-        self.styleTemplate = styleTemplate
-        self.styleNotes = styleNotes
-        self.centroidExemplar = centroidExemplar
-        self.exemplars = exemplars
-        self.baselineDialogueRatio = baselineDialogueRatio
-    }
-}

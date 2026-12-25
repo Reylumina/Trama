@@ -268,9 +268,9 @@ struct StyleLintCardView: View {
         session.noteNarrativeStateUpdated(workspace)
         report = generated
         hapticTrigger &+= 1
-        store.toast = generated.flaggedSpans.isEmpty
+        store.showToast(generated.flaggedSpans.isEmpty
             ? "行文顺畅自然，未见明显套路表达"
-            : "标出 \(generated.flaggedSpans.count) 处可润色表达"
+            : "标出 \(generated.flaggedSpans.count) 处可润色表达")
     }
 
     private struct TailLintContext: Sendable {

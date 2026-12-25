@@ -61,23 +61,20 @@ final class GeminiClient: LLMClient {
 
     private static func systemPromptText(for request: LLMRequest) -> String {
         request.messages
-            .filter { $0.role == "system" }
+            .filter { $0.role == .system }
             .map(\.content)
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .joined(separator: "\n\n")
     }
 
-    private static func toolDeclarations(for request: LLMRequest) -> [[String: Any]] {
+    private static func toolDeclarations(for request: LLMRequest) -> [GeminiFunctionDeclaration] {
         (request.tools ?? []).compactMap { tool in
-            guard let data = tool.parametersJSON.data(using: .utf8),
-                  let params = try? JSONSerialization.jsonObject(with: data) else {
-                return nil
-            }
-            return [
-                "name": tool.name,
-                "description": tool.description,
-                "parameters": params,
-            ]
+            guard let parameters = JSONValue.parse(tool.parametersJSON) else { return nil }
+            return GeminiFunctionDeclaration(
+                name: tool.name,
+                description: tool.description,
+                parameters: parameters
+            )
         }
     }
 
@@ -88,109 +85,81 @@ final class GeminiClient: LLMClient {
         let systemText = systemPromptText(for: request)
         let declarations = toolDeclarations(for: request)
 
-        var contents: [[String: Any]] = []
+        var contents: [GeminiContent] = []
         var toolNamesByCallID: [String: String] = [:]
-        for msg in request.messages where msg.role != "system" {
+        for msg in request.messages where msg.role != .system {
             let role: String
-            let messageParts: [[String: Any]]
+            let messageParts: [GeminiPart]
 
-            if msg.role == "tool" {
+            if msg.role == .tool {
                 role = "user"
                 let functionName = msg.toolCallID.flatMap { toolNamesByCallID[$0] } ?? "tool"
-                messageParts = [[
-                    "functionResponse": [
-                        "name": functionName,
-                        "response": ["result": msg.content],
-                    ],
-                ]]
-            } else if msg.role == "assistant", let toolCalls = msg.toolCalls, !toolCalls.isEmpty {
+                messageParts = [.functionResponse(name: functionName, result: msg.content)]
+            } else if msg.role == .assistant, let toolCalls = msg.toolCalls, !toolCalls.isEmpty {
                 role = "model"
-                var builtParts: [[String: Any]] = []
+                var builtParts: [GeminiPart] = []
                 if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    builtParts.append(["text": msg.content])
+                    builtParts.append(.text(msg.content))
                 }
                 for call in toolCalls {
                     toolNamesByCallID[call.id] = call.functionName
-                    let argsObject: Any
-                    if let data = call.arguments.data(using: .utf8),
-                       let obj = try? JSONSerialization.jsonObject(with: data) {
-                        argsObject = obj
-                    } else {
-                        argsObject = [String: Any]()
-                    }
-                    builtParts.append([
-                        "functionCall": [
-                            "name": call.functionName,
-                            "args": argsObject,
-                        ],
-                    ])
+                    let args = JSONValue.parse(call.arguments) ?? .object([:])
+                    builtParts.append(.functionCall(name: call.functionName, args: args))
                 }
                 messageParts = builtParts
             } else {
-                role = msg.role == "assistant" ? "model" : "user"
-                messageParts = [["text": msg.content]]
+                role = msg.role == .assistant ? "model" : "user"
+                messageParts = [.text(msg.content)]
             }
 
-            if let lastRole = contents.last?["role"] as? String, lastRole == role,
-               var existingParts = contents.last?["parts"] as? [[String: Any]] {
+            if let last = contents.last, last.role == role {
+                var existingParts = last.parts
                 if messageParts.count == 1,
-                   let incomingText = messageParts[0]["text"] as? String,
-                   let prevText = existingParts.last?["text"] as? String {
-                    existingParts[existingParts.count - 1]["text"] = prevText + "\n\n" + incomingText
+                   case .text(let incomingText) = messageParts[0],
+                   let lastIndex = existingParts.indices.last,
+                   case .text(let previousText) = existingParts[lastIndex] {
+                    existingParts[lastIndex] = .text(previousText + "\n\n" + incomingText)
                 } else {
                     existingParts.append(contentsOf: messageParts)
                 }
-                contents[contents.count - 1]["parts"] = existingParts
+                contents[contents.count - 1].parts = existingParts
             } else {
-                contents.append([
-                    "role": role,
-                    "parts": messageParts,
-                ])
+                contents.append(GeminiContent(role: role, parts: messageParts))
             }
         }
         if contents.isEmpty {
-            contents.append([
-                "role": "user",
-                "parts": [["text": " "]],
-            ])
+            contents.append(GeminiContent(role: "user", parts: [.text(" ")]))
         }
 
         let resolved = request.resolveThinking(for: provider)
-        var generationConfig: [String: Any] = [
-            "maxOutputTokens": max(1, request.maxTokens),
-        ]
+        var generationConfig = GeminiGenerationConfig(maxOutputTokens: max(1, request.maxTokens))
         if !resolved.isEnabled {
-            generationConfig["temperature"] = min(max(request.temperature, 0.0), 2.0)
+            generationConfig.temperature = min(max(request.temperature, 0.0), 2.0)
         }
         if resolved.isEnabled {
-            generationConfig["thinkingConfig"] = [
-                "includeThoughts": true,
-                "thinkingLevel": resolved.geminiWireLevel,
-            ]
+            generationConfig.thinkingConfig = GeminiThinkingConfig(
+                includeThoughts: true,
+                thinkingLevel: resolved.geminiWireLevel
+            )
         }
 
-        var body: [String: Any] = [
-            "contents": contents,
-            "generationConfig": generationConfig,
-        ]
+        var body = GeminiRequestBody(contents: contents, generationConfig: generationConfig)
         if !systemText.isEmpty {
-            body["systemInstruction"] = [
-                "parts": [["text": systemText]],
-            ]
+            body.systemInstruction = GeminiSystemInstruction(parts: [.text(systemText)])
         }
         if !declarations.isEmpty {
-            body["tools"] = [["functionDeclarations": declarations]]
+            body.tools = [GeminiToolGroup(functionDeclarations: declarations)]
             if let toolName = request.toolChoiceName, !toolName.isEmpty {
-                body["toolConfig"] = [
-                    "functionCallingConfig": [
-                        "mode": "ANY",
-                        "allowedFunctionNames": [toolName],
-                    ],
-                ]
+                body.toolConfig = GeminiToolConfig(
+                    functionCallingConfig: GeminiFunctionCallingConfig(
+                        mode: "ANY",
+                        allowedFunctionNames: [toolName]
+                    )
+                )
             }
         }
 
-        return (try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])) ?? Data()
+        return LLMWireJSON.encode(body)
     }
 
     // MARK: - 流式
@@ -296,8 +265,12 @@ final class GeminiClient: LLMClient {
         }
         for part in candidate.content?.parts ?? [] {
             if let fc = part.functionCall {
-                let argsData = (try? JSONSerialization.data(withJSONObject: fc.argsObject ?? [:])) ?? Data()
-                let args = String(data: argsData, encoding: .utf8) ?? "{}"
+                let args: String
+                if let value = fc.args, value != .null {
+                    args = value.jsonString()
+                } else {
+                    args = "{}"
+                }
                 collectedToolCalls.append(
                     LLMToolCall(
                         id: UUID().uuidString,
@@ -365,8 +338,12 @@ final class GeminiClient: LLMClient {
         let reasoningText = parts.filter { $0.thought == true }.compactMap(\.text).joined()
         let toolCalls: [LLMToolCall] = parts.compactMap { part in
             guard let fc = part.functionCall else { return nil }
-            let argsData = (try? JSONSerialization.data(withJSONObject: fc.argsObject ?? [:])) ?? Data()
-            let args = String(data: argsData, encoding: .utf8) ?? "{}"
+            let args: String
+            if let value = fc.args, value != .null {
+                args = value.jsonString()
+            } else {
+                args = "{}"
+            }
             return LLMToolCall(id: "", functionName: fc.name, arguments: args)
         }
         let hasPayload = !outputText.isEmpty
@@ -375,28 +352,19 @@ final class GeminiClient: LLMClient {
             || totalTokens > 0
             || promptTokens > 0
             || completionTokens > 0
-        let cachedTokens = u?.cachedContentTokenCount ?? 0
-        let record = LLMTokenUsage.resolveRecord(
+        LLMTokenUsage.recordAndReport(
+            providerKind: provider.kind.rawValue,
             reportedPrompt: promptTokens,
             reportedCompletion: completionTokens,
             reportedTotal: totalTokens,
-            reportedCached: cachedTokens,
+            reportedCached: u?.cachedContentTokenCount ?? 0,
             request: req,
             outputText: outputText,
             reasoningText: reasoningText,
             toolCalls: toolCalls,
-            emittedAnything: hasPayload
+            emittedAnything: hasPayload,
+            onUsage: onUsage
         )
-        if promptTokens > 0 {
-            LLMTokenUsage.recordCacheObservation(
-                provider: provider.kind.rawValue,
-                promptTokens: promptTokens,
-                cachedTokens: cachedTokens
-            )
-        }
-        if record.totalTokens > 0 {
-            onUsage?(record)
-        }
         return decoded
     }
 
@@ -421,6 +389,98 @@ final class GeminiClient: LLMClient {
     }
 
     // MARK: - 响应结构
+
+    private struct GeminiRequestBody: Encodable {
+        var contents: [GeminiContent]
+        var generationConfig: GeminiGenerationConfig
+        var systemInstruction: GeminiSystemInstruction? = nil
+        var tools: [GeminiToolGroup]? = nil
+        var toolConfig: GeminiToolConfig? = nil
+    }
+
+    private struct GeminiContent: Encodable {
+        var role: String
+        var parts: [GeminiPart]
+    }
+
+    private enum GeminiPart: Encodable {
+        case text(String)
+        case functionCall(name: String, args: JSONValue)
+        case functionResponse(name: String, result: String)
+
+        private enum CodingKeys: String, CodingKey {
+            case text, functionCall, functionResponse
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .text(let text):
+                try container.encode(text, forKey: .text)
+            case .functionCall(let name, let args):
+                try container.encode(
+                    GeminiFunctionCall(name: name, args: args),
+                    forKey: .functionCall
+                )
+            case .functionResponse(let name, let result):
+                try container.encode(
+                    GeminiFunctionResponse(
+                        name: name,
+                        response: GeminiFunctionResponseBody(result: result)
+                    ),
+                    forKey: .functionResponse
+                )
+            }
+        }
+    }
+
+    private struct GeminiFunctionCall: Encodable {
+        var name: String
+        var args: JSONValue
+    }
+
+    private struct GeminiFunctionResponse: Encodable {
+        var name: String
+        var response: GeminiFunctionResponseBody
+    }
+
+    private struct GeminiFunctionResponseBody: Encodable {
+        var result: String
+    }
+
+    private struct GeminiGenerationConfig: Encodable {
+        var maxOutputTokens: Int
+        var temperature: Double? = nil
+        var thinkingConfig: GeminiThinkingConfig? = nil
+    }
+
+    private struct GeminiThinkingConfig: Encodable {
+        var includeThoughts: Bool
+        var thinkingLevel: String
+    }
+
+    private struct GeminiSystemInstruction: Encodable {
+        var parts: [GeminiPart]
+    }
+
+    private struct GeminiToolGroup: Encodable {
+        var functionDeclarations: [GeminiFunctionDeclaration]
+    }
+
+    private struct GeminiFunctionDeclaration: Encodable {
+        var name: String
+        var description: String
+        var parameters: JSONValue
+    }
+
+    private struct GeminiToolConfig: Encodable {
+        var functionCallingConfig: GeminiFunctionCallingConfig
+    }
+
+    private struct GeminiFunctionCallingConfig: Encodable {
+        var mode: String
+        var allowedFunctionNames: [String]
+    }
 
     private struct GenerateResponse: Decodable {
         struct UsageMetadata: Decodable {
@@ -452,19 +512,7 @@ final class GeminiClient: LLMClient {
 
         struct FunctionCall: Decodable {
             let name: String
-            let argsObject: [String: Any]?
-
-            enum CodingKeys: String, CodingKey { case name, args }
-
-            init(from decoder: Decoder) throws {
-                let c = try decoder.container(keyedBy: CodingKeys.self)
-                name = try c.decode(String.self, forKey: .name)
-                if let raw = try? c.decode([String: AnyDecodable].self, forKey: .args) {
-                    argsObject = raw.mapValues(\.value)
-                } else {
-                    argsObject = nil
-                }
-            }
+            let args: JSONValue?
         }
 
         struct APIError: Decodable {
@@ -472,20 +520,5 @@ final class GeminiClient: LLMClient {
             let status: String?
             var detail: String { message ?? status ?? "未知 Gemini 错误" }
         }
-    }
-}
-
-private struct AnyDecodable: Decodable {
-    let value: Any
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        if let v = try? c.decode(Bool.self) { value = v }
-        else if let v = try? c.decode(Int.self) { value = v }
-        else if let v = try? c.decode(Double.self) { value = v }
-        else if let v = try? c.decode(String.self) { value = v }
-        else if let v = try? c.decode([AnyDecodable].self) { value = v.map(\.value) }
-        else if let v = try? c.decode([String: AnyDecodable].self) { value = v.mapValues(\.value) }
-        else { value = NSNull() }
     }
 }

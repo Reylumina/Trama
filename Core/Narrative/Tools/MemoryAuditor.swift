@@ -8,6 +8,14 @@ enum MemoryIssueKind: String, Codable, Hashable {
     case ungroundedFact
 }
 
+/// 可执行的记忆整理动作类型。
+enum MemoryCleanupAction: String, Codable, Hashable {
+    case syncLatestFact
+    case compactEntityPage
+    case promoteThreadReady
+    case manualReview
+}
+
 /// 离线记忆审计问题严重度，按优先级从高到低排序展示与建议清理。
 enum MemoryIssueSeverity: Int, Codable, Hashable, Comparable {
     case low = 1
@@ -28,7 +36,20 @@ struct MemoryFinding: Identifiable, Codable, Hashable {
     var title: String
     var detail: String
     var anchor: TextSpanAnchor?
-    var suggestedAction: String
+    var action: MemoryCleanupAction
+
+    var suggestedAction: String {
+        switch action {
+        case .syncLatestFact:
+            return "同步角色认知至最新客观事实"
+        case .compactEntityPage:
+            return "精简摘要、合并重复底线并清理旧冲突提示"
+        case .promoteThreadReady:
+            return "将待回收伏笔标记为可回收"
+        case .manualReview:
+            return "人工核对原始依据与设定"
+        }
+    }
 
     init(
         id: String,
@@ -38,7 +59,7 @@ struct MemoryFinding: Identifiable, Codable, Hashable {
         title: String,
         detail: String,
         anchor: TextSpanAnchor? = nil,
-        suggestedAction: String
+        action: MemoryCleanupAction
     ) {
         self.id = id
         self.kind = kind
@@ -47,7 +68,7 @@ struct MemoryFinding: Identifiable, Codable, Hashable {
         self.title = title
         self.detail = detail
         self.anchor = anchor
-        self.suggestedAction = suggestedAction
+        self.action = action
     }
 }
 
@@ -76,14 +97,6 @@ struct MemoryAuditReport: Codable, Hashable {
 /// 并通过当前头节点的确定性账本修订补丁完成安全清理。
 enum MemoryAuditor {
 
-    private static let summaryLengthLimit = 400
-    private static let summaryCompactTarget = 360
-    private static let hardBoundaryCountLimit = 12
-    private static let activeFactCountLimit = 16
-    private static let conflictWarningTrimLimit = 2
-    private static let readyThreadAgeThreshold = 6
-    private static let pendingThreadAgeThreshold = 12
-
     static func audit(
         workspace: NarrativeState,
         manuscriptPages: [String] = [],
@@ -91,14 +104,8 @@ enum MemoryAuditor {
     ) throws -> MemoryAuditReport {
         let headID = workspace.storyGraph.headNodeID
         let state = workspace.currentState()
-        let lineage = try workspace.storyGraph.lineage(to: headID)
-
-        var depthByNodeID: [String: Int] = [:]
-        depthByNodeID.reserveCapacity(lineage.count)
-        for (idx, node) in lineage.enumerated() {
-            depthByNodeID[node.id] = idx
-        }
-        let headDepth = max(0, lineage.count - 1)
+        let depthByNodeID = workspace.storyGraph.nodeDepthByID(to: headID)
+        let headDepth = max(0, depthByNodeID.count - 1)
 
         var findings: [MemoryFinding] = []
         findings.append(
@@ -142,12 +149,7 @@ enum MemoryAuditor {
         guard !findings.isEmpty else { return 0 }
         let headID = workspace.storyGraph.headNodeID
         let state = workspace.currentState()
-        let lineage = try workspace.storyGraph.lineage(to: headID)
-
-        var depthByNodeID: [String: Int] = [:]
-        for (idx, node) in lineage.enumerated() {
-            depthByNodeID[node.id] = idx
-        }
+        let depthByNodeID = workspace.storyGraph.nodeDepthByID(to: headID)
 
         var replacementsByEntity: [String: EntityPage] = [:]
         var alignedBeliefsBySlot: [String: EpistemicBelief] = [:]
@@ -155,19 +157,18 @@ enum MemoryAuditor {
         var cleanedCount = 0
 
         for finding in findings {
-            switch finding.kind {
-            case .entityPageBloat:
+            switch finding.action {
+            case .compactEntityPage:
                 guard var page = replacementsByEntity[finding.targetID] ?? state.entityPages[finding.targetID],
                       !page.isLocked else {
                     continue
                 }
-                let trimmed = compactEntityPage(&page, now: now)
-                if trimmed {
+                if compactEntityPage(&page, now: now) {
                     replacementsByEntity[page.id] = page
                     cleanedCount += 1
                 }
 
-            case .staleBelief:
+            case .syncLatestFact:
                 guard let belief = state.epistemicBeliefs[finding.targetID],
                       belief.knowsSecret,
                       let latestFact = matchingLatestFact(
@@ -192,7 +193,7 @@ enum MemoryAuditor {
                 alignedBeliefsBySlot[belief.slotKey] = aligned
                 cleanedCount += 1
 
-            case .overdueThread:
+            case .promoteThreadReady:
                 guard let thread = state.threads[finding.targetID],
                       thread.state == .pending,
                       threadEventsByID[thread.id] == nil
@@ -209,7 +210,7 @@ enum MemoryAuditor {
                 threadEventsByID[thread.id] = event
                 cleanedCount += 1
 
-            case .ungroundedFact:
+            case .manualReview:
                 continue
             }
         }
@@ -260,12 +261,7 @@ enum MemoryAuditor {
                 return nil
             }
             let rawAttr = fact.attribute.trimmingCharacters(in: .whitespacesAndNewlines)
-            let attrBody: String
-            if let colonRange = rawAttr.range(of: ":") {
-                attrBody = String(rawAttr[colonRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            } else {
-                attrBody = rawAttr
-            }
+            let attrBody = FactAttribute.body(of: rawAttr)
             let lowerRawAttr = rawAttr.lowercased()
             let lowerAttrBody = attrBody.lowercased()
             let lowerValue = fact.value.lowercased()
@@ -318,7 +314,7 @@ enum MemoryAuditor {
                         title: "「\(charName)」认知与最新事实冲突（\(belief.topic)）",
                         detail: "认知停留在「\(belief.believedTruth)」，后续正文已确立「\(latestFact.value)」。",
                         anchor: latestFact.quoteAnchor ?? belief.quoteAnchor,
-                        suggestedAction: "同步角色认知至最新客观事实"
+                        action: .syncLatestFact
                     )
                 )
                 continue
@@ -337,7 +333,7 @@ enum MemoryAuditor {
                         title: "「\(charName)」认知引用原文已失效（\(belief.topic)）",
                         detail: "原引用片段「\(quote)」在当前正文中已不存在，角色知情状态可能失真。",
                         anchor: belief.quoteAnchor,
-                        suggestedAction: "人工核对角色当前是否仍持有该认知"
+                        action: .manualReview
                     )
                 )
                 continue
@@ -353,7 +349,7 @@ enum MemoryAuditor {
                         title: "「\(charName)」存在缺少原文依据的记录（\(belief.topic)）",
                         detail: "当前记录「\(belief.believedTruth)」缺少正文原文依据。",
                         anchor: nil,
-                        suggestedAction: "确认是否保留该记录或在正文中补充依据"
+                        action: .manualReview
                     )
                 )
             }
@@ -364,6 +360,9 @@ enum MemoryAuditor {
     private static func auditEntityPages(state: NarrativeSnapshot) -> [MemoryFinding] {
         var out: [MemoryFinding] = []
         let sortedPages = state.entityPages.values.sorted { $0.id < $1.id }
+        let summaryLimit = NarrativeConfig.MemoryAudit.summaryLengthLimit
+        let boundaryLimit = NarrativeConfig.MemoryAudit.hardBoundaryCountLimit
+        let factLimit = NarrativeConfig.MemoryAudit.activeFactCountLimit
 
         for page in sortedPages {
             guard !page.isLocked else { continue }
@@ -373,17 +372,17 @@ enum MemoryAuditor {
             let duplicateBoundaries = hasDuplicateStrings(page.hardBoundaries)
 
             var reasons: [String] = []
-            if page.summary.count > summaryLengthLimit {
-                reasons.append("摘要长度 \(page.summary.count) 字（超过 \(summaryLengthLimit)）")
+            if page.summary.count > summaryLimit {
+                reasons.append("摘要长度 \(page.summary.count) 字（超过 \(summaryLimit)）")
             }
             if page.conflictWarnings.count >= 3 {
                 reasons.append("积压 \(page.conflictWarnings.count) 条冲突提示")
             }
-            if duplicateBoundaries || page.hardBoundaries.count > hardBoundaryCountLimit {
+            if duplicateBoundaries || page.hardBoundaries.count > boundaryLimit {
                 reasons.append("行为底线冗余（共 \(page.hardBoundaries.count) 条）")
             }
-            if activeFactCount > activeFactCountLimit {
-                reasons.append("已知事实达到 \(activeFactCount) 条（超过 \(activeFactCountLimit)）")
+            if activeFactCount > factLimit {
+                reasons.append("已知事实达到 \(activeFactCount) 条（超过 \(factLimit)）")
             }
 
             guard !reasons.isEmpty else { continue }
@@ -396,7 +395,7 @@ enum MemoryAuditor {
                     title: "「\(page.name)」档案过长",
                     detail: reasons.joined(separator: "；") + "。",
                     anchor: nil,
-                    suggestedAction: "精简摘要、合并重复底线并清理旧冲突提示"
+                    action: .compactEntityPage
                 )
             )
         }
@@ -412,10 +411,15 @@ enum MemoryAuditor {
         let activeThreads = state.threads.values
             .filter { !$0.state.isTerminal }
             .sorted { $0.id < $1.id }
+        let readyAge = NarrativeConfig.MemoryAudit.readyThreadAgeThreshold
+        let pendingAge = NarrativeConfig.MemoryAudit.pendingThreadAgeThreshold
 
         for thread in activeThreads {
             let plantedDepth = depthByNodeID[thread.plantedAtNodeID] ?? 0
             let ageNodes = max(0, headDepth - plantedDepth)
+            let cleanupAction: MemoryCleanupAction = thread.state == .pending
+                ? .promoteThreadReady
+                : .manualReview
 
             if let horizon = thread.intendedHorizonNodeOffset, ageNodes > horizon {
                 out.append(
@@ -427,12 +431,12 @@ enum MemoryAuditor {
                         title: "伏笔「\(thread.goal)」已超出预期回收跨度",
                         detail: "已推进 \(ageNodes) 幕，超过预设跨度（\(horizon) 幕）。",
                         anchor: thread.evidenceAnchors.last,
-                        suggestedAction: "尽快安排回收，或标记为可回收／放弃"
+                        action: cleanupAction
                     )
                 )
-            } else if (thread.state == .ready && ageNodes >= readyThreadAgeThreshold)
-                        || (thread.state == .pending && ageNodes >= pendingThreadAgeThreshold) {
-                let threshold = thread.state == .ready ? readyThreadAgeThreshold : pendingThreadAgeThreshold
+            } else if (thread.state == .ready && ageNodes >= readyAge)
+                        || (thread.state == .pending && ageNodes >= pendingAge) {
+                let threshold = thread.state == .ready ? readyAge : pendingAge
                 out.append(
                     MemoryFinding(
                         id: stableID(prefix: "overdue_stalled", key: thread.id),
@@ -442,7 +446,7 @@ enum MemoryAuditor {
                         title: "伏笔「\(thread.goal)」久未推进",
                         detail: "停留在当前状态已达 \(ageNodes) 幕（建议跨度 \(threshold) 幕）。",
                         anchor: thread.evidenceAnchors.last,
-                        suggestedAction: thread.state == .pending ? "可先标为「可回收」以提示后续呼应" : "建议在近期章节中安排回收"
+                        action: cleanupAction
                     )
                 )
             }
@@ -455,20 +459,24 @@ enum MemoryAuditor {
     private static func compactEntityPage(_ page: inout EntityPage, now: Date) -> Bool {
         var changed = false
 
-        if page.summary.count > summaryCompactTarget {
-            page.summary = String(page.summary.prefix(summaryCompactTarget))
+        let target = NarrativeConfig.MemoryAudit.summaryCompactTarget
+        if page.summary.count > target {
+            page.summary = EntityResolver.trimToSentenceBoundary(page.summary, maxLength: target)
             changed = true
         }
 
         let cleanBoundaries = deduplicatedStrings(page.hardBoundaries)
-        let cappedBoundaries = Array(cleanBoundaries.prefix(hardBoundaryCountLimit))
+        let cappedBoundaries = Array(
+            cleanBoundaries.prefix(NarrativeConfig.MemoryAudit.hardBoundaryCountLimit)
+        )
         if cappedBoundaries != page.hardBoundaries {
             page.hardBoundaries = cappedBoundaries
             changed = true
         }
 
         let trimmedWarnings = Array(
-            deduplicatedStrings(page.conflictWarnings).suffix(conflictWarningTrimLimit)
+            deduplicatedStrings(page.conflictWarnings)
+                .suffix(NarrativeConfig.MemoryAudit.conflictWarningTrimLimit)
         )
         if trimmedWarnings != page.conflictWarnings {
             page.conflictWarnings = trimmedWarnings

@@ -42,7 +42,6 @@ struct WriterPane: View {
     /// 对话默认渲染最近 N 条，更早记录按需点「加载更早的对话」展开。
     @State private var visibleMessageCount = 15
     @State private var expandedReasoningIDs: Set<String> = []
-    @State var budgetPresented = false
     @State var activeSheet: WriterSheet?
     @State var isExportingBody = false
     @State var bodyExportDocument = PlainTextFileDocument()
@@ -194,9 +193,6 @@ struct WriterPane: View {
             .sensoryFeedback(.success, trigger: session.payload.bodyAppendReceipts.count) { _, _ in store.settings.hapticsEnabled }
             .toolbar { writerToolbar }
             .pageBackground()
-            .onChange(of: controller.budgetAlert?.id) { _, newValue in
-                budgetPresented = newValue != nil
-            }
             .alert(
                 messageAction?.title ?? "确认操作",
                 isPresented: messageActionBinding
@@ -688,20 +684,10 @@ struct WriterPane: View {
     @ViewBuilder
     private func bubble(for message: ChatMessage) -> some View {
         let actions = WriterMessageActions(
-            copy: { copyToClipboard(message.content) },
-            insert: { insertIntoManuscript(message.content, sourceMessageID: message.id) },
-            append: { messageAction = .append(message) },
-            regenerate: {
-                controller.regenerate(messageID: message.id, session: session, store: store)
-            },
-            rollback: { messageAction = .rollback(message) },
             selectVariant: { index in
                 session.selectVariant(index, for: message.id)
             },
-            cleanupVersions: { messageAction = .cleanup(message) },
-            deleteVariant: { messageAction = .delete(message) },
-            toggleSelection: { toggleSelection(message.id) },
-            beginSelection: { beginSelection(message.id) }
+            toggleSelection: { toggleSelection(message.id) }
         )
         let row = WriterMessageBubble(
             message: message,

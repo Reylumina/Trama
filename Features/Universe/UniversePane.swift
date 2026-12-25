@@ -192,7 +192,7 @@ struct UniversePane: View {
                 settings.universeEntries.append(entry)
             }
         }
-        store.toast = isUpdate ? "已保存" : "已新建「\(entry.title)」"
+        store.showToast(isUpdate ? "已保存" : "已新建「\(entry.title)」")
     }
 
     private func delete(_ entry: UniverseEntry) {

@@ -142,13 +142,12 @@ final class ArchiveImportController {
         runConfirmTask { controller in
             try await controller.restore(backup.projects)
             controller.stage = .applyingSettings
-            controller.store.settings = backup.settings
-            if !controller.store.settings.providers.contains(where: {
-                $0.id == controller.store.settings.activeProviderID
-            }) {
-                controller.store.settings.activeProviderID =
-                    controller.store.settings.providers.first?.id ?? ""
-            }
+            // 仅覆盖存档中显式包含的设置键；服务商、本机 Key 与外观偏好由 mergeSettings 保留。
+            controller.store.settings = Archive.mergeSettings(
+                backup.settings,
+                into: controller.store.settings,
+                archivedKeys: backup.settingsKeyNames
+            )
             controller.store.saveSettings()
             controller.outcome = ArchiveImportOutcome(
                 isFull: true,

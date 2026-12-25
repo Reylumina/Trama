@@ -178,9 +178,7 @@ extension ContextOrchestrator {
         )
         guard !oneHopOffStagePages.isEmpty else { return nil }
 
-        let oneHopPOVBlindSpots: [EpistemicBelief] = povCharacterID.map { povID in
-            state.beliefs(for: povID).filter { !$0.knowsSecret }
-        } ?? []
+        let povFilter = POVBlindSpotFilter(povCharacterID: povCharacterID, state: state)
 
         let lines = oneHopOffStagePages.map { page -> String in
             var briefParts: [String] = []
@@ -191,11 +189,7 @@ extension ContextOrchestrator {
                 let clipped = summaryRaw.count > 60 ? String(summaryRaw.prefix(60)) + "…" : summaryRaw
                 briefParts.append("简述：\(clipped)")
             }
-            let visibleFacts = state.facts(for: page.id).filter { fact in
-                oneHopPOVBlindSpots.isEmpty
-                    || !isFactMaskedByPOVBlindSpot(fact, page: page, povBlindSpots: oneHopPOVBlindSpots)
-            }
-            for fact in visibleFacts.prefix(2) {
+            for fact in povFilter.visibleFacts(for: page, in: state).prefix(2) {
                 briefParts.append("\(localizedFactAttribute(fact.attribute))：\(fact.value)")
             }
             let header = includeInternalID
@@ -283,38 +277,18 @@ extension ContextOrchestrator {
         povCharacterID: String?,
         includeInternalID: Bool
     ) -> String {
-        let identityLabel: String
-        let summaryLabel: String?
-        let boundaryLabel: String
-        switch page.kind {
-        case .character:
-            identityLabel = "身份"
-            summaryLabel = "性格与背景"
-            boundaryLabel = "底线"
-        case .location:
-            identityLabel = "定位"
-            summaryLabel = "布局与氛围"
-            boundaryLabel = "空间限制"
-        case .artifact:
-            identityLabel = "归属"
-            summaryLabel = "用途与状态"
-            boundaryLabel = "代价与限制"
-        case .lore:
-            identityLabel = "类别"
-            summaryLabel = "说明"
-            boundaryLabel = "规则与例外"
-        }
+        let identityLabel = page.kind.identityLabel
+        let summaryLabel = page.kind.summaryLabel
+        let boundaryLabel = page.kind.boundariesLabel
 
         var detailParts: [String] = []
         let cleanIdentity = compactEntitySnippet(page.identity, maxLength: 120)
         if !cleanIdentity.isEmpty {
             detailParts.append("\(identityLabel)：\(cleanIdentity)")
         }
-        if let summaryLabel {
-            let cleanSummary = compactEntitySnippet(page.summary, maxLength: 220)
-            if !cleanSummary.isEmpty, cleanSummary != cleanIdentity {
-                detailParts.append("\(summaryLabel)：\(cleanSummary)")
-            }
+        let cleanSummary = compactEntitySnippet(page.summary, maxLength: 220)
+        if !cleanSummary.isEmpty, cleanSummary != cleanIdentity {
+            detailParts.append("\(summaryLabel)：\(cleanSummary)")
         }
         if page.kind == .character {
             let cleanVoice = compactEntitySnippet(page.voiceProfile, maxLength: 100)
@@ -325,27 +299,14 @@ extension ContextOrchestrator {
         if !page.hardBoundaries.isEmpty {
             detailParts.append("\(boundaryLabel)：\(page.hardBoundaries.joined(separator: "；"))")
         }
-        let povBlindSpots: [EpistemicBelief]
-        if let povCharacterID {
-            povBlindSpots = state.beliefs(for: povCharacterID).filter { !$0.knowsSecret }
-        } else {
-            povBlindSpots = []
-        }
-        for fact in state.facts(for: page.id) {
-            if !povBlindSpots.isEmpty,
-               isFactMaskedByPOVBlindSpot(fact, page: page, povBlindSpots: povBlindSpots) {
-                continue
-            }
+        let povFilter = POVBlindSpotFilter(povCharacterID: povCharacterID, state: state)
+        for fact in povFilter.visibleFacts(for: page, in: state) {
             let attrLabel = localizedFactAttribute(fact.attribute)
             detailParts.append("\(attrLabel)：\(fact.value)")
         }
         if page.kind == .character {
             // POV 隔离：指定视角角色时屏蔽其他角色未公开的秘密认知；盲区优先，单角色最多保留 3 条。
-            let visibleBeliefs = state.beliefs(for: page.id)
-                .filter { belief in
-                    guard let povCharacterID else { return true }
-                    return page.id == povCharacterID || !belief.knowsSecret
-                }
+            let visibleBeliefs = povFilter.visibleBeliefs(for: page, in: state)
                 .sorted { lhs, rhs in
                     if lhs.knowsSecret != rhs.knowsSecret { return !lhs.knowsSecret }
                     if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
@@ -400,85 +361,7 @@ extension ContextOrchestrator {
     }
 
     static func localizedFactAttribute(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("relation:") {
-            let target = String(trimmed.dropFirst("relation:".count))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return target.isEmpty ? "关系" : "与\(target)关系"
-        }
-        if lower.hasPrefix("possession:") {
-            let target = String(trimmed.dropFirst("possession:".count))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return target.isEmpty ? "持有" : "持有·\(target)"
-        }
-        if lower.hasPrefix("condition:") {
-            let target = String(trimmed.dropFirst("condition:".count))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return target.isEmpty ? "状态" : "状态·\(target)"
-        }
-        switch lower {
-        case "location": return "位置"
-        case "possession": return "持有"
-        case "condition": return "状态"
-        case "goal": return "目标"
-        case "status": return "现状"
-        case "relation": return "关系"
-        case "layout": return "格局"
-        case "atmosphere": return "氛围"
-        case "access": return "准入"
-        case "owner": return "归属"
-        case "capability": return "用途"
-        case "cost": return "代价"
-        case "rule": return "规则"
-        case "faction": return "势力"
-        case "history": return "历史"
-        case "exception": return "例外"
-        default: return trimmed
-        }
-    }
-
-    /// 若当前处于某角色的 POV 视角且该角色在特定主题上处于盲区/误认（`!knowsSecret`），
-    /// 必须在送入模型前硬裁剪对应的全知客观事实，避免提示词泄密引发“知识的诅咒”。
-    static func isFactMaskedByPOVBlindSpot(
-        _ fact: WorldFactEvent,
-        page: EntityPage,
-        povBlindSpots: [EpistemicBelief]
-    ) -> Bool {
-        let rawAttr = fact.attribute.trimmingCharacters(in: .whitespacesAndNewlines)
-        let localizedAttr = localizedFactAttribute(rawAttr)
-        let attrBody: String
-        if let colonRange = rawAttr.range(of: ":") {
-            attrBody = String(rawAttr[colonRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-        } else {
-            attrBody = rawAttr
-        }
-        let pageName = page.name.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let lowerRawAttr = rawAttr.lowercased()
-        let lowerLocalizedAttr = localizedAttr.lowercased()
-        let lowerAttrBody = attrBody.lowercased()
-        let lowerValue = fact.value.lowercased()
-        let lowerPageName = pageName.lowercased()
-
-        return povBlindSpots.contains { belief in
-            if belief.slotKey == fact.slotKey {
-                return true
-            }
-            let topic = belief.topic.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard topic.count >= 2 else { return false }
-            let lowerTopic = topic.lowercased()
-            let sameSubject = belief.characterID == fact.entityID
-                || (!lowerPageName.isEmpty && lowerTopic.contains(lowerPageName))
-            guard sameSubject else { return false }
-
-            return lowerRawAttr.contains(lowerTopic)
-                || lowerLocalizedAttr.contains(lowerTopic)
-                || (localizedAttr.count >= 2 && lowerTopic.contains(lowerLocalizedAttr))
-                || (!lowerAttrBody.isEmpty && lowerAttrBody.contains(lowerTopic))
-                || (attrBody.count >= 2 && lowerTopic.contains(lowerAttrBody))
-                || lowerValue.contains(lowerTopic)
-        }
+        FactAttribute.localized(raw)
     }
 
     /// 从已选伏笔的关联实体及在场实体的关系事实出发，做纯符号一跳扩展，补全最多 2 个离场关键实体。

@@ -6,24 +6,57 @@ enum EntityResolver {
 
     // MARK: - 请求级 Short-ID 映射
 
+    struct ShortIDBiMap: Hashable {
+        private(set) var shortToReal: [String: String] = [:]
+        private(set) var realToShort: [String: String] = [:]
+
+        init(prefix: String, ids: [String] = []) {
+            for (index, id) in ids.enumerated() where !id.isEmpty {
+                let short = "\(prefix)\(index + 1)"
+                shortToReal[short] = id
+                realToShort[id] = short
+            }
+        }
+
+        var isEmpty: Bool { shortToReal.isEmpty }
+        var count: Int { shortToReal.count }
+
+        func realID(for shortToken: String) -> String? {
+            shortToReal[shortToken]
+        }
+
+        func shortID(for realID: String) -> String? {
+            realToShort[realID]
+        }
+    }
+
     struct ExtractionIDMapping: Hashable {
-        var entityShortToReal: [String: String]
-        var entityRealToShort: [String: String]
-        var eventShortToReal: [String: String]
-        var eventRealToShort: [String: String]
-        var threadShortToReal: [String: String]
-        var threadRealToShort: [String: String]
-        var factShortToReal: [String: String] = [:]
-        var factRealToShort: [String: String] = [:]
-        var beliefShortToReal: [String: String] = [:]
-        var beliefRealToShort: [String: String] = [:]
+        var entities: ShortIDBiMap
+        var events: ShortIDBiMap
+        var threads: ShortIDBiMap
+        var facts: ShortIDBiMap
+        var beliefs: ShortIDBiMap
+
+        init(
+            entities: ShortIDBiMap = ShortIDBiMap(prefix: "E"),
+            events: ShortIDBiMap = ShortIDBiMap(prefix: "EV"),
+            threads: ShortIDBiMap = ShortIDBiMap(prefix: "T"),
+            facts: ShortIDBiMap = ShortIDBiMap(prefix: "F"),
+            beliefs: ShortIDBiMap = ShortIDBiMap(prefix: "B")
+        ) {
+            self.entities = entities
+            self.events = events
+            self.threads = threads
+            self.facts = facts
+            self.beliefs = beliefs
+        }
 
         var isEmpty: Bool {
-            entityShortToReal.isEmpty
-                && eventShortToReal.isEmpty
-                && threadShortToReal.isEmpty
-                && factShortToReal.isEmpty
-                && beliefShortToReal.isEmpty
+            entities.isEmpty
+                && events.isEmpty
+                && threads.isEmpty
+                && facts.isEmpty
+                && beliefs.isEmpty
         }
 
         static func build(
@@ -33,57 +66,12 @@ enum EntityResolver {
             facts: [WorldFactEvent] = [],
             beliefs: [EpistemicBelief] = []
         ) -> ExtractionIDMapping {
-            var eShortToReal: [String: String] = [:]
-            var eRealToShort: [String: String] = [:]
-            for (idx, entity) in entities.enumerated() where !entity.id.isEmpty {
-                let short = "E\(idx + 1)"
-                eShortToReal[short] = entity.id
-                eRealToShort[entity.id] = short
-            }
-
-            var evShortToReal: [String: String] = [:]
-            var evRealToShort: [String: String] = [:]
-            for (idx, event) in events.enumerated() where !event.id.isEmpty {
-                let short = "EV\(idx + 1)"
-                evShortToReal[short] = event.id
-                evRealToShort[event.id] = short
-            }
-
-            var tShortToReal: [String: String] = [:]
-            var tRealToShort: [String: String] = [:]
-            for (idx, thread) in threads.enumerated() where !thread.id.isEmpty {
-                let short = "T\(idx + 1)"
-                tShortToReal[short] = thread.id
-                tRealToShort[thread.id] = short
-            }
-
-            var fShortToReal: [String: String] = [:]
-            var fRealToShort: [String: String] = [:]
-            for (idx, fact) in facts.enumerated() where !fact.id.isEmpty {
-                let short = "F\(idx + 1)"
-                fShortToReal[short] = fact.id
-                fRealToShort[fact.id] = short
-            }
-
-            var bShortToReal: [String: String] = [:]
-            var bRealToShort: [String: String] = [:]
-            for (idx, belief) in beliefs.enumerated() where !belief.id.isEmpty {
-                let short = "B\(idx + 1)"
-                bShortToReal[short] = belief.id
-                bRealToShort[belief.id] = short
-            }
-
             return ExtractionIDMapping(
-                entityShortToReal: eShortToReal,
-                entityRealToShort: eRealToShort,
-                eventShortToReal: evShortToReal,
-                eventRealToShort: evRealToShort,
-                threadShortToReal: tShortToReal,
-                threadRealToShort: tRealToShort,
-                factShortToReal: fShortToReal,
-                factRealToShort: fRealToShort,
-                beliefShortToReal: bShortToReal,
-                beliefRealToShort: bRealToShort
+                entities: ShortIDBiMap(prefix: "E", ids: entities.map(\.id)),
+                events: ShortIDBiMap(prefix: "EV", ids: events.map(\.id)),
+                threads: ShortIDBiMap(prefix: "T", ids: threads.map(\.id)),
+                facts: ShortIDBiMap(prefix: "F", ids: facts.map(\.id)),
+                beliefs: ShortIDBiMap(prefix: "B", ids: beliefs.map(\.id))
             )
         }
     }
@@ -140,7 +128,7 @@ enum EntityResolver {
         ) -> EntityPage? {
             // 1. 请求级短编号（如 E1 / [E1] / E1（林清羽））：必须交叉校验类型与姓名兼容性。
             if let shortToken = EntityResolver.parseShortIDToken(cleanID, prefix: "E"),
-               let realID = mapping?.entityShortToReal[shortToken],
+               let realID = mapping?.entities.realID(for: shortToken),
                let mapped = byID[realID],
                isCompatible(mapped, expectedKind: expectedKind, cleanName: cleanName) {
                 return mapped
@@ -293,6 +281,28 @@ enum EntityResolver {
         var extraAliases: [String]
     }
 
+    private enum DedupeTarget: Equatable {
+        case existing(Int)
+        case candidate(Int)
+        case none
+
+        init(duplicateCandidateID: Int, mergeWithNewID: Int) {
+            if duplicateCandidateID >= 0 {
+                self = .existing(duplicateCandidateID)
+            } else if mergeWithNewID >= 0 {
+                self = .candidate(mergeWithNewID)
+            } else {
+                self = .none
+            }
+        }
+    }
+
+    private struct DedupeEntry {
+        let target: DedupeTarget
+        let canonicalName: String
+        let aliases: [String]
+    }
+
     static func buildDedupeMessages(
         kind: EntityKind,
         candidates: [EntityPage],
@@ -360,23 +370,27 @@ enum EntityResolver {
             return nil
         }
 
-        var rawByIndex: [Int: (dupExisting: Int, mergeNew: Int, canonical: String, aliases: [String])] = [:]
+        var rawByIndex: [Int: DedupeEntry] = [:]
         for item in list {
             guard let id = item.id,
                   candidateIDs.indices.contains(id),
                   rawByIndex[id] == nil else {
                 continue
             }
-            let dupExisting = item.duplicateCandidateID
-            let mergeNew = item.mergeWithNewID
             // 单条索引越界时跳过该项，避免因局部格式瑕疵整批丢弃有效去重结果。
-            if dupExisting >= 0, !existingIDs.indices.contains(dupExisting) {
+            guard let target = validatedDedupeTarget(
+                for: item,
+                sourceIndex: id,
+                candidateIDs: candidateIDs,
+                existingIDs: existingIDs
+            ) else {
                 continue
             }
-            if mergeNew >= 0, (!candidateIDs.indices.contains(mergeNew) || mergeNew == id) {
-                continue
-            }
-            rawByIndex[id] = (dupExisting, mergeNew, item.canonicalName, item.aliases)
+            rawByIndex[id] = DedupeEntry(
+                target: target,
+                canonicalName: item.canonicalName,
+                aliases: item.aliases
+            )
         }
 
         guard !rawByIndex.isEmpty else {
@@ -402,14 +416,15 @@ enum EntityResolver {
 
     private static func resolveDedupeSuggestion(
         index idx: Int,
-        entry: (dupExisting: Int, mergeNew: Int, canonical: String, aliases: [String]),
-        rawByIndex: [Int: (dupExisting: Int, mergeNew: Int, canonical: String, aliases: [String])],
+        entry: DedupeEntry,
+        rawByIndex: [Int: DedupeEntry],
         candidateIDs: [String],
         existingIDs: [String]
     ) -> EntityDedupeSuggestion? {
         let sourceID = candidateIDs[idx]
-        if entry.dupExisting >= 0 {
-            let targetID = existingIDs[entry.dupExisting]
+        switch entry.target {
+        case .existing(let existingIndex):
+            let targetID = existingIDs[existingIndex]
             guard sourceID != targetID else { return nil }
             return EntityDedupeSuggestion(
                 sourceID: sourceID,
@@ -417,22 +432,44 @@ enum EntityResolver {
                 canonicalName: "",
                 extraAliases: entry.aliases
             )
+        case .candidate(let candidateIndex):
+            let (resolvedExistingTarget, rootCandidateIndex) = traceMergeChain(
+                start: candidateIndex,
+                origin: idx,
+                rawByIndex: rawByIndex,
+                existingIDs: existingIDs
+            )
+            let targetID = resolvedExistingTarget ?? candidateIDs[rootCandidateIndex]
+            guard sourceID != targetID else { return nil }
+            return EntityDedupeSuggestion(
+                sourceID: sourceID,
+                targetID: targetID,
+                canonicalName: resolvedExistingTarget == nil ? entry.canonicalName : "",
+                extraAliases: entry.aliases
+            )
+        case .none:
+            return nil
         }
-        guard entry.mergeNew >= 0 else { return nil }
+    }
 
-        let (resolvedExistingTarget, rootCandidateIndex) = traceMergeChain(
-            start: entry.mergeNew,
-            origin: idx,
-            rawByIndex: rawByIndex,
-            existingIDs: existingIDs
-        )
-        let targetID = resolvedExistingTarget ?? candidateIDs[rootCandidateIndex]
-        guard sourceID != targetID else { return nil }
-        return EntityDedupeSuggestion(
-            sourceID: sourceID,
-            targetID: targetID,
-            canonicalName: resolvedExistingTarget == nil ? entry.canonical : "",
-            extraAliases: entry.aliases
+    private static func validatedDedupeTarget(
+        for item: ExtractionSchema.DedupeResolutionDTO,
+        sourceIndex: Int,
+        candidateIDs: [String],
+        existingIDs: [String]
+    ) -> DedupeTarget? {
+        let duplicateIndex = item.duplicateCandidateID
+        let mergeIndex = item.mergeWithNewID
+        if duplicateIndex >= 0, !existingIDs.indices.contains(duplicateIndex) {
+            return nil
+        }
+        if mergeIndex >= 0,
+           (!candidateIDs.indices.contains(mergeIndex) || mergeIndex == sourceIndex) {
+            return nil
+        }
+        return DedupeTarget(
+            duplicateCandidateID: duplicateIndex,
+            mergeWithNewID: mergeIndex
         )
     }
 
@@ -440,17 +477,20 @@ enum EntityResolver {
     private static func traceMergeChain(
         start: Int,
         origin: Int,
-        rawByIndex: [Int: (dupExisting: Int, mergeNew: Int, canonical: String, aliases: [String])],
+        rawByIndex: [Int: DedupeEntry],
         existingIDs: [String]
     ) -> (existingTarget: String?, rootCandidateIndex: Int) {
         var cursor = start
         var visited: Set<Int> = [origin]
         while visited.insert(cursor).inserted, let parent = rawByIndex[cursor] {
-            if parent.dupExisting >= 0 {
-                return (existingIDs[parent.dupExisting], cursor)
+            switch parent.target {
+            case .existing(let existingIndex):
+                return (existingIDs[existingIndex], cursor)
+            case .candidate(let next):
+                cursor = next
+            case .none:
+                return (nil, cursor)
             }
-            guard parent.mergeNew >= 0 else { break }
-            cursor = parent.mergeNew
         }
         return (nil, cursor)
     }

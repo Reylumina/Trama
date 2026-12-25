@@ -130,7 +130,7 @@ struct CorpusExtractSheet: View {
                 rules: trimmedRules
             )
             onCommit(updated)
-            store.toast = addedCount > 0 ? "已提取 \(addedCount) 条语料" : "没有新增有效语料"
+            store.showToast(addedCount > 0 ? "已提取 \(addedCount) 条语料" : "没有新增有效语料")
             dismiss()
         } catch {
             if !error.isLLMCancellation {

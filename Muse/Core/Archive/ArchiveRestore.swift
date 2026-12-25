@@ -88,7 +88,9 @@ extension Archive {
 
             do {
                 try stagedFiles.saveProject(project)
-                try stagedFiles.savePayload(payload, projectID: project.id)
+                var storedPayload = payload
+                storedPayload.manuscript = ""
+                try stagedFiles.savePayload(storedPayload, projectID: project.id)
                 try stagedFiles.saveBody(
                     payload.manuscript,
                     chapters: payload.chapters,
@@ -102,5 +104,51 @@ extension Archive {
             restored.append(project)
         }
         return restored
+    }
+
+    // MARK: - 设置合并
+
+    /// 将全量存档中的设置合入本机：保留供应方密钥索引与外观偏好，
+    /// 仅覆盖存档中明确出现的字段。
+    static func mergeSettings(
+        _ imported: AppSettings,
+        into local: AppSettings,
+        archivedKeys: Set<String> = []
+    ) -> AppSettings {
+        var result = mergeArchivedFields(imported, local: local, archivedKeys: archivedKeys)
+        if result.providers.isEmpty || (!archivedKeys.isEmpty && !archivedKeys.contains("providers")) {
+            result.providers = local.providers
+        }
+        if !result.providers.contains(where: { $0.id == result.activeProviderID }) {
+            result.activeProviderID = result.providers.contains(where: { $0.id == local.activeProviderID })
+                ? local.activeProviderID
+                : (result.providers.first?.id ?? "")
+        }
+        result.theme = local.theme
+        result.lightPaperTheme = local.lightPaperTheme
+        result.bodyFontSize = local.bodyFontSize
+        result.limitAnimationFrameRate = local.limitAnimationFrameRate
+        result.hapticsEnabled = local.hapticsEnabled
+        return result
+    }
+
+    /// 以 JSON 顶层键为单位合并：存档未显式包含的键保留本机值。
+    private static func mergeArchivedFields(
+        _ imported: AppSettings,
+        local: AppSettings,
+        archivedKeys: Set<String>
+    ) -> AppSettings {
+        guard let importedData = try? jsonEncoder.encode(imported),
+              let localData = try? jsonEncoder.encode(local),
+              var importedObject = try? JSONSerialization.jsonObject(with: importedData) as? [String: Any],
+              let localObject = try? JSONSerialization.jsonObject(with: localData) as? [String: Any]
+        else { return imported }
+        for (key, localValue) in localObject where !archivedKeys.contains(key) && key != "providers" {
+            importedObject[key] = localValue
+        }
+        guard let mergedData = try? JSONSerialization.data(withJSONObject: importedObject),
+              let merged = try? jsonDecoder.decode(AppSettings.self, from: mergedData)
+        else { return imported }
+        return merged
     }
 }

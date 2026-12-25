@@ -182,7 +182,7 @@ extension WriterPane {
         )
         .sensoryFeedback(.impact(weight: .light), trigger: session.payload.messages.count) { _, _ in store.settings.hapticsEnabled }
         // 预算弹窗确认逻辑：用户指令与挂起状态由控制器统一管理调度。
-        .alert("上下文预算不足", isPresented: $budgetPresented) {
+        .alert("上下文预算不足", isPresented: budgetAlertBinding) {
             Button("裁剪正文末尾后重试") {
                 controller.retryAfterTrimming(session: session, store: store)
             }
@@ -196,6 +196,16 @@ extension WriterPane {
         } message: {
             Text(controller.budgetAlert?.message ?? "模型上下文窗不足以同时预留输出和安全空间。")
         }
+    }
+
+    private var budgetAlertBinding: Binding<Bool> {
+        Binding(
+            get: { controller.budgetAlert != nil },
+            set: { presented in
+                guard !presented, controller.budgetAlert != nil else { return }
+                controller.dismissBudget(.cancel, session: session)
+            }
+        )
     }
 
     // MARK: - 浮层与锚点

@@ -155,11 +155,11 @@ struct MemoryAuditView: View {
 
     private func findingCard(_ finding: MemoryFinding) -> some View {
         let workspace = session.narrativeState
-        let canSync = finding.kind == .staleBelief
+        let canSync = finding.action == .syncLatestFact
             && workspace.map { WorldViewSupport.canSyncLatestFact(for: finding, workspace: $0) } == true
-        let canCleanBloat = finding.kind == .entityPageBloat
+        let canCleanBloat = finding.action == .compactEntityPage
             && liveState.map { WorldViewSupport.isAutoSafeCleanable(finding, in: $0) } == true
-        let canMarkReady = finding.kind == .overdueThread
+        let canMarkReady = finding.action == .promoteThreadReady
             && liveState?.threads[finding.targetID]?.state == .pending
 
         return MemoryFindingCardView(
@@ -183,10 +183,7 @@ struct MemoryAuditView: View {
             if let characterID = liveState?.epistemicBeliefs[finding.targetID]?.characterID {
                 return characterID
             }
-            if let range = finding.targetID.range(of: "\u{1F}") {
-                return String(finding.targetID[..<range.lowerBound])
-            }
-            return nil
+            return SlotKey(rawValue: finding.targetID)?.ownerID
         case .overdueThread:
             return nil
         }
@@ -220,7 +217,7 @@ struct MemoryAuditView: View {
                 session: session,
                 store: store
             )
-            store.toast = flushed > 0 ? "已补抽 \(flushed) 幕设定增量" : "暂无可补抽内容"
+            store.showToast(flushed > 0 ? "已补抽 \(flushed) 幕设定增量" : "暂无可补抽内容")
         } catch {
             guard !Task.isCancelled, !error.isLLMCancellation else { return }
             errorMessage = error.localizedDescription
@@ -234,9 +231,9 @@ struct MemoryAuditView: View {
                 session: session
             )
             if let toastMessage {
-                store.toast = cleaned > 0 ? toastMessage : "暂无变更"
+                store.showToast(cleaned > 0 ? toastMessage : "暂无变更")
             } else {
-                store.toast = cleaned > 0 ? "已安全整理 \(cleaned) 项" : "没有可自动整理的内容"
+                store.showToast(cleaned > 0 ? "已安全整理 \(cleaned) 项" : "没有可自动整理的内容")
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -246,7 +243,7 @@ struct MemoryAuditView: View {
     private func dismissFinding(_ finding: MemoryFinding, toast: String) {
         WorldViewSupport.dismissAuditFinding(finding.id, projectID: session.project.id)
         dismissedIDs.insert(finding.id)
-        store.toast = toast
+        store.showToast(toast)
     }
 
     private func restoreDismissed() {

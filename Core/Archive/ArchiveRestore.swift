@@ -86,7 +86,9 @@ extension Archive {
 
             do {
                 try stagedFiles.saveProject(project)
-                try stagedFiles.savePayload(payload, projectID: project.id)
+                var storedPayload = payload
+                storedPayload.manuscript = ""
+                try stagedFiles.savePayload(storedPayload, projectID: project.id)
                 try stagedFiles.saveBody(
                     payload.manuscript,
                     chapters: payload.chapters,
@@ -118,7 +120,7 @@ extension Archive {
         into local: AppSettings,
         archivedKeys: Set<String> = []
     ) -> AppSettings {
-        var result = imported
+        var result = mergeArchivedFields(imported, local: local, archivedKeys: archivedKeys)
         if result.providers.isEmpty || (!archivedKeys.isEmpty && !archivedKeys.contains("providers")) {
             result.providers = local.providers
         }
@@ -132,40 +134,36 @@ extension Archive {
             with: local.universeEntries
         )
         result.theme = local.theme
+        result.lightPaperTheme = local.lightPaperTheme
         result.bodyFontSize = local.bodyFontSize
         result.limitAnimationFrameRate = local.limitAnimationFrameRate
         result.hapticsEnabled = local.hapticsEnabled
-
-        func keepLocal<Value>(
-            _ keyPath: WritableKeyPath<AppSettings, Value>,
-            unlessArchived name: String
-        ) {
-            guard !archivedKeys.contains(name) else { return }
-            result[keyPath: keyPath] = local[keyPath: keyPath]
-        }
 
         if !imported.corpusLibraries.contains(where: { !$0.entries.isEmpty }) {
             result.corpusLibraries = local.corpusLibraries
             result.corpusEnabled = local.corpusEnabled
         }
-
-        keepLocal(\.streamByDefault, unlessArchived: "streamByDefault")
-        keepLocal(\.enabledUniverseEntryIDs, unlessArchived: "enabledUniverseEntryIDs")
-        keepLocal(\.contextWindowTokens, unlessArchived: "contextWindowTokens")
-        keepLocal(\.inputBudgetTokens, unlessArchived: "inputBudgetTokens")
-        keepLocal(\.reservedOutputTokens, unlessArchived: "reservedOutputTokens")
-        keepLocal(\.tokenUsageTotal, unlessArchived: "tokenUsageTotal")
-        keepLocal(\.narrativeSyncProviderID, unlessArchived: "narrativeSyncProviderID")
-        keepLocal(\.globalPreset, unlessArchived: "globalPreset")
-        keepLocal(\.aiFlavorRules, unlessArchived: "aiFlavorRules")
-        keepLocal(\.skills, unlessArchived: "skills")
-        keepLocal(\.sleepTimeStateSync, unlessArchived: "sleepTimeStateSync")
-        keepLocal(\.autoSceneContextPruning, unlessArchived: "autoSceneContextPruning")
-        keepLocal(\.reasoningContextPolicy, unlessArchived: "reasoningContextPolicy")
-        keepLocal(\.enableWriterReadOnlyTools, unlessArchived: "enableWriterReadOnlyTools")
-        keepLocal(\.lightPaperTheme, unlessArchived: "lightPaperTheme")
-        keepLocal(\.reinforceStyleAtTail, unlessArchived: "reinforceStyleAtTail")
         return result
+    }
+
+    /// 以 JSON 顶层键为单位合并：存档未显式包含的键保留本机值。
+    private static func mergeArchivedFields(
+        _ imported: AppSettings,
+        local: AppSettings,
+        archivedKeys: Set<String>
+    ) -> AppSettings {
+        guard let importedData = try? jsonEncoder.encode(imported),
+              let localData = try? jsonEncoder.encode(local),
+              var importedObject = try? JSONSerialization.jsonObject(with: importedData) as? [String: Any],
+              let localObject = try? JSONSerialization.jsonObject(with: localData) as? [String: Any]
+        else { return imported }
+        for (key, localValue) in localObject where !archivedKeys.contains(key) && key != "providers" {
+            importedObject[key] = localValue
+        }
+        guard let mergedData = try? JSONSerialization.data(withJSONObject: importedObject),
+              let merged = try? jsonDecoder.decode(AppSettings.self, from: mergedData)
+        else { return imported }
+        return merged
     }
 
     static func mergedUniverseEntries(

@@ -30,7 +30,7 @@ struct EntityPagesView: View {
     @State private var didApplyLaunchEntityPage = false
     #endif
 
-    private let allKinds: [EntityKind] = [.character, .location, .artifact, .lore]
+    private let allKinds: [EntityKind] = EntityKind.allCases
 
     private var activeSelectedKind: EntityKind? {
         externalSelectedKind?.wrappedValue ?? localSelectedKind
@@ -332,7 +332,7 @@ struct EntityPagesView: View {
             updated,
             isReplacement: true
         )
-        store.toast = updated.enabled ? "已启用「\(updated.name)」" : "已停用「\(updated.name)」"
+        store.showToast(updated.enabled ? "已启用「\(updated.name)」" : "已停用「\(updated.name)」")
     }
 
     private func triggerExtractFromManuscript() {

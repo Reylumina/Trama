@@ -256,7 +256,7 @@ extension WriterPane {
         )
         .sensoryFeedback(.impact(weight: .light), trigger: session.payload.messages.count) { _, _ in store.settings.hapticsEnabled }
         // 预算弹窗确认逻辑：用户指令与挂起状态由控制器统一管理调度。
-        .alert("上下文预算不足", isPresented: $budgetPresented) {
+        .alert("上下文预算不足", isPresented: budgetAlertBinding) {
             Button("裁剪正文末尾后重试") {
                 controller.retryAfterTrimming(session: session, store: store)
             }
@@ -270,6 +270,16 @@ extension WriterPane {
         } message: {
             Text(controller.budgetAlert?.message ?? "模型上下文窗不足以同时预留输出和安全空间。")
         }
+    }
+
+    private var budgetAlertBinding: Binding<Bool> {
+        Binding(
+            get: { controller.budgetAlert != nil },
+            set: { presented in
+                guard !presented, controller.budgetAlert != nil else { return }
+                controller.dismissBudget(.cancel, session: session)
+            }
+        )
     }
 
     // MARK: - 浮层与锚点
@@ -292,11 +302,7 @@ extension WriterPane {
     func sheetContent(for sheet: WriterSheet) -> some View {
         switch sheet {
         case .manuscript:
-            ManuscriptReaderSheet(
-                session: session,
-                cursor: $cursorOffset,
-                onCursorInteraction: { cursorPlaced = true }
-            )
+            manuscriptSheet
         case .materials:
             WriterMaterialsSheet(session: session)
         case .snapshots:
@@ -304,45 +310,63 @@ extension WriterPane {
         case .bodyRange:
             WriterBodyRangeSheet(session: session)
         case .sceneBoundary:
-            SceneBoundarySheet(
-                session: session,
-                cursorOffset: cursorOffset,
-                cursorPlaced: cursorPlaced
-            )
+            sceneBoundarySheet
         case .styleLint:
-            NavigationStack {
-                StyleLintCardView(session: session)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { activeSheet = nil }
-                        }
-                    }
-            }
+            modalSheet { StyleLintCardView(session: session) }
         case .storyGraph:
-            NavigationStack {
-                PlotTimelineView(session: session)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { activeSheet = nil }
-                        }
-                    }
-            }
+            modalSheet { PlotTimelineView(session: session) }
         case .storyChoices:
-            StoryChoicesSheet(
-                session: session,
-                onFillInstruction: { instruction in
-                    composer.text = instruction
-                    session.payload.composerDraft = instruction
-                },
-                onSendInstruction: { instruction in
-                    dismissKeyboard()
-                    _ = controller.send(instruction, session: session, store: store)
-                }
-            )
+            storyChoicesSheet
         case .modelControl:
             WriterModelQuickSheet()
         case .pruneMessage(let message):
             MessagePruneSummarySheet(session: session, message: message)
+        }
+    }
+
+    private var manuscriptSheet: some View {
+        ManuscriptReaderSheet(
+            session: session,
+            cursor: $cursorOffset,
+            onCursorInteraction: { cursorPlaced = true }
+        )
+    }
+
+    private var sceneBoundarySheet: some View {
+        SceneBoundarySheet(
+            session: session,
+            cursorOffset: cursorOffset,
+            cursorPlaced: cursorPlaced
+        )
+    }
+
+    private var storyChoicesSheet: some View {
+        StoryChoicesSheet(
+            session: session,
+            onFillInstruction: { instruction in
+                composer.text = instruction
+                session.payload.composerDraft = instruction
+            },
+            onSendInstruction: { instruction in
+                dismissKeyboard()
+                _ = controller.send(instruction, session: session, store: store)
+            }
+        )
+    }
+
+    private func modalSheet<Content: View>(
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        NavigationStack {
+            content()
+                .toolbar { doneToolbarItem }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var doneToolbarItem: some ToolbarContent {
+        ToolbarItem(placement: .confirmationAction) {
+            Button("完成") { activeSheet = nil }
         }
     }
 

@@ -3,6 +3,40 @@ import Foundation
 /// 文风提炼器：按预算分段统计语言特征，抽取原著示范节选并生成仿写模板。
 enum StyleDistiller {
 
+    /// 明确请求对白/对话语气场景的意图词表。
+    static let dialogueIntentKeywords = [
+        "对话", "对白", "交谈", "争吵", "质问", "谈话", "辩论", "套话", "审问",
+    ]
+
+    static func requestsDialogue(_ text: String) -> Bool {
+        dialogueIntentKeywords.contains { text.contains($0) }
+    }
+
+    private struct QuoteTracker {
+        var inQuote = false
+
+        mutating func resetParagraph() {
+            inQuote = false
+        }
+
+        /// 推进引号状态；返回当前字符是否为引号内的对白内容字符。
+        mutating func consume(_ ch: Character) -> Bool {
+            if ch == "“" || ch == "「" || ch == "『" {
+                inQuote = true
+                return false
+            }
+            if ch == "”" || ch == "」" || ch == "』" {
+                inQuote = false
+                return false
+            }
+            if ch == "\"" {
+                inQuote.toggle()
+                return false
+            }
+            return inQuote
+        }
+    }
+
     struct LinguisticFingerprint {
         let averageSentenceLength: Double
         let shortSentenceRatio: Double
@@ -36,20 +70,14 @@ enum StyleDistiller {
         var sentenceLengths: [Int] = []
         var totalChars = 0
         var dialogueChars = 0
-        var inQuote = false
+        var quoteTracker = QuoteTracker()
 
         for para in paragraphs {
             totalChars += para.count
             // 逐段重置引号状态，防止单段未闭合引号污染后续整篇对白占比。
-            inQuote = false
+            quoteTracker.resetParagraph()
             for ch in para {
-                if ch == "“" || ch == "「" || ch == "『" {
-                    inQuote = true
-                } else if ch == "”" || ch == "」" || ch == "』" {
-                    inQuote = false
-                } else if ch == "\"" {
-                    inQuote.toggle()
-                } else if inQuote {
+                if quoteTracker.consume(ch) {
                     dialogueChars += 1
                 }
             }
@@ -80,21 +108,15 @@ enum StyleDistiller {
     static func dialogueRatio(of text: String) -> Double {
         var totalChars = 0
         var dialogueChars = 0
-        var inQuote = false
+        var quoteTracker = QuoteTracker()
         for ch in text {
             if ch.isNewline {
-                inQuote = false
+                quoteTracker.resetParagraph()
                 continue
             }
             if ch.isWhitespace { continue }
             totalChars += 1
-            if ch == "“" || ch == "「" || ch == "『" {
-                inQuote = true
-            } else if ch == "”" || ch == "」" || ch == "』" {
-                inQuote = false
-            } else if ch == "\"" {
-                inQuote.toggle()
-            } else if inQuote {
+            if quoteTracker.consume(ch) {
                 dialogueChars += 1
             }
         }
@@ -125,9 +147,7 @@ enum StyleDistiller {
         var technique: String
     }
 
-    private static let exemplarPrefixRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"^(\[\d+\]|\d+[\.、\)]|[-•])\s*"#
-    )
+    private static let exemplarPrefixRegex = try? Regex(#"^(\[\d+\]|\d+[\.、\)]|[-•])\s*"#)
 
     /// 构造文风提炼请求，结合样章与语言统计生成简短仿写规范。
     static func distillMessages(
@@ -314,14 +334,39 @@ enum StyleDistiller {
             .filter { !$0.isEmpty }
         guard lines.count == count else { return [] }
         return lines.map { line in
-            let range = NSRange(line.startIndex..<line.endIndex, in: line)
-            let cleaned = exemplarPrefixRegex?.stringByReplacingMatches(
-                in: line,
-                options: [],
-                range: range,
-                withTemplate: ""
-            ) ?? line
+            let cleaned = exemplarPrefixRegex.map { line.replacing($0, with: "") } ?? line
             return String(cleaned.prefix(140))
         }
+    }
+}
+
+/// 本书文风档案：保存仿写模板、笔记与代表性示范节选。
+struct StyleDistillation: Codable, Hashable {
+    var styleTemplate: String
+    var styleNotes: String
+    var centroidExemplar: CorpusEntry?
+    var exemplars: [CorpusEntry]
+    /// 全书对白占比基线（0.0–1.0），用于筛选范例与纠正尾段对白过多。
+    var baselineDialogueRatio: Double?
+
+    var isEmpty: Bool {
+        styleTemplate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && styleNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && centroidExemplar == nil
+            && exemplars.isEmpty
+    }
+
+    init(
+        styleTemplate: String = "",
+        styleNotes: String = "",
+        centroidExemplar: CorpusEntry? = nil,
+        exemplars: [CorpusEntry] = [],
+        baselineDialogueRatio: Double? = nil
+    ) {
+        self.styleTemplate = styleTemplate
+        self.styleNotes = styleNotes
+        self.centroidExemplar = centroidExemplar
+        self.exemplars = exemplars
+        self.baselineDialogueRatio = baselineDialogueRatio
     }
 }

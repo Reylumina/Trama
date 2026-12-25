@@ -63,6 +63,168 @@ final class OpenAICompatibleClient: LLMClient {
         )
     }
 
+    // MARK: - 请求体组装
+
+    /// 推理方言：统一封装不同服务商/模型对 `reasoning_content` 字段的差异。
+    private enum ReasoningDialect {
+        case deepseek
+        case kimi
+        case glm
+        case standard
+
+        init(isDeepSeek: Bool, model: String) {
+            if isDeepSeek {
+                self = .deepseek
+                return
+            }
+            let lower = model.lowercased()
+            if lower.contains("deepseek") {
+                self = .deepseek
+            } else if lower.contains("kimi") || lower.contains("moonshot") {
+                self = .kimi
+            } else if lower.contains("glm") {
+                self = .glm
+            } else {
+                self = .standard
+            }
+        }
+
+        var supportsReasoningContent: Bool { self != .standard }
+    }
+
+    static func requestBody(
+        for request: LLMRequest,
+        provider: ProviderSetting
+    ) -> Data {
+        let style = provider.requestStyle
+        let resolved = request.resolveThinking(for: provider)
+        let dialect = ReasoningDialect(isDeepSeek: style.isDeepSeek, model: request.model)
+
+        var body = ChatCompletionsBody(
+            model: request.model,
+            messages: request.messages.map { encodeMessage($0, dialect: dialect) },
+            stream: request.stream,
+            max_tokens: request.maxTokens
+        )
+        if request.stream, request.sendStreamOptions, style.sendsStreamOptions {
+            body.stream_options = StreamOptions(include_usage: true)
+        }
+        applyThinkingConfig(to: &body, request: request, resolved: resolved)
+
+        let mappedTools: [ChatTool] = (request.tools ?? []).compactMap { tool in
+            guard let parameters = JSONValue.parse(tool.parametersJSON) else { return nil }
+            return ChatTool(
+                type: "function",
+                function: ChatFunctionDefinition(
+                    name: tool.name,
+                    description: tool.description,
+                    parameters: parameters
+                )
+            )
+        }
+        if !mappedTools.isEmpty {
+            body.tools = mappedTools
+            if let toolChoiceName = request.toolChoiceName, !toolChoiceName.isEmpty {
+                body.tool_choice = ChatToolChoice(
+                    type: "function",
+                    function: ChatToolChoiceFunction(name: toolChoiceName)
+                )
+            }
+            body.parallel_tool_calls = request.parallelToolCalls
+        }
+        return LLMWireJSON.encode(body)
+    }
+
+    private static func encodeMessage(
+        _ message: LLMMessage,
+        dialect: ReasoningDialect
+    ) -> ChatMessage {
+        if message.role == .tool {
+            let callID = message.toolCallID.flatMap { $0.isEmpty ? nil : $0 }
+            return ChatMessage(role: .tool, content: message.content, tool_call_id: callID)
+        }
+        guard message.role == .assistant else {
+            return ChatMessage(role: message.role, content: message.content)
+        }
+        let reasoning: String? = dialect.supportsReasoningContent
+            ? message.reasoningContent.flatMap { $0.isEmpty ? nil : $0 }
+            : nil
+        let toolCalls: [ChatToolCall]? = message.toolCalls?.isEmpty == false
+            ? message.toolCalls?.map { call in
+                ChatToolCall(
+                    id: call.id,
+                    type: "function",
+                    function: ChatToolCallFunction(
+                        name: call.functionName,
+                        arguments: call.arguments
+                    )
+                )
+            }
+            : nil
+        return ChatMessage(
+            role: .assistant,
+            content: message.content,
+            reasoning_content: reasoning,
+            tool_calls: toolCalls
+        )
+    }
+
+    private static func applyThinkingConfig(
+        to body: inout ChatCompletionsBody,
+        request: LLMRequest,
+        resolved: ResolvedThinking
+    ) {
+        if resolved.forceThinkingDisabledLiteral {
+            body.thinking = ChatThinking(type: "disabled")
+            body.temperature = request.temperature
+            return
+        }
+        if resolved.omitThinking {
+            body.temperature = request.temperature
+            return
+        }
+        if resolved.shouldSendTemperature {
+            body.temperature = request.temperature
+        }
+        let effort = resolved.wireEffort
+        switch resolved.wireFormat {
+        case .none:
+            break
+        case .openAIChatEffort(let emitNoneWhenOff):
+            if resolved.isEnabled || emitNoneWhenOff {
+                body.reasoning_effort = effort
+            }
+        case .openRouterReasoning:
+            body.reasoning = resolved.isEnabled
+                ? ChatReasoning(effort: effort, enabled: nil)
+                : ChatReasoning(effort: nil, enabled: false)
+        case .deepSeekChat:
+            if resolved.isEnabled {
+                body.thinking = ChatThinking(type: "enabled")
+                body.reasoning_effort = effort
+            } else {
+                body.thinking = ChatThinking(type: "disabled")
+            }
+        case .glmChat:
+            body.thinking = ChatThinking(type: "enabled")
+            body.reasoning_effort = effort
+        case .kimiChat:
+            body.reasoning_effort = effort
+        case .qwenChat:
+            if resolved.isEnabled {
+                body.enable_thinking = true
+                body.reasoning_effort = effort
+            } else {
+                body.enable_thinking = false
+            }
+        case .hunyuanChat:
+            body.reasoning_effort = resolved.isEnabled ? effort : "no_think"
+        case .openAIResponses, .anthropicAdaptive, .anthropicEffortOnly,
+             .anthropicEnabledToggle, .geminiThinkingConfig:
+            break
+        }
+    }
+
     // MARK: - 流式
 
     func stream(_ request: LLMRequest) -> AsyncThrowingStream<LLMStreamEvent, Error> {
@@ -75,7 +237,7 @@ final class OpenAICompatibleClient: LLMClient {
         _ request: LLMRequest,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) async {
-        do {
+        await LLMHTTPTransport.runStream(continuation: continuation) {
             var req = request
             req.stream = true
             let baseAttemptId = req.attemptId
@@ -83,7 +245,7 @@ final class OpenAICompatibleClient: LLMClient {
 
             // 最多按顺序回退三次：剥离不支持的 stream_options、tools 或思考参数，并更新幂等键避免网关重放首次 4xx。
             for attempt in 1...3 where (400..<500).contains(http.statusCode) {
-                let body = try await Self.drain(bytes)
+                let body = try await LLMHTTPTransport.drain(bytes)
                 if provider.requestStyle.sendsStreamOptions,
                    req.sendStreamOptions,
                    Self.isUnsupportedStreamOptions(status: http.statusCode, body: body) {
@@ -113,7 +275,7 @@ final class OpenAICompatibleClient: LLMClient {
             }
 
             guard (200..<300).contains(http.statusCode) else {
-                let body = try await Self.drain(bytes)
+                let body = try await LLMHTTPTransport.drain(bytes)
                 throw LLMError.http(status: http.statusCode, body: body)
             }
             try await consumeStream(
@@ -122,27 +284,17 @@ final class OpenAICompatibleClient: LLMClient {
                 startsInsideThink: false,
                 continuation: continuation
             )
-        } catch is CancellationError {
-            continuation.finish(throwing: LLMError.cancelled)
-        } catch let urlError as URLError where urlError.code == .cancelled {
-            continuation.finish(throwing: LLMError.cancelled)
-        } catch {
-            continuation.finish(throwing: error)
         }
     }
 
     private func openStream(for req: LLMRequest) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
         let urlRequest = try makeRequest(
             path: "/chat/completions",
-            body: req.jsonBody(provider: provider),
+            body: Self.requestBody(for: req, provider: provider),
             accept: "text/event-stream",
             attemptId: req.attemptId
         )
-        let (bytes, response) = try await session.bytes(for: urlRequest)
-        guard let http = response as? HTTPURLResponse else {
-            throw LLMError.decoding("未获取到 HTTP 状态码")
-        }
-        return (bytes, http)
+        return try await LLMHTTPTransport.openRawBytes(urlRequest, session: session)
     }
 
     private static func isUnsupportedStreamOptions(status: Int, body: String) -> Bool {
@@ -364,7 +516,7 @@ final class OpenAICompatibleClient: LLMClient {
         while true {
             let urlRequest = try makeRequest(
                 path: "/chat/completions",
-                body: req.jsonBody(provider: provider),
+                body: Self.requestBody(for: req, provider: provider),
                 attemptId: req.attemptId
             )
             do {
@@ -424,7 +576,8 @@ final class OpenAICompatibleClient: LLMClient {
             || (usage?.resolvedTotalTokens ?? 0) > 0
             || (usage?.resolvedPromptTokens ?? 0) > 0
             || (usage?.resolvedCompletionTokens ?? 0) > 0
-        let record = LLMTokenUsage.resolveRecord(
+        LLMTokenUsage.recordAndReport(
+            providerKind: provider.kind.rawValue,
             reportedPrompt: usage?.resolvedPromptTokens,
             reportedCompletion: usage?.resolvedCompletionTokens,
             reportedTotal: usage?.resolvedTotalTokens,
@@ -433,18 +586,9 @@ final class OpenAICompatibleClient: LLMClient {
             outputText: outputText,
             reasoningText: reasoningText,
             toolCalls: toolCalls,
-            emittedAnything: hasPayload
+            emittedAnything: hasPayload,
+            onUsage: onUsage
         )
-        if let promptTokens = usage?.resolvedPromptTokens, promptTokens > 0 {
-            LLMTokenUsage.recordCacheObservation(
-                provider: provider.kind.rawValue,
-                promptTokens: promptTokens,
-                cachedTokens: usage?.resolvedCachedTokens ?? 0
-            )
-        }
-        if record.totalTokens > 0 {
-            onUsage?(record)
-        }
         return (decoded, raw)
     }
 
@@ -533,22 +677,80 @@ final class OpenAICompatibleClient: LLMClient {
 
     // MARK: - 辅助
 
-    /// 出错时把响应体读出来，方便把服务端的原文带给用户。
-    static func drain(_ bytes: URLSession.AsyncBytes) async throws -> String {
-        var buffer = ""
-        for try await line in bytes.lines {
-            buffer += line
-            if buffer.count > 4000 { break }
-        }
-        return buffer
-    }
-
     /// 自检用：从一行 SSE JSON 里取错误详情，验证错误块不会被静默丢掉。
     static func streamErrorDetail(from data: Data) -> String? {
         (try? JSONDecoder().decode(StreamChunk.self, from: data))?.error?.detail
     }
 
     // MARK: - 线格式
+
+    private struct ChatCompletionsBody: Encodable {
+        var model: String
+        var messages: [ChatMessage]
+        var stream: Bool
+        var stream_options: StreamOptions? = nil
+        var temperature: Double? = nil
+        var max_tokens: Int
+        var tools: [ChatTool]? = nil
+        var tool_choice: ChatToolChoice? = nil
+        var parallel_tool_calls: Bool? = nil
+        var reasoning_effort: String? = nil
+        var reasoning: ChatReasoning? = nil
+        var thinking: ChatThinking? = nil
+        var enable_thinking: Bool? = nil
+    }
+
+    private struct StreamOptions: Encodable {
+        var include_usage: Bool
+    }
+
+    private struct ChatMessage: Encodable {
+        var role: LLMRole
+        var content: String
+        var tool_call_id: String? = nil
+        var reasoning_content: String? = nil
+        var tool_calls: [ChatToolCall]? = nil
+    }
+
+    private struct ChatToolCall: Encodable {
+        var id: String
+        var type: String
+        var function: ChatToolCallFunction
+    }
+
+    private struct ChatToolCallFunction: Encodable {
+        var name: String
+        var arguments: String
+    }
+
+    private struct ChatTool: Encodable {
+        var type: String
+        var function: ChatFunctionDefinition
+    }
+
+    private struct ChatFunctionDefinition: Encodable {
+        var name: String
+        var description: String
+        var parameters: JSONValue
+    }
+
+    private struct ChatToolChoice: Encodable {
+        var type: String
+        var function: ChatToolChoiceFunction
+    }
+
+    private struct ChatToolChoiceFunction: Encodable {
+        var name: String
+    }
+
+    private struct ChatReasoning: Encodable {
+        var effort: String?
+        var enabled: Bool?
+    }
+
+    private struct ChatThinking: Encodable {
+        var type: String
+    }
 
     private struct StreamChunk: Decodable {
         struct Choice: Decodable {

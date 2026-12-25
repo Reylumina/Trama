@@ -37,7 +37,7 @@ extension SelfCheck {
                 sourceNodeID: ws.storyGraph.headNodeID
             )
             let settings = AppSettings()
-            let prepared = WriterPromptBuilder.prepare(
+            let prepared = try WriterPromptBuilder.prepare(
                 WriterPromptSnapshot(
                     action: .send(instruction: "林昭推开窗观察街面"),
                     manuscript: "夜色已深，林昭坐在客栈里。",
@@ -53,7 +53,7 @@ extension SelfCheck {
                     narrativeState: ws
                 )
             )
-            let systemText = prepared.messages.first(where: { $0.role == "system" })?.content ?? ""
+            let systemText = prepared.messages.first(where: { $0.role == .system })?.content ?? ""
             let lastUser = prepared.messages.last?.content ?? ""
             try expect(
                 !systemText.contains("半枚印章") && !systemText.contains("客栈二楼"),
@@ -85,14 +85,12 @@ extension SelfCheck {
             let firstFold = ReFoldManager.apply(
                 history: longHistory,
                 boundary: ReFoldBoundary(boundaryTurnIndex: 0, stride: 4),
-                modelContextWindow: 32_000,
                 effectiveInputBudget: 2_000,
                 allowRestoreTool: false
             )
             let secondFold = ReFoldManager.apply(
                 history: longHistory,
                 boundary: firstFold.updatedBoundary,
-                modelContextWindow: 32_000,
                 effectiveInputBudget: 2_000,
                 allowRestoreTool: false
             )
@@ -228,7 +226,7 @@ extension SelfCheck {
                 enableTools: false
             )
             let anchoredTail = anchored.messages
-                .filter { $0.role != "system" }
+                .filter { $0.role != .system }
                 .map(\.content)
                 .joined(separator: "\n")
             try expect(
@@ -250,7 +248,7 @@ extension SelfCheck {
                 enableTools: false
             )
             let unanchoredTail = unanchored.messages
-                .filter { $0.role != "system" }
+                .filter { $0.role != .system }
                 .map(\.content)
                 .joined(separator: "\n")
             let tooLong = String(repeating: "长", count: ContextOrchestrator.maxTailPresetReinforcementChars + 1)
@@ -277,7 +275,7 @@ extension SelfCheck {
                 useOutOfBandTailInstruction: true
             )
             let outOfBandTail = outOfBand.messages
-                .filter { $0.role != "system" }
+                .filter { $0.role != .system }
                 .map(\.content)
                 .joined(separator: "\n")
             try expect(
@@ -302,7 +300,7 @@ extension SelfCheck {
                 instruction: "改得更克制",
                 settings: rewriteSettings
             )
-            let rewriteSystem = rewriteMessages.first(where: { $0.role == "system" })?.content ?? ""
+            let rewriteSystem = rewriteMessages.first(where: { $0.role == .system })?.content ?? ""
             try expect(
                 rewriteSystem.contains("REWRITE_GLOBAL_PRESET")
                     && rewriteSystem.contains("若全局预设规定了格式或流程，以全局预设为准")
@@ -341,7 +339,7 @@ extension SelfCheck {
                 enableTools: false
             )
             let suppressedTail = suppressed.messages
-                .filter { $0.role != "system" }
+                .filter { $0.role != .system }
                 .map(\.content)
                 .joined(separator: "\n")
             try expect(
@@ -371,7 +369,6 @@ extension SelfCheck {
             let plan = ReFoldManager.apply(
                 history: history,
                 boundary: ReFoldBoundary(boundaryTurnIndex: 0, stride: 3),
-                modelContextWindow: 32_000,
                 effectiveInputBudget: 1_024,
                 allowRestoreTool: false
             )
@@ -391,7 +388,6 @@ extension SelfCheck {
         // ReFold 统一 64K 窗口、小预算截顶、65% 滞回稳定期与完整 user 轮次对齐
         check("narrative.reFoldHorizonHysteresisAndTurnAlignment") {
             let horizon = ReFoldManager.adaptiveHorizonTokens(
-                modelContextWindow: 1_000_000,
                 effectiveInputBudget: 100_000
             )
             let lowWater = ReFoldManager.lowWaterTokens(for: horizon)
@@ -399,11 +395,9 @@ extension SelfCheck {
                 ReFoldManager.maxHistoryHorizonTokens == 64_000
                     && horizon == 64_000
                     && ReFoldManager.adaptiveHorizonTokens(
-                        modelContextWindow: 128_000,
                         effectiveInputBudget: 100_000
                     ) == 64_000
                     && ReFoldManager.adaptiveHorizonTokens(
-                        modelContextWindow: 1_000_000,
                         effectiveInputBudget: 24_000
                     ) == 24_000
                     && lowWater == 41_600,
@@ -420,7 +414,6 @@ extension SelfCheck {
             let firstFold = ReFoldManager.apply(
                 history: hysteresisHistory,
                 boundary: ReFoldBoundary(boundaryTurnIndex: 0, stride: stride),
-                modelContextWindow: 128_000,
                 effectiveInputBudget: 100_000,
                 allowRestoreTool: false
             )
@@ -435,7 +428,6 @@ extension SelfCheck {
             let secondFold = ReFoldManager.apply(
                 history: appendedHistory,
                 boundary: firstFold.updatedBoundary,
-                modelContextWindow: 128_000,
                 effectiveInputBudget: 100_000,
                 allowRestoreTool: false
             )
@@ -476,7 +468,6 @@ extension SelfCheck {
             let aligned = ReFoldManager.apply(
                 history: alignedHistory,
                 boundary: ReFoldBoundary(boundaryTurnIndex: 0, stride: stride),
-                modelContextWindow: 128_000,
                 effectiveInputBudget: 1_024,
                 allowRestoreTool: false
             )
@@ -484,7 +475,7 @@ extension SelfCheck {
                 aligned.updatedBoundary.boundaryTurnIndex == 6
                     && aligned.foldedTurnCount == 6
                     && aligned.messages.count > 1
-                    && aligned.messages[1].role == "user"
+                    && aligned.messages[1].role == .user
                     && aligned.messages[1].content.hasPrefix("最近一轮"),
                 "ReFold 边界应跳过孤立 assistant/tool，对齐到完整 user 轮次起点"
             )

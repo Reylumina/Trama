@@ -187,8 +187,8 @@ extension SelfCheck {
                 includeFacts: true
             )
             try expect(
-                stage1Payload.mapping.entityShortToReal.count == 20
-                    && stage1Payload.mapping.entityRealToShort[lin.id] != nil,
+                stage1Payload.mapping.entities.count == 20
+                    && stage1Payload.mapping.entities.shortID(for: lin.id) != nil,
                 "Stage 1 现有实体候选清单应严格收敛至 20 条以内并优先保留本段出场实体"
             )
 
@@ -244,9 +244,9 @@ extension SelfCheck {
                 activeEvents: events
             )
             try expect(
-                stage2Payload.mapping.entityShortToReal.count == 20
-                    && stage2Payload.mapping.eventShortToReal.count == 12
-                    && stage2Payload.mapping.eventRealToShort["evt_old_lin"] != nil,
+                stage2Payload.mapping.entities.count == 20
+                    && stage2Payload.mapping.events.count == 12
+                    && stage2Payload.mapping.events.shortID(for: "evt_old_lin") != nil,
                 "Stage 2 应控制实体上限为 20 且把命中本段实体与场景的早期进行中事件优先排入前 12"
             )
 
@@ -510,8 +510,8 @@ extension SelfCheck {
                 includeFacts: true
             )
             let extractUserPrompt = extractPayload.messages.map(\.content).joined(separator: "\n")
-            let linShort = extractPayload.mapping.entityRealToShort[lin.id] ?? ""
-            let goalShort = extractPayload.mapping.factRealToShort[goalFact.id] ?? ""
+            let linShort = extractPayload.mapping.entities.shortID(for: lin.id) ?? ""
+            let goalShort = extractPayload.mapping.facts.shortID(for: goalFact.id) ?? ""
             try expect(
                 extractUserPrompt.contains("外冷内热，谨慎克制")
                     && extractUserPrompt.contains("言简意赅，较少寒暄")
@@ -563,7 +563,7 @@ extension SelfCheck {
                 activeThreads: [],
                 activeEvents: []
             )
-            let liveGoalShort = liveDeltaPayload.mapping.factRealToShort[goalFact.id] ?? ""
+            let liveGoalShort = liveDeltaPayload.mapping.facts.shortID(for: goalFact.id) ?? ""
             let liveDeltaJSON = """
             {"new_entities":[],"facts":[{"entity_id":"E1","attribute":"action","value":"转身推门走了出去","quote":"转身推门走了出去"}],"negated_fact_ids":["\(liveGoalShort)"],"beliefs":[],"threads":[],"events":[]}
             """
@@ -602,8 +602,8 @@ extension SelfCheck {
                 pages: consolidationCandidates,
                 factsByEntity: factsByEntity
             )
-            let consolLinShort = consolPayload.mapping.entityRealToShort[bloatedLin.id] ?? ""
-            let consolGoalShort = consolPayload.mapping.factRealToShort[goalFact.id] ?? ""
+            let consolLinShort = consolPayload.mapping.entities.shortID(for: bloatedLin.id) ?? ""
+            let consolGoalShort = consolPayload.mapping.facts.shortID(for: goalFact.id) ?? ""
             let consolJSON = """
             {"entities":[{"id":"\(consolLinShort)","changed":true,"identity":"巡夜捕快","summary":"巡夜捕快。性格外冷内热。","voice_profile":"说话简短。"}],"negated_fact_ids":["\(consolGoalShort)"]}
             """
@@ -728,9 +728,8 @@ extension SelfCheck {
         check("narrative.stylePipelineCoherenceAndAntiDialogueBias") {
             let t0 = Date(timeIntervalSince1970: 1_797_000_000)
             try expect(
-                ReFoldManager.adaptiveHorizonTokens(modelContextWindow: 128_000, effectiveInputBudget: 100_000) == 64_000
-                    && ReFoldManager.adaptiveHorizonTokens(modelContextWindow: 1_000_000, effectiveInputBudget: 100_000) == 64_000
-                    && ReFoldManager.adaptiveHorizonTokens(modelContextWindow: 128_000, effectiveInputBudget: 24_000) == 24_000,
+                ReFoldManager.adaptiveHorizonTokens(effectiveInputBudget: 100_000) == 64_000
+                    && ReFoldManager.adaptiveHorizonTokens(effectiveInputBudget: 24_000) == 24_000,
                 "ReFold 活跃窗口应统一封顶 64K，较小有效输入预算直接截顶"
             )
 

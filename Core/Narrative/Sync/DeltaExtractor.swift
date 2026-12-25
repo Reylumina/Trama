@@ -1,19 +1,5 @@
 import Foundation
 
-enum DeltaParseError: Error, LocalizedError, Equatable {
-    case noJSON
-    case invalidStructure(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .noJSON:
-            return "模型响应中未找到有效 JSON 对象"
-        case .invalidStructure(let detail):
-            return "增量 JSON 结构无效：\(detail)"
-        }
-    }
-}
-
 /// 后台增量抽取判定的前一段叙事层级。
 enum SceneNarrativeLayer: String, Codable, Hashable {
     /// 同场客观正文的连续推进。
@@ -149,7 +135,7 @@ enum DeltaExtractor {
                         existingFactsByEntity: existingFactsByEntity,
                         existingBeliefsByCharacter: existingBeliefsByCharacter,
                         includeFacts: true,
-                        anchorLimit: 40
+                        anchorLimit: NarrativeConfig.EntityPromptQuota.entityAnchorCharacters
                     )
                 )
             }
@@ -166,11 +152,18 @@ enum DeltaExtractor {
                 lines.append(formatEventPromptLine(event: event, mapping: mapping, entityByID: entityByID))
             }
         }
-        let resolvedRefs = Array(recentResolvedEvents.prefix(4))
+        let resolvedRefs = Array(
+            recentResolvedEvents.prefix(NarrativeConfig.EntityPromptQuota.recentResolvedEvents)
+        )
         if !resolvedRefs.isEmpty {
             lines.append("【近期已完结事件（只读参考，若本段仅为余波或复盘，请勿重开为新事件）】")
             for event in resolvedRefs {
-                lines.append("- [已完结] \(event.title)" + (event.outcome.isEmpty ? "" : "｜结果：\(clippedText(event.outcome, limit: 48))"))
+                lines.append(
+                    "- [已完结] \(event.title)"
+                        + (event.outcome.isEmpty
+                            ? ""
+                            : "｜结果：\(clippedText(event.outcome, limit: NarrativeConfig.EntityPromptQuota.resolvedEventOutcomeCharacters))")
+                )
             }
         }
         appendExcerptLines(to: &lines, leadingContext: leadingContext, excerpt: excerpt, bodyTitle: "本段新增正文（仅从此处抽取变更）")
@@ -205,12 +198,12 @@ enum DeltaExtractor {
             activeEvents,
             in: scanContext,
             entityByID: entityByID,
-            limit: 12
+            limit: NarrativeConfig.EntityPromptQuota.activeEvents
         )
         let relevantBeliefs = collectRelevantBeliefs(
             for: prioritizedEntities,
             existingBeliefsByCharacter: existingBeliefsByCharacter,
-            perCharacterLimit: 4
+            perCharacterLimit: NarrativeConfig.EntityPromptQuota.beliefsPerCharacter
         )
         let mapping = EntityResolver.ExtractionIDMapping.build(
             entities: prioritizedEntities,
@@ -248,7 +241,7 @@ enum DeltaExtractor {
                         existingFactsByEntity: [:],
                         existingBeliefsByCharacter: existingBeliefsByCharacter,
                         includeFacts: false,
-                        anchorLimit: 36
+                        anchorLimit: NarrativeConfig.EntityPromptQuota.plotEntityAnchorCharacters
                     )
                 )
             }
@@ -259,11 +252,18 @@ enum DeltaExtractor {
                 lines.append(formatEventPromptLine(event: event, mapping: mapping, entityByID: entityByID))
             }
         }
-        let resolvedRefs = Array(recentResolvedEvents.prefix(4))
+        let resolvedRefs = Array(
+            recentResolvedEvents.prefix(NarrativeConfig.EntityPromptQuota.recentResolvedEvents)
+        )
         if !resolvedRefs.isEmpty {
             lines.append("【近期已完结事件（只读参考，若本段仅为余波或复盘，请勿重开为新事件）】")
             for event in resolvedRefs {
-                lines.append("- [已完结] \(event.title)" + (event.outcome.isEmpty ? "" : "｜结果：\(clippedText(event.outcome, limit: 48))"))
+                lines.append(
+                    "- [已完结] \(event.title)"
+                        + (event.outcome.isEmpty
+                            ? ""
+                            : "｜结果：\(clippedText(event.outcome, limit: NarrativeConfig.EntityPromptQuota.resolvedEventOutcomeCharacters))")
+                )
             }
         }
         if !sortedThreads.isEmpty {
@@ -561,7 +561,7 @@ enum DeltaExtractor {
         anchorLimit: Int
     ) -> [String] {
         var lines: [String] = []
-        let shortID = mapping.entityRealToShort[entity.id] ?? entity.id
+        let shortID = mapping.entities.shortID(for: entity.id) ?? entity.id
         let aliasText = entity.aliases.isEmpty
             ? ""
             : "（别名：" + entity.aliases.joined(separator: "、") + "）"
@@ -579,10 +579,10 @@ enum DeltaExtractor {
                     if lhs.attribute != rhs.attribute { return lhs.attribute < rhs.attribute }
                     return lhs.id < rhs.id
                 }
-                .prefix(6)
+                .prefix(NarrativeConfig.EntityPromptQuota.deltaFactsPerEntity)
             if !entityFacts.isEmpty {
                 let factTokens = entityFacts.map { fact in
-                    let fShort = mapping.factRealToShort[fact.id] ?? fact.id
+                    let fShort = mapping.facts.shortID(for: fact.id) ?? fact.id
                     return "\(fShort)[\(fact.attribute)]=\(fact.value)"
                 }
                 lines.append("  当前近况：" + factTokens.joined(separator: "；"))
@@ -592,11 +592,11 @@ enum DeltaExtractor {
         if entity.kind == .character {
             let entityBeliefs = sortedActiveBeliefs(
                 existingBeliefsByCharacter[entity.id] ?? [],
-                limit: 4
+                limit: NarrativeConfig.EntityPromptQuota.beliefsPerCharacter
             )
             if !entityBeliefs.isEmpty {
                 let beliefTokens = entityBeliefs.map { belief in
-                    let bShort = mapping.beliefRealToShort[belief.id] ?? belief.id
+                    let bShort = mapping.beliefs.shortID(for: belief.id) ?? belief.id
                     let tag = belief.knowsSecret ? "已知情" : "盲区/误认"
                     return "\(bShort)[\(belief.topic)]=\(belief.believedTruth)（\(tag)）"
                 }
@@ -610,7 +610,7 @@ enum DeltaExtractor {
         thread: ProspectiveThread,
         mapping: EntityResolver.ExtractionIDMapping
     ) -> String {
-        let shortID = mapping.threadRealToShort[thread.id] ?? thread.id
+        let shortID = mapping.threads.shortID(for: thread.id) ?? thread.id
         var detailParts: [String] = []
         let cue = thread.activationCue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cue.isEmpty {
@@ -618,7 +618,9 @@ enum DeltaExtractor {
         }
         if let quoteRaw = thread.evidenceAnchors.last?.quote.trimmingCharacters(in: .whitespacesAndNewlines),
            !quoteRaw.isEmpty {
-            detailParts.append("埋设依据：\(clippedText(quoteRaw, limit: 40))")
+            detailParts.append(
+                "埋设依据：\(clippedText(quoteRaw, limit: NarrativeConfig.EntityPromptQuota.threadEvidenceCharacters))"
+            )
         }
         let suffix = detailParts.isEmpty ? "" : "（" + detailParts.joined(separator: "；") + "）"
         return "- \(shortID) [\(thread.state.rawValue)/\(thread.recurrence.rawValue)]: \(thread.goal)\(suffix)"
@@ -629,7 +631,7 @@ enum DeltaExtractor {
         mapping: EntityResolver.ExtractionIDMapping,
         entityByID: [String: EntityPage]
     ) -> String {
-        let shortID = mapping.eventRealToShort[event.id] ?? event.id
+        let shortID = mapping.events.shortID(for: event.id) ?? event.id
         var header = "- \(shortID)"
         let cleanArc = event.arcTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanArc.isEmpty { header += " [\(cleanArc)]" }

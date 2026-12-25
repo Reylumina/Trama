@@ -218,7 +218,7 @@ extension MusePromptBuilder {
     static func mergeConsecutiveNonSystemRoles(_ messages: [LLMMessage]) -> [LLMMessage] {
         var result: [LLMMessage] = []
         for message in messages {
-            guard message.role != "system",
+            guard message.role != .system,
                   var last = result.last,
                   last.role == message.role,
                   message.toolCalls == nil,

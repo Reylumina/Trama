@@ -4,9 +4,7 @@ import Foundation
 /// 为低延迟检索和实体回溯提供精确 UTF-16 锚点补充。
 enum AnchorExtractor {
 
-    private static let timeRegex = try? NSRegularExpression(
-        pattern: "第[零一二三四五六七八九十百千万0-9]+[章回节卷幕]"
-    )
+    private static let timeRegex = try? Regex("第[零一二三四五六七八九十百千万0-9]+[章回节卷幕]")
 
     static func extract(
         from text: String,
@@ -76,15 +74,16 @@ enum AnchorExtractor {
             }
         }
 
-        let fullRange = NSRange(location: 0, length: nsText.length)
         if let timeRegex {
-            for match in timeRegex.matches(in: text, range: fullRange) {
-                let surface = nsText.substring(with: match.range)
-                let context = surroundingClause(in: nsText, around: match.range)
+            for match in text.matches(of: timeRegex) {
+                let range = match.range
+                let surface = String(text[range])
+                let nsRange = NSRange(range, in: text)
+                let context = surroundingClause(in: nsText, around: nsRange)
                 let span = TextSpanAnchor.make(
                     pageIndex: pageIndex,
-                    utf16Start: baseUTF16Offset + match.range.location,
-                    utf16Length: match.range.length,
+                    utf16Start: baseUTF16Offset + nsRange.location,
+                    utf16Length: nsRange.length,
                     quote: surface,
                     paragraphText: context
                 )
@@ -114,7 +113,6 @@ enum AnchorExtractor {
     static func rebuildIndex(
         fromPages pages: [String],
         knownEntities: [EntityPage],
-        pageSize: Int = FileStore.bodyPageSize,
         previousVersion: UInt64 = 0
     ) -> AnchorIndex {
         var allAnchors: [MechanicalAnchor] = []

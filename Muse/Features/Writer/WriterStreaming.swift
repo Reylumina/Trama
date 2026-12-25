@@ -30,7 +30,8 @@ extension WriterController {
             tools: prepared.tools.isEmpty ? nil : prepared.tools,
             ephemeralTailInstruction: prepared.ephemeralTailInstruction,
             promptCacheKey: prepared.promptCacheKey,
-            extendedCacheTTL: true
+            extendedCacheTTL: true,
+            hasContinuationTailTuple: prepared.hasContinuationTailTuple
         )
 
         // 记录本次实际发出的提示词，供「提示词回看」。

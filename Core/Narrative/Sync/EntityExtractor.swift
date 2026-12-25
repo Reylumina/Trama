@@ -73,7 +73,7 @@ enum EntityExtractor {
         2. 严禁跨分类复用同名档案（如同名地点与势力须分别建档）。
         3. 严禁把无归属泛称或临时称谓（如「师父」「掌柜」「小二」「侍卫」「黑衣人」「少年」「老者」「哥哥」「医生」「警官」「路人」）单独建档或写入任何实体的 `aliases`。
         4. 本段新出现且有明确专名的重要实体可新建档案（`id` 留空，`"changed": true`），内容必须严格依据「本段待提取正文」，不得重复新建仅出现在只读前情中的实体，也不得臆造。
-        5. `summary` 控制在 1 至 3 句凝练概括（不超过 180 字）；非 `character` 分类禁止填写 `voice_profile`。
+        5. `summary` 控制在 1 至 3 句凝练概括（不超过 \(NarrativeConfig.EntityFieldLimit.summary) 字）；非 `character` 分类禁止填写 `voice_profile`。
         6. 若某类无新增或变化，对应数组返回 `[]`。
         \(factsInstruction)
         """
@@ -146,7 +146,7 @@ enum EntityExtractor {
                 let factCount = factsByEntity[page.id]?.count ?? 0
                 return touches >= NarrativeConfig.Consolidation.minTouchCount
                     || factCount >= NarrativeConfig.Consolidation.minFactCount
-                    || page.summary.count > NarrativeConfig.Consolidation.summaryTriggerLength
+                    || page.summary.count > NarrativeConfig.EntityFieldLimit.summary
                     || EntityResolver.hasDuplicateSentencesAcrossFields(in: page)
             }
             .sorted { lhs, rhs in
@@ -237,7 +237,7 @@ enum EntityExtractor {
         mapping: EntityResolver.ExtractionIDMapping,
         factLimit: Int = 8
     ) -> [String] {
-        let shortID = mapping.entityRealToShort[page.id] ?? page.id
+        let shortID = mapping.entities.shortID(for: page.id) ?? page.id
         let aliasText = page.aliases.isEmpty ? "" : "（别名：\(page.aliases.joined(separator: "、"))）"
         var lines = ["- \(shortID) | [\(page.kind.rawValue)] \(page.name)\(aliasText)"]
         let cleanIdentity = page.identity.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -265,7 +265,7 @@ enum EntityExtractor {
             }
         if !activeFacts.isEmpty {
             let factTokens = activeFacts.prefix(max(0, factLimit)).map { fact in
-                let fShort = mapping.factRealToShort[fact.id] ?? fact.id
+                let fShort = mapping.facts.shortID(for: fact.id) ?? fact.id
                 return "\(fShort)[\(fact.attribute)]=\(fact.value)"
             }
             lines.append("  当前近况：" + factTokens.joined(separator: "；"))

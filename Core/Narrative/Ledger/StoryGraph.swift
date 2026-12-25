@@ -24,10 +24,29 @@ enum StoryGraphError: Error, LocalizedError, Equatable {
     }
 }
 
-/// 剧情时间线节点：记录父节点、正文位置、状态增量与原地修订。
+/// 剧情节点来源：区分根节点、作者采纳正文、手稿增量同步与待写规划节拍。
+enum PlotNodeOrigin: String, Codable, Hashable {
+    case root
+    case userCommit
+    case manuscriptSync
+    case planned
+
+    static func inferred(
+        id: String,
+        parentID: String?,
+        manuscriptAnchor: TextSpanAnchor?
+    ) -> PlotNodeOrigin {
+        if id.hasPrefix("sync_") { return .manuscriptSync }
+        if parentID == nil { return .root }
+        return manuscriptAnchor == nil ? .planned : .userCommit
+    }
+}
+
+/// 剧情时间线节点：记录父节点、来源、正文位置、状态增量与原地修订。
 struct PlotNode: Identifiable, Codable, Hashable {
     var id: String
     var parentID: String?
+    var origin: PlotNodeOrigin
     var summary: String
     var manuscriptAnchor: TextSpanAnchor?
     var sourceMessageID: String?
@@ -35,9 +54,22 @@ struct PlotNode: Identifiable, Codable, Hashable {
     var amendments: [PlotNodeDelta]
     var createdAt: Date
 
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case parentID
+        case origin
+        case summary
+        case manuscriptAnchor
+        case sourceMessageID
+        case delta
+        case amendments
+        case createdAt
+    }
+
     init(
         id: String = UUID().uuidString,
         parentID: String? = nil,
+        origin: PlotNodeOrigin? = nil,
         summary: String = "",
         manuscriptAnchor: TextSpanAnchor? = nil,
         sourceMessageID: String? = nil,
@@ -47,6 +79,11 @@ struct PlotNode: Identifiable, Codable, Hashable {
     ) {
         self.id = id
         self.parentID = parentID
+        self.origin = origin ?? PlotNodeOrigin.inferred(
+            id: id,
+            parentID: parentID,
+            manuscriptAnchor: manuscriptAnchor
+        )
         self.summary = summary
         self.manuscriptAnchor = manuscriptAnchor
         self.sourceMessageID = sourceMessageID
@@ -54,28 +91,42 @@ struct PlotNode: Identifiable, Codable, Hashable {
         self.amendments = amendments
         self.createdAt = createdAt
     }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedID = try c.decode(String.self, forKey: .id)
+        let decodedParentID = try c.decodeIfPresent(String.self, forKey: .parentID)
+        let decodedAnchor = try c.decodeIfPresent(TextSpanAnchor.self, forKey: .manuscriptAnchor)
+        let decodedOrigin = try c.decodeIfPresent(PlotNodeOrigin.self, forKey: .origin)
+            ?? PlotNodeOrigin.inferred(
+                id: decodedID,
+                parentID: decodedParentID,
+                manuscriptAnchor: decodedAnchor
+            )
+        let decodedSummary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        let decodedSourceMessageID = try c.decodeIfPresent(String.self, forKey: .sourceMessageID)
+        let decodedDelta = try c.decodeIfPresent(PlotNodeDelta.self, forKey: .delta) ?? PlotNodeDelta()
+        let decodedAmendments = try c.decodeIfPresent([PlotNodeDelta].self, forKey: .amendments) ?? []
+        let decodedCreatedAt = try c.decode(Date.self, forKey: .createdAt)
+        self.init(
+            id: decodedID,
+            parentID: decodedParentID,
+            origin: decodedOrigin,
+            summary: decodedSummary,
+            manuscriptAnchor: decodedAnchor,
+            sourceMessageID: decodedSourceMessageID,
+            delta: decodedDelta,
+            amendments: decodedAmendments,
+            createdAt: decodedCreatedAt
+        )
+    }
 }
 
 /// 线性剧情时间线：按父指针顺序重放情节节点与原地修订。
 struct StoryGraph: Codable, Hashable {
-    private enum CodingKeys: String, CodingKey {
-        case rootNodeID
-        case headNodeID
-        case nodes
-    }
-
-    var rootNodeID: String {
-        didSet { topologyRevision &+= 1 }
-    }
-    var headNodeID: String {
-        didSet { topologyRevision &+= 1 }
-    }
-    var nodes: [String: PlotNode] {
-        didSet { topologyRevision &+= 1 }
-    }
-
-    private(set) var lineageID = UUID()
-    private(set) var topologyRevision: UInt64 = 0
+    var rootNodeID: String
+    var headNodeID: String
+    var nodes: [String: PlotNode]
 
     init(
         rootNodeID: String,
@@ -85,18 +136,6 @@ struct StoryGraph: Codable, Hashable {
         self.rootNodeID = rootNodeID
         self.headNodeID = headNodeID
         self.nodes = nodes
-    }
-
-    static func == (lhs: StoryGraph, rhs: StoryGraph) -> Bool {
-        lhs.rootNodeID == rhs.rootNodeID
-            && lhs.headNodeID == rhs.headNodeID
-            && lhs.nodes == rhs.nodes
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(rootNodeID)
-        hasher.combine(headNodeID)
-        hasher.combine(nodes)
     }
 
     static func makeInitial(
@@ -109,6 +148,7 @@ struct StoryGraph: Codable, Hashable {
         let root = PlotNode(
             id: rootID,
             parentID: nil,
+            origin: .root,
             summary: summary,
             manuscriptAnchor: manuscriptAnchor,
             sourceMessageID: nil,
@@ -273,14 +313,25 @@ struct StoryGraph: Codable, Hashable {
     func plannedBeatSummary(at targetNodeID: String? = nil) -> String? {
         let targetID = targetNodeID ?? headNodeID
         guard let node = nodes[targetID],
+              node.origin == .planned,
               node.id != rootNodeID,
-              !node.id.hasPrefix("sync_"),
               node.manuscriptAnchor == nil else {
             return nil
         }
         let cleanSummary = node.summary.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanSummary.isEmpty, cleanSummary != "初始节点" else { return nil }
         return cleanSummary
+    }
+
+    /// 生成从根节点到目标节点的线性深度索引，供记忆审计定位事实与认知的新旧关系。
+    func nodeDepthByID(to targetNodeID: String? = nil) -> [String: Int] {
+        guard let ordered = try? lineage(to: targetNodeID ?? headNodeID) else { return [:] }
+        var depths: [String: Int] = [:]
+        depths.reserveCapacity(ordered.count)
+        for (index, node) in ordered.enumerated() {
+            depths[node.id] = index
+        }
+        return depths
     }
 
     /// 沿线性时间线提取目标节拍的祖先脉络摘要。

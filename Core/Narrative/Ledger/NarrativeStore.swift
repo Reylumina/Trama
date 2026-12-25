@@ -46,6 +46,15 @@ enum NarrativeProjectLock {
             return next
         }
     }
+
+    static func remove(projectID: String) {
+        locks.withLock { registry in
+            registry.removeValue(forKey: projectID)
+        }
+        writeTokens.withLock { tokens in
+            tokens.removeValue(forKey: projectID)
+        }
+    }
 }
 
 struct NarrativeStore {
@@ -65,13 +74,6 @@ struct NarrativeStore {
         case keyUnavailable
         case corrupted
         case loaded(NarrativeState)
-    }
-
-    private enum EncryptedFileState {
-        case missing
-        case loaded(Data)
-        case keyUnavailable
-        case corrupted
     }
 
     private enum DecodedFileState<T> {
@@ -120,31 +122,6 @@ struct NarrativeStore {
     struct PyramidBundle: Codable {
         var pyramid: NarrativePyramid
         var anchorIndex: AnchorIndex
-    }
-
-    struct LedgerBundle: Codable {
-        var headNodeID: String?
-        var activeFacts: [String: WorldFactEvent]
-        var epistemicBeliefs: [String: EpistemicBelief]
-        var threads: [String: ProspectiveThread]
-        var episodicEvents: [String: EpisodicEvent]
-        var conflictWarnings: [StateConflictWarning]
-
-        init(
-            headNodeID: String? = nil,
-            activeFacts: [String: WorldFactEvent] = [:],
-            epistemicBeliefs: [String: EpistemicBelief] = [:],
-            threads: [String: ProspectiveThread] = [:],
-            episodicEvents: [String: EpisodicEvent] = [:],
-            conflictWarnings: [StateConflictWarning] = []
-        ) {
-            self.headNodeID = headNodeID
-            self.activeFacts = activeFacts
-            self.epistemicBeliefs = epistemicBeliefs
-            self.threads = threads
-            self.episodicEvents = episodicEvents
-            self.conflictWarnings = conflictWarnings
-        }
     }
 
     static func makeEncoder() -> JSONEncoder {
@@ -239,12 +216,12 @@ struct NarrativeStore {
     private func loadWorkspaceStateUnlocked(projectID: String) -> LoadState {
         let decoder = Self.makeDecoder()
         let manifestData: Data
-        switch readEncryptedFile(manifestURL(projectID)) {
+        switch fileStore.readEncryptedResult(manifestURL(projectID)) {
         case .missing:
             return .missing
         case .keyUnavailable:
             return .keyUnavailable
-        case .corrupted:
+        case .unreadable:
             return .corrupted
         case .loaded(let data):
             manifestData = data
@@ -328,27 +305,27 @@ struct NarrativeStore {
         projectID: String,
         decoder: JSONDecoder
     ) -> LedgerHydrationResult {
-        switch readEncryptedFile(ledgersURL(projectID)) {
+        switch fileStore.readEncryptedResult(ledgersURL(projectID)) {
         case .missing:
             workspace.hasLiveLedgers = true
             workspace.realignLedgersToHead()
             return .ok
         case .keyUnavailable:
             return .keyUnavailable
-        case .corrupted:
+        case .unreadable:
             return .corrupted
         case .loaded(let ledgerData):
-            guard let ledgers = try? decoder.decode(LedgerBundle.self, from: ledgerData) else {
+            guard let ledger = try? decoder.decode(NarrativeLedger.self, from: ledgerData) else {
                 return .corrupted
             }
-            workspace.activeFacts = ledgers.activeFacts
-            workspace.epistemicBeliefs = ledgers.epistemicBeliefs
-            workspace.threads = ledgers.threads
-            workspace.episodicEvents = ledgers.episodicEvents
-            workspace.conflictWarnings = ledgers.conflictWarnings
+            workspace.activeFacts = ledger.activeFacts
+            workspace.epistemicBeliefs = ledger.epistemicBeliefs
+            workspace.threads = ledger.threads
+            workspace.episodicEvents = ledger.episodicEvents
+            workspace.conflictWarnings = ledger.conflictWarnings
             workspace.hasLiveLedgers = true
             // 崩溃恢复自愈：若 headNodeID 已推进而 ledgers.json 未同步落盘，自动从剧情图重放对齐。
-            if ledgers.headNodeID != workspace.storyGraph.headNodeID {
+            if ledger.headNodeID != workspace.storyGraph.headNodeID {
                 workspace.realignLedgersToHead()
             }
             return .ok
@@ -384,34 +361,12 @@ struct NarrativeStore {
         }
     }
 
-    private func readEncryptedFile(_ url: URL) -> EncryptedFileState {
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            return .missing
-        }
-        guard let fileData = try? Data(contentsOf: url) else {
-            return .corrupted
-        }
-        if PayloadCipher.isEncrypted(fileData) {
-            do {
-                return .loaded(try PayloadCipher.open(fileData))
-            } catch PayloadCipherError.keyUnavailable {
-                return .keyUnavailable
-            } catch {
-                return .corrupted
-            }
-        }
-        if let sealed = try? PayloadCipher.seal(fileData) {
-            try? fileStore.write(sealed, to: url)
-        }
-        return .loaded(fileData)
-    }
-
     private func readDecodedState<T: Decodable>(
         _ url: URL,
         as type: T.Type,
         decoder: JSONDecoder
     ) -> DecodedFileState<T> {
-        switch readEncryptedFile(url) {
+        switch fileStore.readEncryptedResult(url) {
         case .loaded(let data):
             guard let decoded = try? decoder.decode(T.self, from: data) else {
                 return .corrupted
@@ -419,13 +374,13 @@ struct NarrativeStore {
             return .loaded(decoded)
         case .keyUnavailable:
             return .keyUnavailable
-        case .missing, .corrupted:
+        case .missing, .unreadable:
             return .corrupted
         }
     }
 
     private func readDecoded<T: Decodable>(_ url: URL, decoder: JSONDecoder) -> T? {
-        guard case .loaded(let data) = readEncryptedFile(url) else {
+        guard case .loaded(let data) = fileStore.readEncryptedResult(url) else {
             return nil
         }
         return try? decoder.decode(T.self, from: data)

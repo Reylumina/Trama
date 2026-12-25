@@ -1,5 +1,4 @@
 import Foundation
-import UIKit
 
 /// 双端共用的流式输出、缓冲节流、后台保活与收尾状态机。
 @MainActor
@@ -272,32 +271,26 @@ extension WriterController {
 
     /// 进入后台后向系统申请额外执行时间；生成结束或过期时归还。
     func beginBackgroundTask() {
-        guard backgroundTask == .invalid else { return }
-        backgroundTask = UIApplication.shared.beginBackgroundTask(
-            withName: "Generate"
-        ) { [weak self] in
-            // UIKit 在主线程同步调用过期回调，返回前必须同步归还 backgroundTask。
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if self.isGenerating {
-                    self.backgroundExpired = true
-                    if let activeSession = self.activeStreamingSession,
-                       let messageID = self.streamingMessageID {
-                        self.persistPendingDelta(session: activeSession, messageID: messageID)
-                        activeSession.markInterrupted(messageID)
-                        activeSession.saveNow()
-                    }
-                    self.stop()
+        guard backgroundLease == nil else { return }
+        backgroundLease = BackgroundExecution.begin("Generate") { [weak self] in
+            guard let self else { return }
+            if self.isGenerating {
+                self.backgroundExpired = true
+                if let activeSession = self.activeStreamingSession,
+                   let messageID = self.streamingMessageID {
+                    self.persistPendingDelta(session: activeSession, messageID: messageID)
+                    activeSession.markInterrupted(messageID)
+                    activeSession.saveNow()
                 }
-                self.endBackgroundTask()
+                self.stop()
             }
+            self.endBackgroundTask()
         }
     }
 
     func endBackgroundTask() {
-        guard backgroundTask != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(backgroundTask)
-        backgroundTask = .invalid
+        backgroundLease?.end()
+        backgroundLease = nil
     }
 
     // MARK: - 收尾

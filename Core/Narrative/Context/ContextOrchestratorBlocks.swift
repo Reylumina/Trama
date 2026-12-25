@@ -1,5 +1,38 @@
 import Foundation
 
+/// 尾部正文的因果截断与活跃窗口切片。
+struct TailSlice {
+    let causalPrefix: String
+    let causalCutoff: Int?
+    let tailText: String
+}
+
+/// 词法预检所需的场景与预算参数。
+struct LexicalPrefetchRequest {
+    let onStageEntityIDs: Set<String>
+    let povCharacterID: String?
+    let sceneBoundaryOffset: Int?
+    let inputBudget: Int
+    let enableTools: Bool
+    let bm25Index: ManuscriptIndex.IncrementalBM25Index?
+}
+
+private struct ExcerptRecallQuery {
+    let onStageNames: [String]
+    let domainTerms: Set<String>
+    let cleanInstruction: String
+    let tailText: String
+    let causalPrefix: String
+    let causalCutoff: Int?
+    let bm25Index: ManuscriptIndex.IncrementalBM25Index?
+}
+
+private struct ExcerptRecallLimits {
+    let minOffset: Int
+    let maxExcerpts: Int
+    let recallBudget: Int
+}
+
 extension ContextOrchestrator {
 
     static func buildFrozenSystemPrefix(
@@ -10,95 +43,15 @@ extension ContextOrchestrator {
         preservedStyle: StyleDistillation,
         alwaysOnLorePages: [EntityPage] = []
     ) -> String {
-        var sections: [String] = []
-
-        let preset = globalPreset.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !preset.isEmpty {
-            sections.append(preset)
-        }
-
-        for skill in skills {
-            if let block = renderedSkillBlock(skill, hasGlobalPreset: !preset.isEmpty) {
-                sections.append(block)
-            }
-        }
-
-        let flavor = aiFlavorRules.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !flavor.isEmpty {
-            sections.append(
-                PromptLibrary.render(PromptLibrary.stylePreferenceTemplate, [
-                    "aiFlavorRules": flavor,
-                ])
-            )
-        }
-
-        for universe in universes where universe.enabled {
-            let cleanTitle = universe.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanBody = universe.body.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleanTitle.isEmpty || !cleanBody.isEmpty else { continue }
-            sections.append(
-                PromptLibrary.render(PromptLibrary.universeBlockTemplate, [
-                    "宇宙名": cleanTitle.isEmpty ? "共享世界书" : cleanTitle,
-                    "内容": cleanBody,
-                ])
-            )
-        }
-
-        let template = preservedStyle.styleTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !template.isEmpty {
-            sections.append(
-                PromptLibrary.render(PromptLibrary.imitationTemplateBlockTemplate, [
-                    "仿写模板正文": template,
-                ])
-            )
-        }
-
-        let activeAlwaysLore = alwaysOnLorePages
-            .filter { $0.enabled && $0.kind == .lore && $0.activationMode == .always }
-            .sorted { lhs, rhs in
-                if lhs.name != rhs.name { return lhs.name < rhs.name }
-                return lhs.id < rhs.id
-            }
-        if !activeAlwaysLore.isEmpty {
-            var loreLines = ["【常驻世界观】"]
-            for page in activeAlwaysLore.prefix(24) {
-                var loreParts: [String] = []
-                let cleanIdentity = page.identity.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !cleanIdentity.isEmpty { loreParts.append("类别：\(cleanIdentity)") }
-                let cleanSummary = page.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !cleanSummary.isEmpty { loreParts.append(cleanSummary) }
-                if !page.hardBoundaries.isEmpty {
-                    loreParts.append("规则：\(page.hardBoundaries.joined(separator: "；"))")
-                }
-                if loreParts.isEmpty {
-                    loreLines.append("- \(page.name)")
-                } else {
-                    loreLines.append("- \(page.name)：" + loreParts.joined(separator: "｜"))
-                }
-            }
-            sections.append(loreLines.joined(separator: "\n"))
-        }
-
-        return sections.joined(separator: "\n\n")
-    }
-
-    static func renderedSkillBlock(_ skill: Skill, hasGlobalPreset: Bool) -> String? {
-        guard skill.enabled,
-              !skill.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { return nil }
-        let content: String
-        if hasGlobalPreset, skill.id == Skill.builtinFreeWritingAgent.id {
-            content = skill.content.replacingOccurrences(
-                of: "不输出没有帮助的固定流程或工作清单",
-                with: "若全局预设规定了格式或流程，以全局预设为准"
-            )
-        } else {
-            content = skill.content
-        }
-        return PromptLibrary.render(PromptLibrary.skillBlockTemplate, [
-            "技能名": skill.name,
-            "技能内容": content,
-        ])
+        let blocks = PromptComposer.tierZeroBlocks(
+            globalPreset: globalPreset,
+            skills: skills,
+            aiFlavorRules: aiFlavorRules,
+            universes: universes,
+            imitationTemplate: preservedStyle.styleTemplate,
+            alwaysOnLorePages: alwaysOnLorePages
+        )
+        return PromptComposer.systemPrompt(from: blocks)
     }
 
     static func buildTailPresetReinforcement(globalPreset: String) -> String {
@@ -115,7 +68,7 @@ extension ContextOrchestrator {
         sceneBoundaryOffset: Int? = nil,
         tailTier: ManuscriptTailTier,
         tailCodePointLimitOverride: Int? = nil
-    ) -> (causalPrefix: String, causalCutoff: Int?, tailText: String) {
+    ) -> TailSlice {
         let nsManuscript = manuscript as NSString
         let causalPrefix: String
         let causalCutoff: Int?
@@ -124,11 +77,9 @@ extension ContextOrchestrator {
                 causalPrefix = ""
                 causalCutoff = 0
             } else {
-                let safeAnchor = anchor < nsManuscript.length
-                    ? nsManuscript.rangeOfComposedCharacterSequence(at: anchor).location
-                    : anchor
-                causalPrefix = nsManuscript.substring(to: safeAnchor)
-                causalCutoff = safeAnchor
+                let sliced = UTF16Boundary.safePrefix(nsManuscript, upTo: anchor)
+                causalPrefix = sliced.text
+                causalCutoff = sliced.offset
             }
         } else {
             causalPrefix = manuscript
@@ -140,149 +91,139 @@ extension ContextOrchestrator {
             if boundary >= nsPrefix.length {
                 activeSceneText = ""
             } else {
-                let safeStart = nsPrefix.rangeOfComposedCharacterSequence(at: boundary).location
-                activeSceneText = nsPrefix.substring(from: safeStart)
+                activeSceneText = UTF16Boundary.safeSuffix(nsPrefix, from: boundary).text
             }
         } else {
             activeSceneText = causalPrefix
         }
         let limit = max(1, tailCodePointLimitOverride ?? tailTier.rawValue)
         let tailText = activeSceneText.isEmpty ? "" : PromptComposer.codePointTail(activeSceneText, limit: limit)
-        return (causalPrefix, causalCutoff, tailText)
-    }
-
-    struct LexicalPrefetchInput {
-        let workspace: NarrativeState
-        let state: NarrativeSnapshot
-        let onStageEntityIDs: Set<String>
-        let povCharacterID: String?
-        let causalPrefix: String
-        let tailText: String
-        let scanText: String
-        let cleanInstruction: String
-        let causalCutoff: Int?
-        let sceneBoundaryOffset: Int?
-        let inputBudget: Int
-        let enableTools: Bool
-        let bm25Index: ManuscriptIndex.IncrementalBM25Index?
-    }
-
-    private struct ExcerptRecallOptions {
-        let onStageNames: [String]
-        let domainTerms: Set<String>
-        let minOffset: Int
-        let maxExcerpts: Int
-        let recallBudget: Int
-        let povBlindSpots: [EpistemicBelief]
+        return TailSlice(
+            causalPrefix: causalPrefix,
+            causalCutoff: causalCutoff,
+            tailText: tailText
+        )
     }
 
     static func buildLexicalPrefetchSection(
-        _ input: LexicalPrefetchInput
+        workspace: NarrativeState,
+        state: NarrativeSnapshot,
+        tailSlice: TailSlice,
+        scanText: String,
+        cleanInstruction: String,
+        request: LexicalPrefetchRequest
     ) -> (section: String?, usedFallbackBM25: Bool) {
-        let onStageNames = input.onStageEntityIDs.compactMap { input.state.entityPages[$0]?.name }
-        let maxExcerpts = input.enableTools ? 1 : 2
-        let maxAnchors = input.enableTools ? 3 : 4
-        let recallBudget = input.enableTools
-            ? min(220, max(120, input.inputBudget / 16))
-            : min(480, max(180, input.inputBudget / 10))
+        let onStageNames = request.onStageEntityIDs.compactMap { state.entityPages[$0]?.name }
+        let maxExcerpts = request.enableTools ? 1 : 2
+        let maxAnchors = request.enableTools ? 3 : 4
+        let recallBudget = request.enableTools
+            ? min(220, max(120, request.inputBudget / 16))
+            : min(480, max(180, request.inputBudget / 10))
         // 换场边界激活时仅允许检索本场起点的正文，避免前场高刺激原文回流（前情交由档案与摘要承接）。
         let minOffset: Int
-        if let boundary = input.sceneBoundaryOffset, boundary > 0 {
-            minOffset = input.causalCutoff.map { min(boundary, $0) } ?? boundary
+        if let boundary = request.sceneBoundaryOffset, boundary > 0 {
+            minOffset = tailSlice.causalCutoff.map { min(boundary, $0) } ?? boundary
         } else {
             minOffset = 0
         }
 
-        let domainTerms = input.state.domainTerms()
-        let povBlindSpots: [EpistemicBelief] = input.povCharacterID.map {
-            input.state.beliefs(for: $0).filter { !$0.knowsSecret }
-        } ?? []
-
+        let domainTerms = state.domainTerms()
+        let povFilter = POVBlindSpotFilter(
+            povCharacterID: request.povCharacterID,
+            state: state
+        )
+        let query = ExcerptRecallQuery(
+            onStageNames: onStageNames,
+            domainTerms: domainTerms,
+            cleanInstruction: cleanInstruction,
+            tailText: tailSlice.tailText,
+            causalPrefix: tailSlice.causalPrefix,
+            causalCutoff: tailSlice.causalCutoff,
+            bm25Index: request.bm25Index
+        )
+        let limits = ExcerptRecallLimits(
+            minOffset: minOffset,
+            maxExcerpts: maxExcerpts,
+            recallBudget: recallBudget
+        )
         let excerpts = recallFilteredExcerpts(
-            input,
-            options: ExcerptRecallOptions(
-                onStageNames: onStageNames,
-                domainTerms: domainTerms,
-                minOffset: minOffset,
-                maxExcerpts: maxExcerpts,
-                recallBudget: recallBudget,
-                povBlindSpots: povBlindSpots
-            )
+            query: query,
+            limits: limits,
+            povFilter: povFilter
         )
         let anchorHits = selectAnchorHits(
-            anchorIndex: input.workspace.anchorIndex,
-            anchorQuery: input.cleanInstruction.isEmpty ? input.scanText : input.cleanInstruction,
-            cleanInstruction: input.cleanInstruction,
+            anchorIndex: workspace.anchorIndex,
+            anchorQuery: cleanInstruction.isEmpty ? scanText : cleanInstruction,
+            cleanInstruction: cleanInstruction,
             onStageNames: onStageNames,
-            tailText: input.tailText,
-            causalCutoff: input.causalCutoff,
+            tailText: tailSlice.tailText,
+            causalCutoff: tailSlice.causalCutoff,
             minOffset: minOffset,
             maxAnchors: maxAnchors,
-            povBlindSpots: povBlindSpots
+            povFilter: povFilter
         )
 
         let lines = renderLexicalPrefetchLines(
             excerpts: excerpts,
             anchorHits: anchorHits,
-            state: input.state,
-            onStageEntityIDs: input.onStageEntityIDs,
-            povCharacterID: input.povCharacterID,
-            cleanInstruction: input.cleanInstruction,
-            tailText: input.tailText,
+            state: state,
+            onStageEntityIDs: request.onStageEntityIDs,
+            povCharacterID: request.povCharacterID,
+            cleanInstruction: cleanInstruction,
+            tailText: tailSlice.tailText,
             domainTerms: domainTerms,
-            enableTools: input.enableTools
+            enableTools: request.enableTools
         )
         guard !lines.isEmpty else { return (nil, false) }
         // 明确状态时序优先级：早期细节回忆不得覆盖当前在场事实与关键事件（抗状态漂移）。
         let precedenceRule = "以下早期片段与锚点仅作细节回忆；若与当前在场事实、关键事件或正文状态冲突，一律以当前最新状态为准。"
-        return (([precedenceRule] + lines).joined(separator: "\n"), !input.enableTools)
+        return (([precedenceRule] + lines).joined(separator: "\n"), !request.enableTools)
     }
 
     private static func recallFilteredExcerpts(
-        _ input: LexicalPrefetchInput,
-        options: ExcerptRecallOptions
+        query: ExcerptRecallQuery,
+        limits: ExcerptRecallLimits,
+        povFilter: POVBlindSpotFilter
     ) -> [ManuscriptIndex.Excerpt] {
         let rawExcerpts: [ManuscriptIndex.Excerpt]
-        if let bm25Index = input.bm25Index, bm25Index.cachedPageCount > 0 {
+        if let bm25Index = query.bm25Index, bm25Index.cachedPageCount > 0 {
             rawExcerpts = bm25Index.recall(
-                queryTerms: options.onStageNames,
-                instructionText: input.cleanInstruction,
-                domainTerms: options.domainTerms,
-                causalLimit: input.causalCutoff,
-                minUTF16Offset: options.minOffset,
-                excludeTrailingUTF16: (input.tailText as NSString).length,
-                maxResults: options.maxExcerpts,
-                maxTokens: options.recallBudget
+                queryTerms: query.onStageNames,
+                instructionText: query.cleanInstruction,
+                domainTerms: query.domainTerms,
+                causalLimit: query.causalCutoff,
+                minUTF16Offset: limits.minOffset,
+                excludeTrailingUTF16: (query.tailText as NSString).length,
+                maxResults: limits.maxExcerpts,
+                maxTokens: limits.recallBudget
             )
-        } else if options.minOffset > 0 {
-            let prefixNS = input.causalPrefix as NSString
-            guard options.minOffset < prefixNS.length else { return [] }
-            let safeMinOffset = prefixNS.rangeOfComposedCharacterSequence(at: options.minOffset).location
+        } else if limits.minOffset > 0 {
+            let prefixNS = query.causalPrefix as NSString
+            guard limits.minOffset < prefixNS.length else { return [] }
             rawExcerpts = ManuscriptIndex.recallHistoricalExcerpts(
-                fullManuscript: prefixNS.substring(from: safeMinOffset),
-                activeWindowText: input.tailText,
-                queryTerms: options.onStageNames,
-                instructionText: input.cleanInstruction,
-                domainTerms: options.domainTerms,
+                fullManuscript: UTF16Boundary.safeSuffix(prefixNS, from: limits.minOffset).text,
+                activeWindowText: query.tailText,
+                queryTerms: query.onStageNames,
+                instructionText: query.cleanInstruction,
+                domainTerms: query.domainTerms,
                 causalLimit: nil,
-                maxResults: options.maxExcerpts,
-                maxTokens: options.recallBudget
+                maxResults: limits.maxExcerpts,
+                maxTokens: limits.recallBudget
             )
         } else {
             rawExcerpts = ManuscriptIndex.recallHistoricalExcerpts(
-                fullManuscript: input.causalPrefix,
-                activeWindowText: input.tailText,
-                queryTerms: options.onStageNames,
-                instructionText: input.cleanInstruction,
-                domainTerms: options.domainTerms,
-                causalLimit: input.causalCutoff,
-                maxResults: options.maxExcerpts,
-                maxTokens: options.recallBudget
+                fullManuscript: query.causalPrefix,
+                activeWindowText: query.tailText,
+                queryTerms: query.onStageNames,
+                instructionText: query.cleanInstruction,
+                domainTerms: query.domainTerms,
+                causalLimit: query.causalCutoff,
+                maxResults: limits.maxExcerpts,
+                maxTokens: limits.recallBudget
             )
         }
-        return options.povBlindSpots.isEmpty
-            ? rawExcerpts
-            : rawExcerpts.filter { !isTextMaskedByPOVBlindSpot($0.text, povBlindSpots: options.povBlindSpots) }
+        guard !povFilter.blindSpots.isEmpty else { return rawExcerpts }
+        return rawExcerpts.filter { !povFilter.masks(text: $0.text) }
     }
 
     private static func selectAnchorHits(
@@ -294,7 +235,7 @@ extension ContextOrchestrator {
         causalCutoff: Int?,
         minOffset: Int,
         maxAnchors: Int,
-        povBlindSpots: [EpistemicBelief]
+        povFilter: POVBlindSpotFilter
     ) -> [MechanicalAnchor] {
         let lowerAnchorQuery = anchorQuery.lowercased()
         let lowerInstruction = cleanInstruction.lowercased()
@@ -304,8 +245,7 @@ extension ContextOrchestrator {
             .filter { anchor in
                 if minOffset > 0, anchor.span.utf16Start < minOffset { return false }
                 guard tailText.isEmpty || !tailText.contains(anchor.span.quote) else { return false }
-                if !povBlindSpots.isEmpty,
-                   isTextMaskedByPOVBlindSpot(anchor.surfaceText + " " + anchor.span.quote, povBlindSpots: povBlindSpots) {
+                if povFilter.masks(text: anchor.surfaceText + " " + anchor.span.quote) {
                     return false
                 }
                 let lowerSurface = anchor.surfaceText.lowercased()
@@ -419,9 +359,8 @@ extension ContextOrchestrator {
         _ state: NarrativeSnapshot,
         povCharacterID: String?
     ) -> NarrativeSnapshot {
-        guard let povCharacterID else { return state }
-        let povBlindSpots = state.beliefs(for: povCharacterID).filter { !$0.knowsSecret }
-        guard !povBlindSpots.isEmpty else { return state }
+        let povFilter = POVBlindSpotFilter(povCharacterID: povCharacterID, state: state)
+        guard !povFilter.blindSpots.isEmpty else { return state }
 
         var filtered = state
         filtered.episodicEvents = state.episodicEvents.filter { _, event in
@@ -429,26 +368,13 @@ extension ContextOrchestrator {
                 event.title, event.arcTitle, event.scene,
                 event.cause, event.development, event.outcome,
             ].joined(separator: " ")
-            return !isTextMaskedByPOVBlindSpot(combined, povBlindSpots: povBlindSpots)
+            return !povFilter.masks(text: combined)
         }
         filtered.threads = state.threads.filter { _, thread in
             let combined = ([thread.goal, thread.activationCue] + thread.evidenceAnchors.map(\.quote))
                 .joined(separator: " ")
-            return !isTextMaskedByPOVBlindSpot(combined, povBlindSpots: povBlindSpots)
+            return !povFilter.masks(text: combined)
         }
         return filtered
-    }
-
-    private static func isTextMaskedByPOVBlindSpot(
-        _ text: String,
-        povBlindSpots: [EpistemicBelief]
-    ) -> Bool {
-        guard !text.isEmpty, !povBlindSpots.isEmpty else { return false }
-        let lowerText = text.lowercased()
-        return povBlindSpots.contains { belief in
-            let topic = belief.topic.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard topic.count >= 2 else { return false }
-            return lowerText.contains(topic.lowercased())
-        }
     }
 }

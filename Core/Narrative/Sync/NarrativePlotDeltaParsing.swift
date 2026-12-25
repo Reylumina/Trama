@@ -17,7 +17,9 @@ extension DeltaExtractor {
                 continue
             }
             let shortToken = EntityResolver.parseShortIDToken(item.threadID, prefix: "T")
-            let threadID = shortToken.flatMap { context.idMapping?.threadShortToReal[$0] } ?? item.threadID
+            let threadID = shortToken.flatMap {
+                context.idMapping?.threads.realID(for: $0)
+            } ?? item.threadID
             let recurrence: RecurrenceKind? = item.recurrence.isEmpty
                 ? nil
                 : (item.recurrence == "recurring" ? .recurring : .once)
@@ -123,129 +125,15 @@ extension DeltaExtractor {
         idMapping: EntityResolver.ExtractionIDMapping?,
         now: Date
     ) -> (upserts: [EntityPage], newEntityRefs: [String: EntityPage], droppedCount: Int) {
-        guard !rawEntities.isEmpty else { return ([], [:], 0) }
-
-        var lookupIndex = EntityResolver.EntityLookupIndex(pages: knownEntities)
-        var usedIDs = Set(knownEntities.map(\.id))
-        var upsertsByID: [String: EntityPage] = [:]
-        var orderedUpsertIDs: [String] = []
-        var newEntityRefs: [String: EntityPage] = [:]
-        var droppedCount = 0
-
-        for item in rawEntities {
-            let name = item.name
-            guard !name.isEmpty else { continue }
-            if EntityResolver.isGenericRoleTerm(name) {
-                droppedCount += 1
-                continue
-            }
-
-            let kind = EntityExtractor.parseKind(item.kind) ?? .character
-            let incomingIdentity = !item.identity.isEmpty ? item.identity : item.summary
-            let sanitizedIncomingAliases = EntityResolver.sanitizedAliases(item.aliases, canonicalName: name)
-            let triggerKeywords = item.triggerKeywords.filter {
-                EntityResolver.normalizeName($0) != EntityResolver.normalizeName(name)
-            }
-
-            switch lookupIndex.resolve(
-                rawID: item.id,
-                name: name,
-                aliases: sanitizedIncomingAliases,
-                expectedKind: kind,
-                mapping: idMapping,
-                newEntityRefs: newEntityRefs
-            ) {
-            case .matched(var existing):
-                // 仅补充显式非泛称 aliases 与空缺身份，不将不同真名写入已有实体的 aliases。
-                if existing.isLocked {
-                    registerNewEntityRef(name: name, aliases: sanitizedIncomingAliases, page: existing, into: &newEntityRefs)
-                    continue
-                }
-                let mergedAliases = EntityResolver.sanitizedAliases(
-                    existing.aliases + sanitizedIncomingAliases,
-                    canonicalName: existing.name
-                )
-                let mergedKeywords = EntityResolver.deduplicatedNonEmptyStrings(
-                    existing.triggerKeywords + triggerKeywords
-                )
-                let mergedIdentity = existing.identity.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? EntityResolver.trimToSentenceBoundary(incomingIdentity, maxLength: 160)
-                    : existing.identity
-                let changed = mergedAliases != existing.aliases
-                    || mergedKeywords != existing.triggerKeywords
-                    || mergedIdentity != existing.identity
-                if changed {
-                    existing.aliases = mergedAliases
-                    existing.triggerKeywords = mergedKeywords
-                    existing.identity = mergedIdentity
-                    existing.updatedAt = now
-                    lookupIndex.register(existing)
-                    if upsertsByID[existing.id] == nil {
-                        orderedUpsertIDs.append(existing.id)
-                    }
-                    upsertsByID[existing.id] = existing
-                }
-                registerNewEntityRef(name: name, aliases: sanitizedIncomingAliases, page: existing, into: &newEntityRefs)
-
-            case .ambiguous:
-                droppedCount += 1
-
-            case .notFound:
-                let groundedByName = !excerpt.isEmpty && excerpt.localizedCaseInsensitiveContains(name)
-                let groundedByQuote = verifiedAnchor(
-                    quote: item.quote,
-                    in: excerpt,
-                    pageIndex: pageIndex,
-                    baseUTF16Offset: baseUTF16Offset
-                ) != nil
-                guard groundedByName || groundedByQuote else { continue }
-
-                let entityID = EntityExtractor.makeDeterministicEntityID(
-                    kind: kind,
-                    name: name,
-                    usedIDs: &usedIDs
-                )
-                let created = EntityPage(
-                    id: entityID,
-                    kind: kind,
-                    name: name,
-                    aliases: sanitizedIncomingAliases,
-                    triggerKeywords: triggerKeywords,
-                    identity: EntityResolver.trimToSentenceBoundary(incomingIdentity, maxLength: 160),
-                    enabled: true,
-                    updatedAt: now
-                )
-                lookupIndex.register(created)
-                orderedUpsertIDs.append(entityID)
-                upsertsByID[entityID] = created
-                registerNewEntityRef(name: name, aliases: sanitizedIncomingAliases, page: created, into: &newEntityRefs)
-            }
-        }
-
-        let upserts = orderedUpsertIDs.compactMap { upsertsByID[$0] }
-        return (upserts, newEntityRefs, droppedCount)
-    }
-
-    private static func registerNewEntityRef(
-        name: String,
-        aliases: [String],
-        page: EntityPage,
-        into refs: inout [String: EntityPage]
-    ) {
-        let nameKey = EntityResolver.normalizeName(name)
-        if !nameKey.isEmpty, refs[nameKey] == nil {
-            refs[nameKey] = page
-        }
-        let pageNameKey = EntityResolver.normalizeName(page.name)
-        if !pageNameKey.isEmpty, refs[pageNameKey] == nil {
-            refs[pageNameKey] = page
-        }
-        for alias in aliases where !EntityResolver.isGenericRoleTerm(alias) {
-            let key = EntityResolver.normalizeName(alias)
-            if !key.isEmpty, refs[key] == nil {
-                refs[key] = page
-            }
-        }
+        EntityExtractor.upsertNewEntitiesForPlot(
+            rawEntities,
+            excerpt: excerpt,
+            pageIndex: pageIndex,
+            baseUTF16Offset: baseUTF16Offset,
+            knownEntities: knownEntities,
+            idMapping: idMapping,
+            now: now
+        )
     }
 
     static func parseEventItems(
@@ -270,7 +158,9 @@ extension DeltaExtractor {
         for (idx, item) in rawEvents.enumerated() {
             guard !item.title.isEmpty else { continue }
             let shortToken = EntityResolver.parseShortIDToken(item.id, prefix: "EV")
-            let mappedEventID = shortToken.flatMap { context.idMapping?.eventShortToReal[$0] } ?? ""
+            let mappedEventID = shortToken.flatMap {
+                context.idMapping?.events.realID(for: $0)
+            } ?? ""
             let existing: EpisodicEvent? = (!mappedEventID.isEmpty ? activeEventsByID[mappedEventID] : nil)
                 ?? (!item.id.isEmpty ? activeEventsByID[item.id] : nil)
                 ?? activeEventsByLowerTitle[item.title.lowercased()]

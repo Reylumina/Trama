@@ -65,7 +65,7 @@ enum ProseStyleLinter {
 
     private struct RuleSpec {
         let key: String
-        let regex: NSRegularExpression?
+        let regex: Regex<AnyRegexOutput>?
         let threshold: KeyPath<StyleLintThresholds, Double>
     }
 
@@ -80,35 +80,27 @@ enum ProseStyleLinter {
     private static let rules: [RuleSpec] = [
         RuleSpec(
             key: "hollow_pronouns",
-            regex: try? NSRegularExpression(
-                pattern: "某种程度|某种|一种难以|一丝|一抹|仿佛某种|不由得|不禁|莫名地"
-            ),
+            regex: try? Regex(#"某种程度|某种|一种难以|一丝|一抹|仿佛某种|不由得|不禁|莫名地"#),
             threshold: \.hollowPronounsPer1K
         ),
         RuleSpec(
             key: "demonstrative_clutter",
-            regex: try? NSRegularExpression(
-                pattern: "这个|那个|这些|那些|这一刻|那一刻|这种|那种"
-            ),
+            regex: try? Regex(#"这个|那个|这些|那些|这一刻|那一刻|这种|那种"#),
             threshold: \.demonstrativeClutterPer1K
         ),
         RuleSpec(
             key: "contrastive_negation",
-            regex: try? NSRegularExpression(
-                pattern: "(?:不是|并非)[^。！？\\n]{1,28}(?:而是|却只是)|与其说[^。！？\\n]{1,20}不如说"
-            ),
+            regex: try? Regex(#"(?:不是|并非)[^。！？\n]{1,28}(?:而是|却只是)|与其说[^。！？\n]{1,20}不如说"#),
             threshold: \.contrastiveNegationPer1K
         ),
         RuleSpec(
             key: "narration_em_dash",
-            regex: try? NSRegularExpression(pattern: "——"),
+            regex: try? Regex(#"——"#),
             threshold: \.narrationEmDashPer1K
         ),
         RuleSpec(
             key: "bare_pronoun_chain",
-            regex: try? NSRegularExpression(
-                pattern: "(?:^|[。！？\\n])[他她它][^。！？\\n]{0,18}[，,][^。！？\\n]{0,12}[他她它]"
-            ),
+            regex: try? Regex(#"(?:^|[。！？\n])[他她它][^。！？\n]{0,18}[，,][^。！？\n]{0,12}[他她它]"#),
             threshold: \.barePronounChainPer1K
         ),
     ]
@@ -182,7 +174,9 @@ enum ProseStyleLinter {
 
         for rule in rules {
             guard let regex = rule.regex else { continue }
-            let matchedRanges = nRanges.flatMap { regex.matches(in: text, range: $0).map(\.range) }
+            let matchedRanges = nRanges.flatMap {
+                matchRanges(of: regex, in: text, narrationRange: $0)
+            }
             let per1K = narrationCharCount > 0
                 ? Double(matchedRanges.count) * 1_000.0 / Double(narrationCharCount)
                 : 0.0
@@ -217,6 +211,23 @@ enum ProseStyleLinter {
     private static let maxFlaggedSpans = 50
     private static let spanContextRadiusUTF16 = 16
 
+    private static func matchRanges(
+        of regex: Regex<AnyRegexOutput>,
+        in text: String,
+        narrationRange: NSRange
+    ) -> [NSRange] {
+        guard let stringRange = Range(narrationRange, in: text) else { return [] }
+        let slice = String(text[stringRange])
+        return slice.matches(of: regex).compactMap { match in
+            let localRange = NSRange(match.range, in: slice)
+            guard localRange.length > 0 else { return nil }
+            return NSRange(
+                location: narrationRange.location + localRange.location,
+                length: localRange.length
+            )
+        }
+    }
+
     private static func appendFlaggedSpans(
         _ ranges: [NSRange],
         nsText: NSString,
@@ -244,5 +255,22 @@ enum ProseStyleLinter {
                 )
             )
         }
+    }
+}
+
+/// 静态中文文风密度检查报告：记录每千字频次指标与标红原文片段。
+struct StyleLintReport: Codable, Hashable {
+    var metricsPer1KChars: [String: Double]
+    var flaggedSpans: [TextSpanAnchor]
+    var checkedAt: Date
+
+    init(
+        metricsPer1KChars: [String: Double] = [:],
+        flaggedSpans: [TextSpanAnchor] = [],
+        checkedAt: Date = Date()
+    ) {
+        self.metricsPer1KChars = metricsPer1KChars
+        self.flaggedSpans = flaggedSpans
+        self.checkedAt = checkedAt
     }
 }

@@ -244,6 +244,8 @@ extension ProjectSession {
         bodyLoaded = true
         bodyDirty = true
         payload.continuationAnchor = nil
+        UserDefaults.standard.removeObject(forKey: ReaderStorageKey.position(project.id))
+        UserDefaults.standard.removeObject(forKey: ReaderStorageKey.bookmark(project.id))
         manuscriptRevision += 1
         rescanChapters()
         scheduleSave()
@@ -341,6 +343,4 @@ extension ProjectSession {
             settings: settings
         )
     }
-
-    func didApplyManuscriptRewrite(range: NSRange, replacement: String) {}
 }

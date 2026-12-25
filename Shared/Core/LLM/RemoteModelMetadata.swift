@@ -40,7 +40,7 @@ final class ModelThinkingCache: @unchecked Sendable {
         replaceProvider: Bool = true
     ) {
         let prefix = "\(providerID)|"
-        specMap.withLock { map in
+        let snapshot: [String: RemoteThinkingSpec]? = specMap.withLock { map in
             var changed = false
             if replaceProvider {
                 let previousCount = map.count
@@ -57,8 +57,12 @@ final class ModelThinkingCache: @unchecked Sendable {
                 }
             }
             if changed {
-                enqueuePersist(map)
+                return map
             }
+            return nil
+        }
+        if let snapshot {
+            enqueuePersist(snapshot)
         }
     }
 
@@ -82,7 +86,7 @@ final class ModelThinkingCache: @unchecked Sendable {
         return directory.appendingPathComponent(fileName)
     }
 
-    /// 调用方需持有 `specMap` 锁，保证后台写盘顺序与内存状态变更顺序一致。
+    /// 在锁外派发后台串行写盘；快照已拷贝，写盘期间不持有 `specMap` 锁。
     private func enqueuePersist(_ snapshot: [String: RemoteThinkingSpec]) {
         let url = fileURL
         ioQueue.async {
@@ -104,23 +108,29 @@ enum RemoteModelMetadataExtractor {
         "reasoning", "include_reasoning", "thinking", "reasoning_effort",
     ]
 
+    private struct ReasoningResolution {
+        var supportsReasoning: Bool?
+        var canDisable: Bool?
+        var levels: Set<ThinkingLevel> = []
+    }
+
     static func parseOpenAIStyleModels(from data: Data, providerID: String) throws -> [String] {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let list = root["data"] as? [[String: Any]] else {
+        guard let root = try? JSONDecoder().decode(JSONValue.self, from: data),
+              let list = root["data"]?.arrayValue else {
             throw LLMError.decoding("模型列表结构不符合预期")
         }
-        return extractList(list, idTransform: { $0["id"] as? String }, providerID: providerID)
+        return extractList(list, idTransform: { $0["id"]?.stringValue }, providerID: providerID)
     }
 
     static func parseGeminiModels(from data: Data, providerID: String) throws -> [String] {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let list = root["models"] as? [[String: Any]] else {
+        guard let root = try? JSONDecoder().decode(JSONValue.self, from: data),
+              let list = root["models"]?.arrayValue else {
             throw LLMError.decoding("模型列表结构不符合预期")
         }
         return extractList(
             list,
             idTransform: { item in
-                guard let name = item["name"] as? String else { return nil }
+                guard let name = item["name"]?.stringValue else { return nil }
                 return name.hasPrefix("models/") ? String(name.dropFirst("models/".count)) : name
             },
             providerID: providerID
@@ -128,8 +138,8 @@ enum RemoteModelMetadataExtractor {
     }
 
     private static func extractList(
-        _ items: [[String: Any]],
-        idTransform: ([String: Any]) -> String?,
+        _ items: [JSONValue],
+        idTransform: (JSONValue) -> String?,
         providerID: String
     ) -> [String] {
         var seen = Set<String>()
@@ -149,117 +159,180 @@ enum RemoteModelMetadataExtractor {
         return ids.sorted()
     }
 
-    static func extractSpec(from item: [String: Any]) -> RemoteThinkingSpec? {
-        let capabilities = item["capabilities"] as? [String: Any]
-        let thinkingObj = item["thinking"] as? [String: Any]
-        let reasoningObj = item["reasoning"] as? [String: Any]
-        let capThinking = capabilities?["thinking"] as? [String: Any]
-        let capEffort = capabilities?["effort"] as? [String: Any]
+    static func extractSpec(from item: JSONValue) -> RemoteThinkingSpec? {
+        let capabilities = item["capabilities"]?.objectValue
+        let thinkingObj = item["thinking"]?.objectValue
+        let reasoningObj = item["reasoning"]?.objectValue
+        let capThinking = capabilities?["thinking"]?.objectValue
+        let capEffort = capabilities?["effort"]?.objectValue
 
-        let supportedParams = item["supported_parameters"] as? [String]
+        let supportedParams = stringArray(from: item["supported_parameters"])
         let loweredParams = Set((supportedParams ?? []).map {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         })
         let paramsMentionReasoning = !loweredParams.isDisjoint(with: reasoningParamTokens)
-        var supportsReasoning: Bool?
-        if paramsMentionReasoning {
-            supportsReasoning = true
-        }
-        if supportsReasoning == nil {
-            supportsReasoning = firstBool(
-                in: [item, capabilities, thinkingObj, reasoningObj],
-                keys: ["thinking", "reasoning", "supports_thinking", "supports_reasoning", "supported", "enabled"]
-            )
-        }
-
-        let mandatory = firstBool(in: [reasoningObj, thinkingObj, item], keys: ["mandatory"])
-        var canDisable: Bool?
-        if let mandatory {
-            if mandatory {
-                canDisable = false
-                supportsReasoning = true
-            } else {
-                canDisable = true
-            }
-        }
-
-        if let reasoningObj,
-           supportsReasoning == nil,
-           ["supported_efforts", "default_effort", "default_enabled", "mandatory", "supports_max_tokens"]
-               .contains(where: { reasoningObj[$0] != nil }) {
-            supportsReasoning = true
-        }
-
-        if let capSupported = capThinking?["supported"] as? Bool {
-            supportsReasoning = capSupported
-        }
-        if let disabledSupported = ((capThinking?["types"] as? [String: Any])?["disabled"] as? [String: Any])?["supported"] as? Bool {
-            canDisable = disabledSupported
-        }
-
-        var levelSet = Set<ThinkingLevel>()
-        if let capEffort {
-            for (key, value) in capEffort {
-                guard let level = ThinkingLevel.parse(key), level != .off else { continue }
-                let isSupported = (value as? Bool == true)
-                    || ((value as? [String: Any])?["supported"] as? Bool == true)
-                if isSupported {
-                    levelSet.insert(level)
-                }
-            }
-            if !levelSet.isEmpty {
-                supportsReasoning = true
-            }
-        }
-
+        let mandatory = firstBool(
+            in: [reasoningObj, thinkingObj, item.objectValue],
+            keys: ["mandatory"]
+        )
         let rawEfforts = firstStringArray(
-            in: [item, capabilities, thinkingObj, reasoningObj],
+            in: [item.objectValue, capabilities, thinkingObj, reasoningObj],
             keys: [
                 "supported_efforts", "thinking_levels", "reasoning_efforts",
                 "supported_reasoning_efforts", "levels", "efforts",
             ]
         )
-        if let rawEfforts, !rawEfforts.isEmpty {
-            for raw in rawEfforts {
-                guard let level = ThinkingLevel.parse(raw) else { continue }
-                if level == .off {
-                    if mandatory != true {
-                        canDisable = true
-                    }
-                } else {
-                    levelSet.insert(level)
-                }
-            }
-            if !levelSet.isEmpty {
-                supportsReasoning = true
-            }
-        }
 
         let hasRichMetadata = reasoningObj != nil
             || capThinking != nil
             || capEffort != nil
             || rawEfforts != nil
-        if supportedParams != nil, !paramsMentionReasoning, !hasRichMetadata {
-            supportsReasoning = false
-        }
 
-        guard let supports = supportsReasoning else { return nil }
-        var parsedLevels: [ThinkingLevel]?
-        if !levelSet.isEmpty {
-            parsedLevels = levelSet.sorted { $0.rank < $1.rank }
-        }
-        return RemoteThinkingSpec(supportsReasoning: supports, levels: parsedLevels, canDisable: canDisable)
+        var resolution = ReasoningResolution(
+            supportsReasoning: paramsMentionReasoning ? true : nil,
+            canDisable: nil
+        )
+        applyFallbackReasoningFlag(
+            &resolution,
+            dicts: [item.objectValue, capabilities, thinkingObj, reasoningObj]
+        )
+        applyMandatory(mandatory, to: &resolution)
+        applyReasoningObjectSignal(reasoningObj, to: &resolution)
+        applyCapabilitySignals(capThinking, to: &resolution)
+        applyCapEffort(capEffort, to: &resolution)
+        applyRawEfforts(rawEfforts, mandatory: mandatory, to: &resolution)
+        gateOnSupportedParameters(
+            supportedParams: supportedParams,
+            paramsMentionReasoning: paramsMentionReasoning,
+            hasRichMetadata: hasRichMetadata,
+            to: &resolution
+        )
+
+        guard let supportsReasoning = resolution.supportsReasoning else { return nil }
+        let parsedLevels = resolution.levels.isEmpty
+            ? nil
+            : resolution.levels.sorted { $0.rank < $1.rank }
+        return RemoteThinkingSpec(
+            supportsReasoning: supportsReasoning,
+            levels: parsedLevels,
+            canDisable: resolution.canDisable
+        )
     }
 
-    private static func firstBool(in dicts: [[String: Any]?], keys: [String]) -> Bool? {
+    private static func applyFallbackReasoningFlag(
+        _ resolution: inout ReasoningResolution,
+        dicts: [[String: JSONValue]?]
+    ) {
+        guard resolution.supportsReasoning == nil else { return }
+        resolution.supportsReasoning = firstBool(
+            in: dicts,
+            keys: ["thinking", "reasoning", "supports_thinking", "supports_reasoning", "supported", "enabled"]
+        )
+    }
+
+    private static func applyMandatory(
+        _ mandatory: Bool?,
+        to resolution: inout ReasoningResolution
+    ) {
+        guard let mandatory else { return }
+        if mandatory {
+            resolution.canDisable = false
+            resolution.supportsReasoning = true
+        } else {
+            resolution.canDisable = true
+        }
+    }
+
+    private static func applyReasoningObjectSignal(
+        _ reasoningObj: [String: JSONValue]?,
+        to resolution: inout ReasoningResolution
+    ) {
+        guard let reasoningObj, resolution.supportsReasoning == nil else { return }
+        let richKeys = [
+            "supported_efforts", "default_effort", "default_enabled", "mandatory", "supports_max_tokens",
+        ]
+        if richKeys.contains(where: { reasoningObj[$0] != nil }) {
+            resolution.supportsReasoning = true
+        }
+    }
+
+    private static func applyCapabilitySignals(
+        _ capThinking: [String: JSONValue]?,
+        to resolution: inout ReasoningResolution
+    ) {
+        guard let capThinking else { return }
+        if let capSupported = capThinking["supported"]?.boolValue {
+            resolution.supportsReasoning = capSupported
+        }
+        if let disabledSupported = capThinking["types"]?["disabled"]?["supported"]?.boolValue {
+            resolution.canDisable = disabledSupported
+        }
+    }
+
+    private static func applyCapEffort(
+        _ capEffort: [String: JSONValue]?,
+        to resolution: inout ReasoningResolution
+    ) {
+        guard let capEffort else { return }
+        for (key, value) in capEffort {
+            guard let level = ThinkingLevel.parse(key), level != .off else { continue }
+            let isSupported = value.boolValue == true
+                || value["supported"]?.boolValue == true
+            if isSupported {
+                resolution.levels.insert(level)
+            }
+        }
+        if !resolution.levels.isEmpty {
+            resolution.supportsReasoning = true
+        }
+    }
+
+    private static func applyRawEfforts(
+        _ rawEfforts: [String]?,
+        mandatory: Bool?,
+        to resolution: inout ReasoningResolution
+    ) {
+        guard let rawEfforts, !rawEfforts.isEmpty else { return }
+        for raw in rawEfforts {
+            guard let level = ThinkingLevel.parse(raw) else { continue }
+            if level == .off {
+                if mandatory != true {
+                    resolution.canDisable = true
+                }
+            } else {
+                resolution.levels.insert(level)
+            }
+        }
+        if !resolution.levels.isEmpty {
+            resolution.supportsReasoning = true
+        }
+    }
+
+    private static func gateOnSupportedParameters(
+        supportedParams: [String]?,
+        paramsMentionReasoning: Bool,
+        hasRichMetadata: Bool,
+        to resolution: inout ReasoningResolution
+    ) {
+        guard supportedParams != nil, !paramsMentionReasoning, !hasRichMetadata else { return }
+        resolution.supportsReasoning = false
+    }
+
+    private static func firstBool(in dicts: [[String: JSONValue]?], keys: [String]) -> Bool? {
         dicts.lazy.compactMap { $0 }.compactMap { dict in
-            keys.lazy.compactMap { dict[$0] as? Bool }.first
+            keys.lazy.compactMap { dict[$0]?.boolValue }.first
         }.first
     }
 
-    private static func firstStringArray(in dicts: [[String: Any]?], keys: [String]) -> [String]? {
+    private static func firstStringArray(in dicts: [[String: JSONValue]?], keys: [String]) -> [String]? {
         dicts.lazy.compactMap { $0 }.compactMap { dict in
-            keys.lazy.compactMap { dict[$0] as? [String] }.first
+            keys.lazy.compactMap { stringArray(from: dict[$0]) }.first
         }.first
+    }
+
+    private static func stringArray(from value: JSONValue?) -> [String]? {
+        guard let array = value?.arrayValue else { return nil }
+        let strings = array.compactMap(\.stringValue)
+        return strings.count == array.count ? strings : nil
     }
 }

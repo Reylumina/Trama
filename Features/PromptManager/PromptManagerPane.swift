@@ -1,7 +1,7 @@
 // 全局写作基准：管理跨书通用的技能、全局预设与去 AI 味规则。
 //
 // 列表提供入口、开关与恢复默认；详细内容推入子页面编辑，
-// 预览基于 `PromptIntegration` 装配全局预设、技能与规则，并补充本书的仿写模板。
+// 预览直接调用 `PromptIntegration` 的 Tier 0 区块装配，与实际静态前缀保持一致。
 
 import SwiftUI
 
@@ -29,26 +29,19 @@ struct PromptManagerPane: View {
     }
 
     private var previewBlocks: [PromptBlock] {
-        var blocks = PromptIntegration.blocks(
+        let storyState = session?.narrativeState?.currentState()
+        let enabledUniverseIDs = session?.payload.enabledUniverseEntryIDs ?? []
+        let universes = session == nil
+            ? []
+            : store.settings.enabledUniverseEntries(for: enabledUniverseIDs)
+        return PromptIntegration.blocks(
             globalPreset: store.settings.globalPreset,
             skills: skills,
-            aiFlavorRules: store.settings.aiFlavorRules
+            aiFlavorRules: store.settings.aiFlavorRules,
+            universes: universes,
+            imitationTemplate: session?.narrativeState?.preservedStyle.styleTemplate ?? "",
+            alwaysOnLorePages: storyState.map { Array($0.entityPages.values) } ?? []
         )
-        if let workspace = session?.narrativeState {
-            let state = workspace.currentState()
-            let template = workspace.preservedStyle.styleTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !template.isEmpty {
-                blocks.append(
-                    PromptBlock(
-                        key: "narrative:styleTemplate",
-                        category: .skill,
-                        title: "仿写模板",
-                        body: template
-                    )
-                )
-            }
-        }
-        return blocks
     }
 
     var body: some View {

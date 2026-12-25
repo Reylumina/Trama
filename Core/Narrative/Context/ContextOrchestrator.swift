@@ -48,28 +48,6 @@ enum ContextOrchestrator {
         let enableTools: Bool
     }
 
-    private struct TailWorkspaceInput {
-        let workspace: NarrativeState
-        let rawState: NarrativeSnapshot
-        let effectiveState: NarrativeSnapshot
-        let bookIndex: [String]
-        let queryCone: (block: String, onStageEntityIDs: Set<String>)
-        let resolvedPOVID: String?
-        let povConstraint: String?
-        let plannedBeat: String?
-        let tailSlice: (causalPrefix: String, causalCutoff: Int?, tailText: String)
-        let scanText: String
-        let cleanInstruction: String
-        let continuationAnchor: Int?
-        let sceneBoundaryOffset: Int?
-        let effectiveStyle: StyleDistillation
-        let settings: AppSettings
-        let inputBudget: Int
-        let enableTools: Bool
-        let bm25Index: ManuscriptIndex.IncrementalBM25Index?
-        let useOutOfBandTailInstruction: Bool
-    }
-
     private struct TailWorkspaceOutput {
         let sections: [String]
         let usedFallbackBM25: Bool
@@ -155,28 +133,70 @@ enum ContextOrchestrator {
             )
         )
 
-        let tailWorkspace = buildTailWorkspaceSections(
-            TailWorkspaceInput(
-                workspace: workspace,
-                rawState: state,
-                effectiveState: effectiveState,
-                bookIndex: bookIndex,
-                queryCone: queryCone,
-                resolvedPOVID: resolvedPOVID,
-                povConstraint: povConstraint,
-                plannedBeat: plannedBeat,
-                tailSlice: tailSlice,
-                scanText: scanText,
-                cleanInstruction: cleanInstruction,
-                continuationAnchor: continuationAnchor,
+        var tailSections = buildOutlineAndIndexSections(
+            rawState: state,
+            bookIndex: bookIndex,
+            enableTools: enableTools
+        )
+        let prefetch = buildLexicalPrefetchSection(
+            workspace: workspace,
+            state: effectiveState,
+            tailSlice: tailSlice,
+            scanText: scanText,
+            cleanInstruction: cleanInstruction,
+            request: LexicalPrefetchRequest(
+                onStageEntityIDs: queryCone.onStageEntityIDs,
+                povCharacterID: resolvedPOVID,
                 sceneBoundaryOffset: sceneBoundaryOffset,
-                effectiveStyle: effectiveStyle,
-                settings: settings,
                 inputBudget: inputBudget,
                 enableTools: enableTools,
-                bm25Index: bm25Index,
-                useOutOfBandTailInstruction: useOutOfBandTailInstruction
+                bm25Index: bm25Index
             )
+        )
+        if let section = prefetch.section {
+            tailSections.append(section)
+        }
+        if !queryCone.block.isEmpty {
+            tailSections.append(queryCone.block)
+        }
+        tailSections.append(contentsOf: buildTailBodySections(
+            tailSlice: tailSlice,
+            continuationAnchor: continuationAnchor
+        ))
+        if settings.corpusEnabled,
+           let styleBlock = renderSceneStyleReference(
+               effectiveStyle: effectiveStyle,
+               tailText: tailSlice.tailText,
+               cleanInstruction: cleanInstruction,
+               inputBudget: inputBudget
+           ) {
+            tailSections.append(styleBlock)
+        }
+        if let povConstraint {
+            tailSections.append(povConstraint)
+        }
+        let reinforcement = buildTailReinforcement(
+            settings: settings,
+            useOutOfBandTailInstruction: useOutOfBandTailInstruction
+        )
+        if !reinforcement.section.isEmpty {
+            tailSections.append(reinforcement.section)
+        }
+        if let pacingCorrection = buildDialoguePacingCorrection(
+            tailText: tailSlice.tailText,
+            userInstruction: cleanInstruction,
+            baselineDialogueRatio: effectiveStyle.baselineDialogueRatio
+        ) {
+            tailSections.append(pacingCorrection)
+        }
+        if let beatSection = buildPlannedBeatSection(plannedBeat) {
+            tailSections.append(beatSection)
+        }
+        let tailWorkspace = TailWorkspaceOutput(
+            sections: tailSections,
+            usedFallbackBM25: prefetch.usedFallbackBM25,
+            ephemeralTailInstruction: reinforcement.ephemeral,
+            didInjectTailPresetAnchor: reinforcement.didInject
         )
 
         var assembled: [LLMMessage] = []
@@ -239,9 +259,6 @@ enum ContextOrchestrator {
 
     private static func applyReFoldBudget(_ input: ReFoldBudgetInput) -> ReFoldPlan {
         let systemTokens = input.frozenSystemPrefix.isEmpty ? 0 : TokenEstimator.estimate(input.frozenSystemPrefix)
-        let effectiveWindow = input.settings.contextWindowTokens > 0
-            ? input.settings.contextWindowTokens
-            : TokenEstimator.contextWindow(for: input.settings.activeProvider?.resolvedModel ?? "")
         // 预留尾部动态工作区（Query-Cone、卷纲、视角约束、预检与指令）的 token 开销，防止 ReFold 漏算导致超预算死锁。
         let estimatedDynamicOverhead = TokenEstimator.estimate(input.queryConeBlock)
             + (input.povConstraint.map { TokenEstimator.estimate($0) } ?? 0)
@@ -254,114 +271,77 @@ enum ContextOrchestrator {
         return ReFoldManager.apply(
             history: input.history,
             boundary: input.boundary,
-            modelContextWindow: effectiveWindow,
             effectiveInputBudget: historyBudget,
             allowRestoreTool: input.enableTools
         )
     }
 
-    private static func buildTailWorkspaceSections(_ input: TailWorkspaceInput) -> TailWorkspaceOutput {
+    private static func buildOutlineAndIndexSections(
+        rawState: NarrativeSnapshot,
+        bookIndex: [String],
+        enableTools: Bool
+    ) -> [String] {
         // 参考资料前置，随后是当前场次正文与续写锚点；文风例证、视角约束、尾部锚定、节奏纠偏与本幕目标依次靠近用户指令。
-        var tailSections: [String] = []
-        let tailText = input.tailSlice.tailText
-        let causalPrefix = input.tailSlice.causalPrefix
-
-        let cleanVolumes = input.rawState.pyramid.volumeOneLiners
+        var sections: [String] = []
+        let cleanVolumes = rawState.pyramid.volumeOneLiners
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         if !cleanVolumes.isEmpty {
-            tailSections.append("【全书卷纲脉络】\n" + cleanVolumes.prefix(12).map { "- \($0)" }.joined(separator: "\n"))
+            sections.append("【全书卷纲脉络】\n" + cleanVolumes.prefix(12).map { "- \($0)" }.joined(separator: "\n"))
         }
 
-        if input.enableTools, !input.bookIndex.isEmpty {
-            tailSections.append(
+        if enableTools, !bookIndex.isEmpty {
+            sections.append(
                 "【全书实体与伏笔索引目录（细节可按需调用 read_entity_page / grep_manuscript 查阅）】\n"
-                    + input.bookIndex.prefix(80).joined(separator: "\n")
+                    + bookIndex.prefix(80).joined(separator: "\n")
             )
         }
+        return sections
+    }
 
-        let prefetch = buildLexicalPrefetchSection(
-            LexicalPrefetchInput(
-                workspace: input.workspace,
-                state: input.effectiveState,
-                onStageEntityIDs: input.queryCone.onStageEntityIDs,
-                povCharacterID: input.resolvedPOVID,
-                causalPrefix: causalPrefix,
-                tailText: tailText,
-                scanText: input.scanText,
-                cleanInstruction: input.cleanInstruction,
-                causalCutoff: input.tailSlice.causalCutoff,
-                sceneBoundaryOffset: input.sceneBoundaryOffset,
-                inputBudget: input.inputBudget,
-                enableTools: input.enableTools,
-                bm25Index: input.bm25Index
-            )
-        )
-        if let section = prefetch.section {
-            tailSections.append(section)
-        }
-
-        if !input.queryCone.block.isEmpty {
-            tailSections.append(input.queryCone.block)
-        }
+    private static func buildTailBodySections(
+        tailSlice: TailSlice,
+        continuationAnchor: Int?
+    ) -> [String] {
+        var sections: [String] = []
+        let tailText = tailSlice.tailText
         if !tailText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            tailSections.append("【当前场次正文】\n" + tailText)
+            sections.append("【当前场次正文】\n" + tailText)
         }
         // 指定续写锚点激活时显式注入锚点尾段，供模型精准定位续写起点。
-        if input.continuationAnchor != nil, !causalPrefix.isEmpty {
-            let anchorTail = PromptComposer.codePointTail(causalPrefix, limit: 200)
-            tailSections.append(
+        if continuationAnchor != nil, !tailSlice.causalPrefix.isEmpty {
+            let anchorTail = PromptComposer.codePointTail(tailSlice.causalPrefix, limit: 200)
+            sections.append(
                 PromptLibrary.render(PromptLibrary.continuationAnchorTemplate, ["锚点文本": anchorTail])
             )
         }
+        return sections
+    }
 
-        if input.settings.corpusEnabled,
-           let styleBlock = renderSceneStyleReference(
-               effectiveStyle: input.effectiveStyle,
-               tailText: tailText,
-               cleanInstruction: input.cleanInstruction,
-               inputBudget: input.inputBudget
-           ) {
-            tailSections.append(styleBlock)
+    private static func buildTailReinforcement(
+        settings: AppSettings,
+        useOutOfBandTailInstruction: Bool
+    ) -> (section: String, ephemeral: String?, didInject: Bool) {
+        guard settings.reinforceStyleAtTail else {
+            return ("", nil, false)
         }
-
-        if let povConstraint = input.povConstraint {
-            tailSections.append(povConstraint)
+        let tailReinforcement = buildTailPresetReinforcement(globalPreset: settings.globalPreset)
+        guard !tailReinforcement.isEmpty else {
+            return ("", nil, false)
         }
-
-        var ephemeralTailInstruction: String?
-        var didInjectTailPresetAnchor = false
-        if input.settings.reinforceStyleAtTail {
-            let tailReinforcement = buildTailPresetReinforcement(globalPreset: input.settings.globalPreset)
-            if !tailReinforcement.isEmpty {
-                didInjectTailPresetAnchor = true
-                if input.useOutOfBandTailInstruction {
-                    ephemeralTailInstruction = tailReinforcement
-                } else {
-                    tailSections.append(tailReinforcement)
-                }
-            }
+        if useOutOfBandTailInstruction {
+            return ("", tailReinforcement, true)
         }
+        return (tailReinforcement, nil, true)
+    }
 
-        if let pacingCorrection = buildDialoguePacingCorrection(
-            tailText: tailText,
-            userInstruction: input.cleanInstruction,
-            baselineDialogueRatio: input.effectiveStyle.baselineDialogueRatio
-        ) {
-            tailSections.append(pacingCorrection)
+    private static func buildPlannedBeatSection(_ plannedBeat: String?) -> String? {
+        guard let cleanBeat = plannedBeat?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !cleanBeat.isEmpty
+        else {
+            return nil
         }
-
-        if let cleanBeat = input.plannedBeat?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !cleanBeat.isEmpty {
-            tailSections.append("【本幕待写目标】\n- \(cleanBeat)")
-        }
-
-        return TailWorkspaceOutput(
-            sections: tailSections,
-            usedFallbackBM25: prefetch.usedFallbackBM25,
-            ephemeralTailInstruction: ephemeralTailInstruction,
-            didInjectTailPresetAnchor: didInjectTailPresetAnchor
-        )
+        return "【本幕待写目标】\n- \(cleanBeat)"
     }
 
     /// 文风范例放在正文之后；正文不足时用全书质心补位。
@@ -443,9 +423,7 @@ enum ContextOrchestrator {
         userInstruction: String,
         baselineDialogueRatio: Double?
     ) -> String? {
-        let explicitDialogueRequest = ["对话", "对白", "交谈", "争吵", "质问", "谈话", "辩论", "套话", "审问"]
-            .contains { userInstruction.contains($0) }
-        guard !explicitDialogueRequest else { return nil }
+        guard !StyleDistiller.requestsDialogue(userInstruction) else { return nil }
 
         let recentTail = PromptComposer.codePointTail(tailText, limit: 1_500)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -468,36 +446,21 @@ enum ContextOrchestrator {
         instruction: String,
         settings: AppSettings
     ) -> [LLMMessage] {
-        var systemParts = [
-            "只改写【待改写片段】，严格保留未要求改动的人物事实、视角、时态与上下文衔接。只输出改写后的片段本身，不重复上下文、不解释、不加引号、不使用 Markdown、不复述要求。"
-        ]
-        let preset = settings.globalPreset.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !preset.isEmpty {
-            systemParts.append(preset)
-        }
-        for skill in settings.skills {
-            if let block = renderedSkillBlock(skill, hasGlobalPreset: !preset.isEmpty) {
-                systemParts.append(block)
-            }
-        }
-        if let styleTemplate = workspace?.preservedStyle.styleTemplate.trimmingCharacters(in: .whitespacesAndNewlines),
-           !styleTemplate.isEmpty {
-            systemParts.append("【仿写模板】\n\(styleTemplate)")
-        }
-        let flavor = settings.aiFlavorRules.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !flavor.isEmpty {
-            systemParts.append("【文风与去 AI 规范】\n\(flavor)")
-        }
+        let rewriteRule = "只改写【待改写片段】，严格保留未要求改动的人物事实、视角、时态与上下文衔接。只输出改写后的片段本身，不重复上下文、不解释、不加引号、不使用 Markdown、不复述要求。"
+        let tierZeroPrompt = PromptComposer.systemPrompt(from: PromptComposer.tierZeroBlocks(
+            globalPreset: settings.globalPreset,
+            skills: settings.skills,
+            aiFlavorRules: settings.aiFlavorRules,
+            imitationTemplate: workspace?.preservedStyle.styleTemplate ?? ""
+        ))
+        let systemPrompt = [rewriteRule, tierZeroPrompt]
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
 
         let nsManuscript = manuscript as NSString
-        let rawStart = max(0, min(range.location, nsManuscript.length))
-        let safeStart = rawStart < nsManuscript.length
-            ? nsManuscript.rangeOfComposedCharacterSequence(at: rawStart).location
-            : rawStart
+        let safeStart = UTF16Boundary.alignComposedBackward(range.location, in: nsManuscript)
         let rawEnd = safeStart + min(nsManuscript.length - safeStart, max(0, range.length))
-        let safeEnd = rawEnd < nsManuscript.length
-            ? nsManuscript.rangeOfComposedCharacterSequence(at: rawEnd).location
-            : rawEnd
+        let safeEnd = UTF16Boundary.alignComposedBackward(rawEnd, in: nsManuscript)
         let beforeContext = PromptComposer.codePointTail(nsManuscript.substring(to: safeStart), limit: 500)
         let afterContext = String(nsManuscript.substring(from: safeEnd).prefix(300))
         let cleanInstruction = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -526,19 +489,19 @@ enum ContextOrchestrator {
         }
 
         if !beforeContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            userSections.append("【上文衔接（仅供衔接，勿重复输出）】\n\(beforeContext)")
+            userSections.append(PromptComposer.section("上文衔接（仅供衔接，勿重复输出）", beforeContext))
         }
-        userSections.append("【待改写片段】\n\(selection)")
+        userSections.append(PromptComposer.section("待改写片段", selection))
         if !afterContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            userSections.append("【下文衔接（仅供衔接，勿重复输出）】\n\(afterContext)")
+            userSections.append(PromptComposer.section("下文衔接（仅供衔接，勿重复输出）", afterContext))
         }
         let finalRequirement = cleanInstruction.isEmpty
             ? "保留原意和人物视角，让文字更自然、更有画面感。"
             : cleanInstruction
-        userSections.append("【改写要求】\n\(finalRequirement)")
+        userSections.append(PromptComposer.section("改写要求", finalRequirement))
 
         return [
-            .system(systemParts.joined(separator: "\n\n")),
+            .system(systemPrompt),
             .user(userSections.joined(separator: "\n\n")),
         ]
     }
@@ -547,7 +510,7 @@ enum ContextOrchestrator {
     private static func mergeConsecutiveNonSystemRoles(_ messages: [LLMMessage]) -> [LLMMessage] {
         var result: [LLMMessage] = []
         for msg in messages {
-            if msg.role != "system",
+            if msg.role != .system,
                var last = result.last,
                last.role == msg.role,
                msg.toolCalls == nil,

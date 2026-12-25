@@ -41,6 +41,7 @@ struct MusePreparedPrompt {
     var toolHistory: [LLMMessage] = []
     var ephemeralTailInstruction: String? = nil
     var promptCacheKey: String? = nil
+    var hasContinuationTailTuple: Bool = false
     var mode: MusePromptMode = .wholeManuscript
     var toolManuscript: String = ""
     var toolCausalLimit: Int? = nil
@@ -224,6 +225,7 @@ enum MusePromptBuilder {
             toolHistory: workspace.tools.isEmpty ? [] : actionContext.history,
             ephemeralTailInstruction: ephemeralTailInstruction,
             promptCacheKey: promptCacheKey,
+            hasContinuationTailTuple: !fragmentMessages.isEmpty,
             mode: mode,
             toolManuscript: workspace.tools.isEmpty ? "" : snapshot.manuscript,
             toolCausalLimit: workspace.tools.isEmpty ? nil : snapshot.continuationAnchor,
@@ -282,10 +284,10 @@ enum MusePromptBuilder {
             )
             var extractedInstruction: String?
             var continuationFragment: String?
-            if let last = regenHistory.last, last.role == "assistant" {
+            if let last = regenHistory.last, last.role == .assistant {
                 regenHistory.removeLast()
                 continuationFragment = last.content
-            } else if let last = regenHistory.last, last.role == "user" {
+            } else if let last = regenHistory.last, last.role == .user {
                 regenHistory.removeLast()
                 extractedInstruction = last.content
             }

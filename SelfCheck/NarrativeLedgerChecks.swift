@@ -103,7 +103,6 @@ extension SelfCheck {
             let shrunk = ReFoldManager.apply(
                 history: [.user("新首轮"), .assistant("新首答")],
                 boundary: staleBoundary,
-                modelContextWindow: 64_000,
                 effectiveInputBudget: 16_000
             )
             try expect(

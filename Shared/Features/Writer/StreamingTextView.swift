@@ -47,7 +47,7 @@ struct StreamingTextView: UIViewRepresentable {
             coordinator.appliedForegroundColor = foregroundColor
             coordinator.window = StreamingTextWindow()
             let rendered = coordinator.window.rendered(text, characterCount: characterCount).text
-            applyFullReset(rendered, to: view(uiView), coordinator: coordinator)
+            applyFullReset(rendered, to: uiView, coordinator: coordinator)
             return
         }
 
@@ -154,8 +154,6 @@ struct StreamingTextView: UIViewRepresentable {
         // 降级保护：窗口截断或重置时执行全量重建。
         applyFullReset(rendered, to: uiView, coordinator: coordinator)
     }
-
-    private func view(_ uiView: UITextView) -> UITextView { uiView }
 
     private func applyFullReset(
         _ rendered: String,
