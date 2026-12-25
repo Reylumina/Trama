@@ -17,7 +17,7 @@ struct MuseRecallToolExecution: Equatable {
 func readCollapseLabel(start: Int, end: Int) -> String {
     start == end
         ? "[P\(start) 已在本轮前文提供，略]"
-        : "[P\(start)–\(end) 已在本轮前文提供，略]"
+        : "[P\(start)–P\(end) 已在本轮前文提供，略]"
 }
 
 struct ReadBodyResult {

@@ -119,43 +119,67 @@ extension ContextOrchestrator {
         }
     }
 
+    private struct ScoredThread {
+        let thread: ProspectiveThread
+        let score: Int
+
+        func isOrderedBeforeReady(_ other: Self) -> Bool {
+            let lhsMatched = score > 0
+            let rhsMatched = other.score > 0
+            if lhsMatched != rhsMatched { return lhsMatched }
+            if score != other.score { return score > other.score }
+            let lhsReady = thread.state == .ready
+            let rhsReady = other.thread.state == .ready
+            if lhsReady != rhsReady { return lhsReady }
+            if thread.updatedAt != other.thread.updatedAt {
+                return thread.updatedAt > other.thread.updatedAt
+            }
+            return thread.id < other.thread.id
+        }
+
+        func isOrderedBeforePending(_ other: Self) -> Bool {
+            if score != other.score { return score > other.score }
+            if thread.updatedAt != other.thread.updatedAt {
+                return thread.updatedAt > other.thread.updatedAt
+            }
+            return thread.id < other.thread.id
+        }
+    }
+
     private static func selectSceneThreads(
         state: NarrativeSnapshot,
         onStageIDs: Set<String>,
         lowerScan: String
     ) -> (ready: [ProspectiveThread], pending: [ProspectiveThread]) {
-        let scoredReadyThreads = state.threads.values
-            .filter { $0.state == .ready || ($0.state == .enacted && $0.recurrence == .recurring) }
-            .map { (thread: $0, score: threadSceneRelevanceScore($0, onStageIDs: onStageIDs, lowerScan: lowerScan)) }
-            .sorted { lhs, rhs in
-                (
-                    lhs.score > 0 ? 0 : 1,
-                    -lhs.score,
-                    lhs.thread.state == .ready ? 0 : 1,
-                    -lhs.thread.updatedAt.timeIntervalSinceReferenceDate,
-                    lhs.thread.id
-                ) < (
-                    rhs.score > 0 ? 0 : 1,
-                    -rhs.score,
-                    rhs.thread.state == .ready ? 0 : 1,
-                    -rhs.thread.updatedAt.timeIntervalSinceReferenceDate,
-                    rhs.thread.id
+        let readyCandidates = state.threads.values.filter {
+            $0.state == .ready || ($0.state == .enacted && $0.recurrence == .recurring)
+        }
+        let scoredReadyThreads: [ScoredThread] = readyCandidates
+            .map { thread in
+                ScoredThread(
+                    thread: thread,
+                    score: threadSceneRelevanceScore(thread, onStageIDs: onStageIDs, lowerScan: lowerScan)
                 )
             }
+            .sorted { $0.isOrderedBeforeReady($1) }
+
         let sceneMatchedReady = scoredReadyThreads.filter { $0.score > 0 }.map(\.thread)
         let selectedReadyThreads = sceneMatchedReady.isEmpty
             ? Array(scoredReadyThreads.prefix(2).map(\.thread))
             : Array(sceneMatchedReady.prefix(3))
 
-        let selectedPendingThreads = state.threads.values
-            .filter { $0.state == .pending && threadActivationCueMatches($0, lowerScan: lowerScan) }
-            .map { (thread: $0, score: threadSceneRelevanceScore($0, onStageIDs: onStageIDs, lowerScan: lowerScan)) }
-            .sorted { lhs, rhs in
-                (-lhs.score, -lhs.thread.updatedAt.timeIntervalSinceReferenceDate, lhs.thread.id)
-                    < (-rhs.score, -rhs.thread.updatedAt.timeIntervalSinceReferenceDate, rhs.thread.id)
+        let pendingCandidates = state.threads.values.filter {
+            $0.state == .pending && threadActivationCueMatches($0, lowerScan: lowerScan)
+        }
+        let scoredPendingThreads: [ScoredThread] = pendingCandidates
+            .map { thread in
+                ScoredThread(
+                    thread: thread,
+                    score: threadSceneRelevanceScore(thread, onStageIDs: onStageIDs, lowerScan: lowerScan)
+                )
             }
-            .prefix(2)
-            .map(\.thread)
+            .sorted { $0.isOrderedBeforePending($1) }
+        let selectedPendingThreads = Array(scoredPendingThreads.prefix(2).map(\.thread))
 
         return (selectedReadyThreads, selectedPendingThreads)
     }

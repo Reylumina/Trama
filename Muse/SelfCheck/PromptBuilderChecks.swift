@@ -503,7 +503,7 @@ enum PromptBuilderChecks {
     }
 
     private static func checkHistoryReFoldBoundary(_ failures: inout [String]) {
-        let body = String(repeating: "旧对话内容。", count: 60)
+        let body = String(repeating: "旧对话内容。", count: 12)
         var messages: [ChatMessage] = []
         for index in 0..<16 {
             messages.append(ChatMessage(role: .user, content: "第\(index)轮用户：" + body))
