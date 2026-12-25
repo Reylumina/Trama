@@ -9,6 +9,8 @@
 //   `response.completed`、`response.incomplete` 与 `response.failed`；
 // - 解析 `usage.input_tokens_details.cached_tokens` 并上报缓存命中观测。
 
+import CoreContextKit
+import CoreModelKit
 import Foundation
 
 final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {

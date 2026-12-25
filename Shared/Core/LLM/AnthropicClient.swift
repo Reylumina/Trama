@@ -1,3 +1,5 @@
+import CoreContextKit
+import CoreModelKit
 import Foundation
 
 /// Anthropic Messages API 客户端（`/v1/messages`）。

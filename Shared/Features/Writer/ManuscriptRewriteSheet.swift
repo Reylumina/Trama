@@ -2,6 +2,7 @@
 //
 // 选中文本 → 输入改写提示 → 流式或一次性生成 → 定向替换选区，不改动其余正文与对话记录。
 
+import CoreModelKit
 import SwiftUI
 
 struct ManuscriptRewriteSheet: View {

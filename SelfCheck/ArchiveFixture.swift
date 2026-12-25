@@ -1,4 +1,5 @@
 #if DEBUG
+import CoreModelKit
 import Foundation
 
 /// 自检用的 JSON 全量备份样本。

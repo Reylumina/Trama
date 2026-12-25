@@ -1,5 +1,6 @@
 // 提示词回看：倒序列出 `ProjectPayload.requestSnapshots`，详情保留原始消息顺序与预算。
 
+import CoreModelKit
 import SwiftUI
 
 struct RequestSnapshotsSheet: View {

@@ -1,4 +1,5 @@
 #if DEBUG
+import CoreModelKit
 import Foundation
 
 enum PromptBuilderChecks {

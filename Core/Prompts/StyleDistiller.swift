@@ -1,3 +1,5 @@
+import CoreContextKit
+import CoreModelKit
 import Foundation
 
 /// 文风提炼器：按预算分段统计语言特征，抽取原著示范节选并生成仿写模板。

@@ -2,6 +2,7 @@
 //
 // 章节行复用于写作工作台章节表（`WriterChaptersSheet`），保证展示一致。
 
+import CoreTextKit
 import SwiftUI
 
 /// 目录。章节来自 `ChapterScanner` 扫出的 `session.payload.chapters`，只读索引。

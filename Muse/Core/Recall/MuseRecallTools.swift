@@ -1,3 +1,5 @@
+import CoreContextKit
+import CoreModelKit
 import Foundation
 
 /// 只读精读工具的本地上下文；索引与读取都限定在续写锚点之前。

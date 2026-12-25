@@ -4,39 +4,56 @@ import Foundation
 ///
 /// `start` 是全文 UTF-16 偏移，也是滚动锚点的稳定 id；块本身不存文字，
 /// 避免把整本书再复制一份。
-struct BodyBlock: Codable, Hashable, Sendable {
-    var start: Int
-    var length: Int
+public struct BodyBlock: Codable, Hashable, Sendable {
+    public var start: Int
+    public var length: Int
 
-    var range: NSRange { NSRange(location: start, length: length) }
+    public init(start: Int, length: Int) {
+        self.start = start
+        self.length = length
+    }
+
+    public var range: NSRange { NSRange(location: start, length: length) }
 }
 
 /// 按空行切块，超长段落再按句末切。切法必须稳定，否则旧块锚点会漂。
-enum BodyBlockIndex {
-    static let maxBlockLength = 1200
+public enum BodyBlockIndex {
+    public static let maxBlockLength = 1200
 
-    /// 空行：一个换行与行内空白与再一个换行（兼容 CRLF）。
-    private static let blankLine = try? NSRegularExpression(pattern: "\\n[ \\t\\r]*\\n")
-
-    static func blocks(from text: String) -> [BodyBlock] {
-        let ns = text as NSString
-        let whole = NSRange(location: 0, length: ns.length)
-        guard whole.length > 0 else { return [] }
+    public static func blocks(from text: String) -> [BodyBlock] {
+        let ns = NSString(string: text)
+        let length = ns.length
+        guard length > 0 else { return [] }
 
         var result: [BodyBlock] = []
         var paragraphStart = 0
-        let separators = blankLine?.matches(in: text, options: [], range: whole) ?? []
-        for separator in separators {
-            let range = NSRange(
-                location: paragraphStart,
-                length: separator.range.location - paragraphStart
-            )
-            emit(ns, range: range, into: &result)
-            paragraphStart = separator.range.location + separator.range.length
+        var cursor = 0
+
+        while cursor < length {
+            if ns.character(at: cursor) == 0x0A {
+                var probe = cursor + 1
+                while probe < length {
+                    let ch = ns.character(at: probe)
+                    if ch == 0x20 || ch == 0x09 || ch == 0x0D {
+                        probe += 1
+                    } else {
+                        break
+                    }
+                }
+                if probe < length, ns.character(at: probe) == 0x0A {
+                    let range = NSRange(location: paragraphStart, length: cursor - paragraphStart)
+                    emit(ns, range: range, into: &result)
+                    paragraphStart = probe + 1
+                    cursor = paragraphStart
+                    continue
+                }
+            }
+            cursor += 1
         }
+
         emit(
             ns,
-            range: NSRange(location: paragraphStart, length: ns.length - paragraphStart),
+            range: NSRange(location: paragraphStart, length: length - paragraphStart),
             into: &result
         )
         return result

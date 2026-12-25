@@ -1,5 +1,6 @@
 // 档案列表页：按人物、地点、物件、世界观分组展示，支持搜索、筛选、手动增删改与正文提取。
 
+import CoreModelKit
 import Foundation
 import SwiftUI
 

@@ -1,6 +1,7 @@
 // 对话气泡：用户/助手/系统三种样式与版本切换。
 // 以及流式生成中的气泡（只订阅控制器里的实时文本）。
 
+import CoreModelKit
 import SwiftUI
 import UIKit
 

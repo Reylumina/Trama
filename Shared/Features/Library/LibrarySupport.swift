@@ -1,5 +1,6 @@
 // 书架页共用的小类型：编辑目标、时间格式化、书名的显示值。
 
+import CoreModelKit
 import Foundation
 
 /// 编辑目标枚举，标识待修改的字段与目标项目。

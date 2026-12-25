@@ -1,3 +1,4 @@
+import CoreTextKit
 import Foundation
 
 /// 供状态归约器复用的槽位记录协议：统一事实与认知的归属、权威与撤回语义。
@@ -847,7 +848,7 @@ enum StateReducer {
     private static func appendFieldIfNonEmpty(_ target: inout String, from raw: String) {
         let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if !clean.isEmpty {
-            target = EntityResolver.appendUniqueSentences(target, clean, separator: "")
+            target = NarrativeTextUtilities.appendUniqueSentences(target, clean, separator: "")
         }
     }
 
@@ -882,6 +883,6 @@ enum StateReducer {
     }
 
     static func deduplicatedStrings(_ items: [String]) -> [String] {
-        EntityResolver.deduplicatedNonEmptyStrings(items)
+        NarrativeTextUtilities.deduplicatedNonEmptyStrings(items)
     }
 }

@@ -2,6 +2,8 @@
 //
 // 提示词组装基于不可变快照在后台执行，避免长篇正文与历史记录处理阻塞主线程。
 
+import CoreContextKit
+import CoreModelKit
 import Foundation
 
 /// 一次写作请求的动作。

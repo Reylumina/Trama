@@ -1,3 +1,5 @@
+import CoreContextKit
+import CoreModelKit
 import Foundation
 
 /// 全局设置。落盘到 `Application Support/Trama/settings.json`。
@@ -194,5 +196,20 @@ struct AppSettings: Codable {
     func enabledUniverseEntries(for projectEntryIDs: [String]) -> [UniverseEntry] {
         let selected = Set(projectEntryIDs)
         return universeEntries.filter { $0.enabled && selected.contains($0.id) }
+    }
+}
+
+extension PromptBudget {
+    static func make(
+        settings: AppSettings,
+        model: String,
+        contextWindowOverride: Int? = nil
+    ) throws -> PromptBudget {
+        try make(
+            inputBudgetTokens: settings.inputBudgetTokens,
+            reservedOutputTokens: settings.reservedOutputTokens,
+            model: model,
+            contextWindowOverride: contextWindowOverride
+        )
     }
 }

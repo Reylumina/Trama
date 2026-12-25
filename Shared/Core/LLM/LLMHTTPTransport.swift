@@ -1,5 +1,6 @@
 // LLM 客户端共用的 HTTP/SSE 传输层：统一状态码校验、取消异常归一化与流式错误体读取。
 
+import CoreModelKit
 import Foundation
 
 enum LLMHTTPTransport {

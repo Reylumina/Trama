@@ -1,3 +1,4 @@
+import CoreTextKit
 import Foundation
 
 /// 离线记忆审计发现的问题类别。
@@ -461,7 +462,7 @@ enum MemoryAuditor {
 
         let target = NarrativeConfig.MemoryAudit.summaryCompactTarget
         if page.summary.count > target {
-            page.summary = EntityResolver.trimToSentenceBoundary(page.summary, maxLength: target)
+            page.summary = NarrativeTextUtilities.trimToSentenceBoundary(page.summary, maxLength: target)
             changed = true
         }
 
@@ -501,7 +502,7 @@ enum MemoryAuditor {
     }
 
     private static func deduplicatedStrings(_ items: [String]) -> [String] {
-        EntityResolver.deduplicatedNonEmptyStrings(items)
+        NarrativeTextUtilities.deduplicatedNonEmptyStrings(items)
     }
 
     private static func stableID(prefix: String, key: String) -> String {

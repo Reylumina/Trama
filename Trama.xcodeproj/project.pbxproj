@@ -6,6 +6,12 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		AA00000000000000000000B4 /* CoreTextKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA00000000000000000000B1 /* CoreTextKit */; };
+		AA00000000000000000000B5 /* CoreModelKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA00000000000000000000B2 /* CoreModelKit */; };
+		AA00000000000000000000B6 /* CoreContextKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA00000000000000000000B3 /* CoreContextKit */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
 		AA00000000000000000000A1 /* Trama.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Trama.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -43,6 +49,9 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AA00000000000000000000B4 /* CoreTextKit in Frameworks */,
+				AA00000000000000000000B5 /* CoreModelKit in Frameworks */,
+				AA00000000000000000000B6 /* CoreContextKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -93,6 +102,9 @@
 			);
 			name = Trama;
 			packageProductDependencies = (
+				AA00000000000000000000B1 /* CoreTextKit */,
+				AA00000000000000000000B2 /* CoreModelKit */,
+				AA00000000000000000000B3 /* CoreContextKit */,
 			);
 			productName = Trama;
 			productReference = AA00000000000000000000A1 /* Trama.app */;
@@ -123,6 +135,9 @@
 			);
 			mainGroup = AA00000000000000000000A4;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				AA00000000000000000000B0 /* XCLocalSwiftPackageReference "Packages/TramaCore" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = AA00000000000000000000A5 /* Products */;
 			projectDirPath = "";
@@ -359,6 +374,31 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		AA00000000000000000000B0 /* XCLocalSwiftPackageReference "Packages/TramaCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/TramaCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		AA00000000000000000000B1 /* CoreTextKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA00000000000000000000B0 /* XCLocalSwiftPackageReference "Packages/TramaCore" */;
+			productName = CoreTextKit;
+		};
+		AA00000000000000000000B2 /* CoreModelKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA00000000000000000000B0 /* XCLocalSwiftPackageReference "Packages/TramaCore" */;
+			productName = CoreModelKit;
+		};
+		AA00000000000000000000B3 /* CoreContextKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA00000000000000000000B0 /* XCLocalSwiftPackageReference "Packages/TramaCore" */;
+			productName = CoreContextKit;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = AA00000000000000000000AA /* Project object */;
 }

@@ -1,3 +1,4 @@
+import CoreTextKit
 import Foundation
 
 extension ManuscriptIndex {

@@ -1,3 +1,4 @@
+import CoreContextKit
 import Foundation
 
 /// 文风示范节选抽取、语域评分匹配与参考块组装。

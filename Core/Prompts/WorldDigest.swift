@@ -1,5 +1,6 @@
 // 世界刷新用的正文切段：按 token 预算切片，尽量在换行处断开。
 
+import CoreContextKit
 import Foundation
 
 /// 把正文切成可单独送给模型的片段。

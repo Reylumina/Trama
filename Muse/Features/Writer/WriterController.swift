@@ -1,5 +1,7 @@
 // 写作台生成状态机：负责请求组装、上下文预算校验、流式增量写入、取消与重试调度。
 
+import CoreContextKit
+import CoreModelKit
 import Foundation
 import Observation
 import UIKit

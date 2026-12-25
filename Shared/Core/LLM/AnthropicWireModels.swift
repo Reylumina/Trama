@@ -1,3 +1,5 @@
+import CoreContextKit
+import CoreModelKit
 import Foundation
 
 /// Anthropic Messages API 线格式模型、消息块编码与错误判定辅助。

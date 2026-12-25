@@ -1,3 +1,5 @@
+import CoreContextKit
+import CoreTextKit
 import Foundation
 
 /// 章节下的自然段。章号与全局段号均为 1-based。

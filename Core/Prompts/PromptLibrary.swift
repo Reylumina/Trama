@@ -1,3 +1,4 @@
+import CoreTextKit
 import Foundation
 
 /// Trama 提示词模板与辅助格式化函数。
@@ -89,11 +90,7 @@ enum PromptLibrary {
     // MARK: - 模板渲染与格式化
 
     static func render(_ template: String, _ values: [String: String]) -> String {
-        var out = template
-        for (key, value) in values {
-            out = out.replacingOccurrences(of: "{{" + key + "}}", with: value)
-        }
-        return out
+        PromptTemplate.render(template, values)
     }
 
     static func singleLine(_ text: String) -> String {

@@ -1,3 +1,5 @@
+import CoreModelKit
+import CoreTextKit
 import Foundation
 
 /// 将写作上下文按固定顺序组装为 system 侧提示词块。

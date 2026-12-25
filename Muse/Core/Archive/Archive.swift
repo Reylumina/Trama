@@ -1,3 +1,4 @@
+import CoreModelKit
 import Foundation
 
 /// Muse JSON 存档编解码与信封定义。

@@ -1,3 +1,6 @@
+import CoreContextKit
+import CoreModelKit
+import CoreTextKit
 import Foundation
 
 /// 尾部场次正文截取档位，兼顾局部衔接连贯性与上下文窗口预算。

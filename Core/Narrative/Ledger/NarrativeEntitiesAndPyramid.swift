@@ -1,3 +1,5 @@
+import CoreModelKit
+import CoreTextKit
 import Foundation
 
 enum EntityKind: String, Codable, Hashable, CaseIterable {

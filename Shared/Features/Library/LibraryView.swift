@@ -6,6 +6,7 @@
 // 宽屏（iPad、可调整大小的窗口）下列表按 `Theme.Layout.formMaxWidth` 居中，
 // 页面底色铺满，内容不随窗口拉伸。
 
+import CoreModelKit
 import SwiftUI
 
 struct LibraryView: View {

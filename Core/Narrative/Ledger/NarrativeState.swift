@@ -1,3 +1,4 @@
+import CoreContextKit
 import Foundation
 
 /// 单本书的叙事状态：维护现状档案与记录（实体、事实、认知、伏笔、文风与折叠边界）以及线性剧情时间线。

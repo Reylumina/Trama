@@ -1,4 +1,5 @@
 #if DEBUG
+import CoreContextKit
 import Foundation
 
 extension SelfCheck {

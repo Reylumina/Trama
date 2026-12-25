@@ -1,7 +1,7 @@
 import Foundation
 
 /// 通用 JSON 值模型，用于承载工具 Schema、工具参数与第三方响应中的动态 JSON。
-enum JSONValue: Codable, Hashable, Sendable {
+public enum JSONValue: Codable, Hashable, Sendable {
     case null
     case bool(Bool)
     case int(Int)
@@ -10,7 +10,7 @@ enum JSONValue: Codable, Hashable, Sendable {
     case array([JSONValue])
     case object([String: JSONValue])
 
-    init(from decoder: Decoder) throws {
+    public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         if container.decodeNil() {
             self = .null
@@ -46,7 +46,7 @@ enum JSONValue: Codable, Hashable, Sendable {
         )
     }
 
-    func encode(to encoder: Encoder) throws {
+    public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
         switch self {
         case .null:
@@ -66,12 +66,12 @@ enum JSONValue: Codable, Hashable, Sendable {
         }
     }
 
-    static func parse(_ jsonString: String) -> JSONValue? {
+    public static func parse(_ jsonString: String) -> JSONValue? {
         guard let data = jsonString.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(JSONValue.self, from: data)
     }
 
-    func jsonString() -> String {
+    public func jsonString() -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         guard let data = try? encoder.encode(self),
@@ -81,32 +81,32 @@ enum JSONValue: Codable, Hashable, Sendable {
         return string
     }
 
-    var objectValue: [String: JSONValue]? {
+    public var objectValue: [String: JSONValue]? {
         if case .object(let value) = self { return value }
         return nil
     }
 
-    var arrayValue: [JSONValue]? {
+    public var arrayValue: [JSONValue]? {
         if case .array(let value) = self { return value }
         return nil
     }
 
-    var stringValue: String? {
+    public var stringValue: String? {
         if case .string(let value) = self { return value }
         return nil
     }
 
-    var boolValue: Bool? {
+    public var boolValue: Bool? {
         if case .bool(let value) = self { return value }
         return nil
     }
 
-    var intValue: Int? {
+    public var intValue: Int? {
         if case .int(let value) = self { return value }
         return nil
     }
 
-    var doubleValue: Double? {
+    public var doubleValue: Double? {
         switch self {
         case .double(let value):
             return value
@@ -117,14 +117,14 @@ enum JSONValue: Codable, Hashable, Sendable {
         }
     }
 
-    subscript(key: String) -> JSONValue? {
+    public subscript(key: String) -> JSONValue? {
         objectValue?[key]
     }
 }
 
 /// 线格式请求体的统一编码入口：固定键序并保留斜杠，保证服务端 KV Cache 前缀稳定。
-enum LLMWireJSON {
-    static func encode<T: Encodable>(_ value: T) -> Data {
+public enum LLMWireJSON {
+    public static func encode<T: Encodable>(_ value: T) -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return (try? encoder.encode(value)) ?? Data()

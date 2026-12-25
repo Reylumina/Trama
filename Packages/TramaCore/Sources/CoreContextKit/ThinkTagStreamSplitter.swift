@@ -1,7 +1,8 @@
+import CoreModelKit
 import Foundation
 
 /// 流式 `<think>...</think>` 标签剥离状态机：按标签边界自动拆分为 `.reasoning` 与 `.delta`，支持标签被 SSE 分片截断。
-struct ThinkTagStreamSplitter {
+public struct ThinkTagStreamSplitter: Sendable {
     private static let openTag = "<think>"
     private static let closeTag = "</think>"
 
@@ -10,12 +11,12 @@ struct ThinkTagStreamSplitter {
     private var trimLeadingNewlineAfterClose: Bool = false
     private var checkDuplicateOpenTag: Bool
 
-    init(startsInsideThink: Bool = false) {
+    public init(startsInsideThink: Bool = false) {
         self.insideThink = startsInsideThink
         self.checkDuplicateOpenTag = startsInsideThink
     }
 
-    mutating func push(_ chunk: String) -> [LLMStreamEvent] {
+    public mutating func push(_ chunk: String) -> [LLMStreamEvent] {
         guard !chunk.isEmpty else { return [] }
         buffer += chunk
         var events: [LLMStreamEvent] = []
@@ -37,7 +38,6 @@ struct ThinkTagStreamSplitter {
         return events
     }
 
-    /// 若刚闭合 `</think>`，跳过紧随其后的单个换行；遇到孤立 `\r` 时返回 `false` 等待下一分片。
     private mutating func consumePostCloseNewlineIfNeeded() -> Bool {
         guard trimLeadingNewlineAfterClose else { return true }
         if buffer == "\r" { return false }
@@ -50,7 +50,6 @@ struct ThinkTagStreamSplitter {
         return true
     }
 
-    /// 当状态机初始位于 `<think>` 内时，跳过首部重复出现的 `<think>` 及其后单个换行。
     private mutating func consumeDuplicateOpenTagIfNeeded() -> Bool {
         guard checkDuplicateOpenTag else { return true }
         if buffer.count < Self.openTag.count && Self.openTag.hasPrefix(buffer) {
@@ -68,7 +67,6 @@ struct ThinkTagStreamSplitter {
         return true
     }
 
-    /// 输出 `tag` 之前的安全文本；找到完整标签返回 `true` 并移除标签，否则保留尾部前缀并返回 `false`。
     private mutating func emitUntilTag(
         _ tag: String,
         asReasoning: Bool,
@@ -93,7 +91,7 @@ struct ThinkTagStreamSplitter {
         return false
     }
 
-    mutating func finish() -> [LLMStreamEvent] {
+    public mutating func finish() -> [LLMStreamEvent] {
         guard !buffer.isEmpty else { return [] }
         let tail = buffer
         buffer = ""
@@ -102,7 +100,7 @@ struct ThinkTagStreamSplitter {
     }
 
     /// 一次性文本（非流式 `complete`）剥离 `<think>...</think>`。
-    static func stripThinkTags(
+    public static func stripThinkTags(
         from text: String,
         startsInsideThink: Bool = false
     ) -> (prose: String, reasoning: String) {

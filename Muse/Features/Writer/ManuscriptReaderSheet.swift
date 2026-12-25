@@ -3,6 +3,8 @@
 // 创作界面采用单栏布局，正文视图独立承载。
 // 阅读状态不唤起键盘，切换至编辑状态时激活第一响应者，退出编辑立即保存并更新只读视图。
 
+import CoreModelKit
+import CoreTextKit
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers

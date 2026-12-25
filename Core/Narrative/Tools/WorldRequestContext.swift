@@ -1,3 +1,4 @@
+import CoreModelKit
 import Foundation
 
 /// 世界流程里需要把原始响应交给 UI 展示时用的错误。

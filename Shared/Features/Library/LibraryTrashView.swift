@@ -2,6 +2,7 @@
 //
 // 彻底删除不可逆，经 `.alert` 二次确认。
 
+import CoreModelKit
 import SwiftUI
 
 struct LibraryTrashView: View {

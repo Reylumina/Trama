@@ -1,3 +1,5 @@
+import CoreModelKit
+import CoreTextKit
 import Foundation
 import Observation
 

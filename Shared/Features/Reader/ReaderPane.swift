@@ -1,5 +1,7 @@
 // 阅读页主界面：全文搜索、显示设置、章节与段落导航及书签管理。
 
+import CoreModelKit
+import CoreTextKit
 import Foundation
 import SwiftUI
 

@@ -1,7 +1,9 @@
 name: CI
 run-name: "CI #${{ github.run_number }}"
 
-# 每次推送 main 与 PR 自动执行：Trama 与 Muse 模拟器完整编译与 -runSelfCheck 断言。
+# 每次推送 main 与 PR 自动执行：
+# 1. Linux 极速验证纯 Swift 6 核心包（Packages/TramaCore）完整编译、严格并发与单元测试；
+# 2. macOS 15 矩阵验证 Trama 与 Muse 模拟器完整编译与 -runSelfCheck 断言。
 
 on:
   push:
@@ -17,6 +19,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  swift-packages:
+    name: Swift 6 Package Tests (Linux)
+    runs-on: ubuntu-latest
+    container: swift:6.0-noble
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build and test TramaCore
+        run: swift test --package-path Packages/TramaCore
+
   ios-selfcheck:
     name: Build & SelfCheck (${{ matrix.name }})
     runs-on: macos-15

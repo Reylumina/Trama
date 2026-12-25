@@ -1,65 +1,7 @@
+import CoreContextKit
+import CoreModelKit
 import Foundation
 import os
-
-/// 对话消息角色。JSON 编解码沿用 `system` / `user` / `assistant` / `tool` 字符串。
-enum LLMRole: String, Codable, Hashable, Sendable, CustomStringConvertible {
-    case system
-    case user
-    case assistant
-    case tool
-
-    var description: String { rawValue }
-}
-
-/// 发送给 LLM 的消息结构。与 `ChatMessage` 区分：`ChatMessage` 为 UI 层
-/// 编辑实体（包含多分支），此处仅包含实际发送所需的 role 与 content。
-struct LLMMessage: Codable, Hashable {
-    var role: LLMRole
-    var content: String
-    var reasoningContent: String? = nil
-    /// 模型发起的函数调用清单（工具对话轮次序列化用）。
-    var toolCalls: [LLMToolCall]? = nil
-    /// 工具返回消息关联的调用 ID（`role == .tool` 时附带）。
-    var toolCallID: String? = nil
-
-    static func system(_ s: String) -> LLMMessage { .init(role: .system, content: s) }
-    static func user(_ s: String) -> LLMMessage { .init(role: .user, content: s) }
-    static func assistant(
-        _ s: String,
-        reasoningContent: String? = nil
-    ) -> LLMMessage {
-        .init(role: .assistant, content: s, reasoningContent: reasoningContent)
-    }
-    static func assistantToolCalls(
-        _ calls: [LLMToolCall],
-        content: String = "",
-        reasoningContent: String? = nil
-    ) -> LLMMessage {
-        .init(
-            role: .assistant,
-            content: content,
-            reasoningContent: reasoningContent,
-            toolCalls: calls.isEmpty ? nil : calls
-        )
-    }
-    static func toolResult(callID: String, content: String) -> LLMMessage {
-        .init(role: .tool, content: content, toolCallID: callID)
-    }
-}
-
-/// 发给 `tools` 的函数定义（OpenAI function calling）。
-struct LLMToolDefinition: Sendable, Hashable {
-    var name: String
-    var description: String
-    var parametersJSON: String
-}
-
-/// 模型返回的函数调用（各协议解析后统一为此结构）。
-struct LLMToolCall: Codable, Hashable, Sendable {
-    var id: String
-    var functionName: String
-    var arguments: String
-}
 
 /// 一次聊天补全请求。
 ///
@@ -157,68 +99,6 @@ struct LLMRequest {
     /// 序列化请求体；思考档位与推理字段按服务商能力档案决定。
     func jsonBody(provider: ProviderSetting) -> Data {
         OpenAICompatibleClient.requestBody(for: self, provider: provider)
-    }
-}
-
-/// 流式事件枚举。除正文增量外，支持携带「思考过程」「只读工具调用」与「结束原因」：
-/// DeepSeek 等推理模型会优先输出 `reasoning_content`。
-enum LLMStreamEvent: Equatable {
-    case delta(String)
-    case reasoning(String)
-    case toolCalls([LLMToolCall])
-    case finished(reason: String?)
-}
-
-enum LLMError: LocalizedError, Equatable {
-    case notConfigured
-    case missingAPIKey(String)
-    case badURL(String)
-    case http(status: Int, body: String)
-    case decoding(String)
-    case cancelled
-    /// 空响应错误。附带服务端原始响应内容，便于明确具体错误原因。
-    case emptyResponse(detail: String)
-    /// 命中输出上限，响应被截断。结构化 JSON 任务不能继续解析。
-    case truncated(detail: String)
-    /// 服务端在 200 响应里下发的错误，或流在结束标记前中断。
-    case streamError(detail: String)
-
-    var errorDescription: String? {
-        switch self {
-        case .notConfigured:
-            return "暂无可用的 AI 服务商，请先在设置中填写服务地址与 API Key。"
-        case .missingAPIKey(let name):
-            return "尚未填写 \(name) 的 API Key。"
-        case .badURL(let url):
-            return "服务地址不合法：\(url)"
-        case .http(let status, let body):
-            let snippet = body.prefix(300)
-            return "请求失败（HTTP \(status)）：\(snippet)"
-        case .decoding(let detail):
-            return "响应解析失败：\(detail)"
-        case .cancelled:
-            return "已取消。"
-        case .emptyResponse(let detail):
-            if detail.isEmpty {
-                return "模型返回了空响应，请检查模型兼容性或切换流式模式。"
-            }
-            return "模型返回了空响应。服务端原始返回：\(detail)"
-        case .truncated(let detail):
-            return "模型输出触及上限，响应被截断；本段未应用。\(detail)"
-        case .streamError(let detail):
-            return "生成中断：\(detail)"
-        }
-    }
-}
-
-extension Error {
-    /// 取消操作包含三种形态：结构化并发取消、URLSession 错误及客户端统一映射后的 `LLMError`。
-    /// 生成流程依赖此判定区分「用户主动停止」与「请求实际失败」。
-    var isLLMCancellation: Bool {
-        if self is CancellationError { return true }
-        if let llm = self as? LLMError { return llm == .cancelled }
-        if let url = self as? URLError { return url.code == .cancelled }
-        return false
     }
 }
 

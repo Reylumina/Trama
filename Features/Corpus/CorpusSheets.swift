@@ -1,5 +1,6 @@
 // 语料收集库的弹窗与 AI 提取面板：负责路由分发及从粘贴文本中提取结构化语料。
 
+import CoreModelKit
 import SwiftUI
 
 struct CorpusSheetDestination: View {

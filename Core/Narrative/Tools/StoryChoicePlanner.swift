@@ -1,3 +1,4 @@
+import CoreModelKit
 import Foundation
 
 /// 单条可供作者点选定调的后续剧情分支选项。

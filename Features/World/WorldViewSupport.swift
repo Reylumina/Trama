@@ -1,5 +1,6 @@
 // 叙事管理页面共用状态读取、领域映射与统一错误弹窗修饰器。
 
+import CoreModelKit
 import Foundation
 import SwiftUI
 

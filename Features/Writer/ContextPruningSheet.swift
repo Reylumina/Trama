@@ -1,3 +1,4 @@
+import CoreModelKit
 import SwiftUI
 
 /// 单条对话消息的上下文摘要编辑浮层：将敏感或高感官细节压成客观摘要发给模型，原对话完整保留。

@@ -1,3 +1,5 @@
+import CoreModelKit
+import CoreTextKit
 import Foundation
 
 /// 窗口编辑状态：仅保留正文末尾指定页数，起止均对齐分页边界。

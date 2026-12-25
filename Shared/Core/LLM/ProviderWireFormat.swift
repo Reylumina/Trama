@@ -1,3 +1,4 @@
+import CoreModelKit
 import Foundation
 
 /// 服务商能力档案、思考档位规范与线路差异。

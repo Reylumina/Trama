@@ -1,3 +1,5 @@
+import CoreContextKit
+import CoreTextKit
 import Foundation
 
 /// 端侧轻量 BM25F 历史正文句窗检索（纯内存计算，零外部依赖、零网络调用）。

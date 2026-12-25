@@ -1,5 +1,6 @@
 // 写作台模型与生成快捷浮层：切换已配置服务商、模型、思考档位与温度。
 
+import CoreModelKit
 import Foundation
 import SwiftUI
 

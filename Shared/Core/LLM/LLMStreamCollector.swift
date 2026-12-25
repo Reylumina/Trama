@@ -1,5 +1,7 @@
 // LLM 流式消费公共状态机：收口原始行日志、思考标签拆分、用量统计与结束校验。
 
+import CoreContextKit
+import CoreModelKit
 import Foundation
 
 struct LLMStreamCollector {

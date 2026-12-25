@@ -2,6 +2,7 @@
 //
 // 界面采用对话优先布局，底部常驻输入条；正文承载于独立全屏页面，保障移动端横向展示空间。
 
+import CoreModelKit
 import Foundation
 import SwiftUI
 import UIKit

@@ -1,3 +1,4 @@
+import CoreModelKit
 import Foundation
 
 /// 前瞻伏笔状态迁移的单步事件。

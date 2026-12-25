@@ -1,3 +1,4 @@
+import CoreModelKit
 import Foundation
 
 /// 分层记忆金字塔滚动巩固器：

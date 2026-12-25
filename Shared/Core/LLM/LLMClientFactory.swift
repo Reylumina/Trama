@@ -1,3 +1,4 @@
+import CoreModelKit
 import Foundation
 
 /// 多协议 LLM 客户端路由工厂：解析生效地址、校验鉴权要求并分发各协议客户端。

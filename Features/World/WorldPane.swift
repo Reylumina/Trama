@@ -1,5 +1,6 @@
 // 「世界」工作台：档案、剧情与文风三栏直出界面，以及顶栏动作和世界核查入口。
 
+import CoreModelKit
 import Foundation
 import SwiftUI
 

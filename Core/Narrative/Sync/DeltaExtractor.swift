@@ -1,3 +1,4 @@
+import CoreModelKit
 import Foundation
 
 /// 后台增量抽取判定的前一段叙事层级。

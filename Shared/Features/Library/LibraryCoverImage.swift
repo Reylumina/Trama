@@ -6,6 +6,7 @@
 // 尺寸与样式由本文件规范：3:4 比例配合 @ScaledMetric，
 // 继续写作、全部书稿、分支与回收站共用统一封面规范，保持视觉一致。
 
+import CoreModelKit
 import SwiftUI
 import UIKit
 

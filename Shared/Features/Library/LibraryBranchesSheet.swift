@@ -2,6 +2,7 @@
 //
 // 分支也是独立书稿：行内沿用书架的「书脊、书名与一行元数据」语法。
 
+import CoreModelKit
 import SwiftUI
 
 struct LibraryBranchesSheet: View {

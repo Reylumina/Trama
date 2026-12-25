@@ -1,3 +1,5 @@
+import CoreContextKit
+import CoreModelKit
 import Foundation
 
 /// 全局设置。落盘到 `Application Support/Muse/settings.json`。
@@ -156,5 +158,19 @@ struct AppSettings: Codable {
     var activeProvider: ProviderSetting? {
         providers.first { $0.id == activeProviderID } ?? providers.first
     }
+}
 
+extension PromptBudget {
+    static func make(
+        settings: AppSettings,
+        model: String,
+        contextWindowOverride: Int? = nil
+    ) throws -> PromptBudget {
+        try make(
+            inputBudgetTokens: settings.inputBudgetTokens,
+            reservedOutputTokens: settings.reservedOutputTokens,
+            model: model,
+            contextWindowOverride: contextWindowOverride
+        )
+    }
 }

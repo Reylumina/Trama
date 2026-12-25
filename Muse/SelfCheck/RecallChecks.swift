@@ -1,4 +1,6 @@
 #if DEBUG
+import CoreContextKit
+import CoreModelKit
 import Foundation
 
 enum RecallChecks {
@@ -712,7 +714,6 @@ enum RecallChecks {
 
     private static func checkReFoldAndRestore(_ failures: inout [String]) {
         let horizon = ReFoldManager.adaptiveHorizonTokens(
-            modelContextWindow: 1_000_000,
             effectiveInputBudget: 100_000
         )
         let lowWater = ReFoldManager.lowWaterTokens(for: horizon)
@@ -721,7 +722,6 @@ enum RecallChecks {
                 && horizon == 64_000
                 && lowWater == 41_600
                 && ReFoldManager.adaptiveHorizonTokens(
-                    modelContextWindow: 128_000,
                     effectiveInputBudget: 24_000
                 ) == 24_000,
             "ReFold 应封顶 64K、按有效输入预算截顶并以 65% 作为低水位",
@@ -738,7 +738,6 @@ enum RecallChecks {
         let firstFold = ReFoldManager.apply(
             history: history,
             boundary: ReFoldBoundary(),
-            modelContextWindow: 128_000,
             effectiveInputBudget: 100_000,
             allowRestoreTool: true
         )
@@ -769,7 +768,6 @@ enum RecallChecks {
         let secondFold = ReFoldManager.apply(
             history: appended,
             boundary: firstFold.updatedBoundary,
-            modelContextWindow: 128_000,
             effectiveInputBudget: 100_000,
             allowRestoreTool: true
         )
@@ -784,7 +782,6 @@ enum RecallChecks {
         let noRestore = ReFoldManager.apply(
             history: history,
             boundary: ReFoldBoundary(),
-            modelContextWindow: 128_000,
             effectiveInputBudget: 100_000,
             allowRestoreTool: false
         )

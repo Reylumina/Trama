@@ -1,5 +1,6 @@
 // 码字机消息菜单、正文插入撤销、回退分支、多选删除与正文导入导出动作。
 
+import CoreModelKit
 import SwiftUI
 import UIKit
 

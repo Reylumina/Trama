@@ -1,3 +1,4 @@
+import CoreModelKit
 import Foundation
 
 /// 模型目录。
@@ -34,14 +35,9 @@ enum ModelCatalog {
         }
     }
 
-    /// 上下文窗口。在役 Claude、Gemini、DeepSeek 与 gpt-6 模型均为 1M。
+    /// 上下文窗口。委托 `ModelContextCatalog` 单一事实源。
     static func contextWindow(for model: String) -> Int? {
-        let name = model.lowercased()
-        if name.contains("deepseek") { return 1_000_000 }
-        if name.contains("gpt-6") { return 1_000_000 }
-        if name.contains("gemini") { return 1_000_000 }
-        if name.contains("claude") { return 1_000_000 }
-        return nil
+        ModelContextCatalog.knownContextWindow(for: model)
     }
 }
 

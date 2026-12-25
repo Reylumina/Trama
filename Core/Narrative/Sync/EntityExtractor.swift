@@ -1,3 +1,4 @@
+import CoreModelKit
 import Foundation
 
 /// 档案提取器：从正文末尾或指定片区增量提取、更新四类档案（人物、地点、物件、世界观），

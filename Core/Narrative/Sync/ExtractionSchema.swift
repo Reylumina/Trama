@@ -1,3 +1,4 @@
+import CoreModelKit
 import Foundation
 
 /// 结构化输出解析共用错误类型。

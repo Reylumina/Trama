@@ -1,3 +1,4 @@
+import CoreModelKit
 import Foundation
 
 /// 双端共用的流式输出、缓冲节流、后台保活与收尾状态机。

@@ -6,6 +6,7 @@
 // 流程页由「存档与备份」页推进导航栈，不用 fullScreenCover：文件选取器收起与
 // 自定义弹窗转场并发时，后者可能被系统丢弃导致无响应。
 
+import CoreModelKit
 import Foundation
 import Observation
 

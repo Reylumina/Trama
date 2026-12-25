@@ -1,3 +1,4 @@
+import CoreModelKit
 import Foundation
 
 /// 将全局预设、技能、去 AI 味规则与正文按稳定顺序组装为块。

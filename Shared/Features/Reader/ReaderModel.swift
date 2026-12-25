@@ -1,5 +1,6 @@
 // 阅读页数据层：正文分块与分页读取、偏移定位与全文搜索。
 
+import CoreTextKit
 import Foundation
 import os
 

@@ -1,4 +1,6 @@
 #if DEBUG
+import CoreModelKit
+import CoreTextKit
 import Foundation
 
 extension SelfCheck {

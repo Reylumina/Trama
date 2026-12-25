@@ -1,3 +1,4 @@
+import CoreModelKit
 import SwiftUI
 
 /// 根容器：灵感、阅读与设置三个一级 Tab，共享当前书稿选择。

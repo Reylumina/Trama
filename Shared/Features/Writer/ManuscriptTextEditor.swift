@@ -1,5 +1,6 @@
 // 正文编辑区：包装 UITextView 以获取光标位置并按字符偏移滚动。
 
+import CoreModelKit
 import SwiftUI
 import UIKit
 

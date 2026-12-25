@@ -1,5 +1,6 @@
 // 剧情推演页：基于当前剧情、伏笔与关键实体生成 2-3 条候选走向供选用。
 
+import CoreModelKit
 import Foundation
 import SwiftUI
 

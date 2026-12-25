@@ -1,3 +1,5 @@
+import CoreContextKit
+import CoreModelKit
 import Foundation
 
 /// 一次灵感请求的动作。
@@ -180,15 +182,9 @@ enum MusePromptBuilder {
             + (ephemeralTailInstruction.map { TokenEstimator.estimate($0) } ?? 0)
         let remainingForHistory = max(0, budget - fixedTokens)
 
-        let modelContextWindow = snapshot.settings.contextWindowTokens > 0
-            ? snapshot.settings.contextWindowTokens
-            : TokenEstimator.contextWindow(
-                for: snapshot.settings.activeProvider?.resolvedModel ?? ""
-            )
         let reFoldPlan = ReFoldManager.apply(
             history: actionContext.history,
             boundary: snapshot.reFoldBoundary,
-            modelContextWindow: modelContextWindow,
             effectiveInputBudget: remainingForHistory,
             allowRestoreTool: !workspace.tools.isEmpty
         )

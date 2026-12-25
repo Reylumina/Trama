@@ -1,3 +1,4 @@
+import CoreModelKit
 import SwiftUI
 
 /// 根容器：五个一级 Tab，共享「当前书稿」选择。

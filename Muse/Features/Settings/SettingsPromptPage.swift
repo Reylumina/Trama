@@ -1,5 +1,6 @@
 // 设置二级页「提示词与召回」：全局写作基准与召回行为开关。
 
+import CoreModelKit
 import SwiftUI
 
 struct SettingsPromptPage: View {

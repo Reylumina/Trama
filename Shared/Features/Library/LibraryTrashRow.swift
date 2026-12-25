@@ -5,6 +5,7 @@
 //
 // 行内辅助操作使用文本按钮，保持视觉层级清晰。
 
+import CoreModelKit
 import SwiftUI
 
 struct LibraryTrashRow: View {

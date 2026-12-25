@@ -1,6 +1,7 @@
 // 世界核查页：排查角色认知冲突、档案冗长、缺少依据的记录与久未回收的伏笔，
 // 支持逐条确认（同步事实、保留信息差、跳转编辑或忽略）及安全项一键整理。
 
+import CoreModelKit
 import Foundation
 import SwiftUI
 

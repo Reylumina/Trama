@@ -1,5 +1,6 @@
 // 写作台章节导航：搜索、字数、当前章标记与点选跳转。
 
+import CoreTextKit
 import SwiftUI
 
 struct WriterChaptersSheet: View {

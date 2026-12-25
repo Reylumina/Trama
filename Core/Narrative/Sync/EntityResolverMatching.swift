@@ -1,5 +1,5 @@
+import CoreTextKit
 import Foundation
-import NaturalLanguage
 
 /// 实体名称归一化、泛称过滤、相似度排序与候选匹配辅助。
 extension EntityResolver {
@@ -53,21 +53,6 @@ extension EntityResolver {
 
     private static let singleCharTitleTerms: Set<String> = [
         "哥", "姐", "弟", "妹", "叔", "姨", "伯", "爷", "奶", "爹", "娘", "总", "老", "小",
-    ]
-
-    private static let comparisonPunctuation: Set<Character> = [
-        "；", ";", "，", ",", "。", "！", "!", "？", "?", "、",
-        "\n", "\r", "\t", " ", "#", "-", "*",
-        "“", "”", "\"", "‘", "’", "（", "(", "）", ")", "【", "[", "】", "]",
-        "：", ":", "—", "…",
-    ]
-
-    private static let sentenceTerminators: Set<Character> = [
-        "。", "！", "？", "!", "?", "；", ";",
-    ]
-
-    private static let trailingClosers: Set<Character> = [
-        "”", "」", "』", "’", "）", ")", "\"", "'", "】", "]",
     ]
 
     /// 名称归一化：去首尾与内部全部空白、统一小写并折叠常见全半角符号。
@@ -212,143 +197,39 @@ extension EntityResolver {
     }
 
     static func deduplicatedNonEmptyStrings(_ items: [String]) -> [String] {
-        var seen = Set<String>()
-        var out: [String] = []
-        for raw in items {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
-            out.append(trimmed)
-        }
-        return out
+        NarrativeTextUtilities.deduplicatedNonEmptyStrings(items)
     }
 
     // MARK: - 句级去重追加
 
-    /// 旧内容只读：新内容按换行与句末标点切句，剔除旧文本已包含的句子后追加，防止覆盖历史设定与因果。
     static func appendUniqueSentences(
         _ existing: String,
         _ incoming: String,
         separator: String = "\n"
     ) -> String {
-        let oldText = existing.trimmingCharacters(in: .whitespacesAndNewlines)
-        let newText = incoming.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !newText.isEmpty else { return existing }
-        guard !oldText.isEmpty else { return newText }
-
-        let oldKey = comparisonKey(oldText)
-        var seen = Set<String>()
-        var additions: [String] = []
-        for piece in splitSentences(newText) {
-            let key = comparisonKey(piece)
-            guard !key.isEmpty, !oldKey.contains(key), seen.insert(key).inserted else { continue }
-            additions.append(piece)
-        }
-        guard !additions.isEmpty else { return existing }
-        let block = separator.isEmpty ? joinParagraph(additions) : additions.joined(separator: separator)
-        return oldText + "\n" + block
+        NarrativeTextUtilities.appendUniqueSentences(existing, incoming, separator: separator)
     }
 
     private static func comparisonKey(_ text: String) -> String {
-        text.lowercased().filter {
-            !$0.isWhitespace && !comparisonPunctuation.contains($0)
-        }
+        NarrativeTextUtilities.comparisonKey(text)
     }
 
-    /// 使用系统 `NLTokenizer(unit: .sentence)` 断句（保留换行分段优先），避免小数点、省略号或引号嵌套误切。
     static func splitSentences(_ text: String) -> [String] {
-        let paragraphs = text
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        guard !paragraphs.isEmpty else { return [] }
-
-        var sentences: [String] = []
-        for para in paragraphs {
-            let tokenizer = NLTokenizer(unit: .sentence)
-            tokenizer.string = para
-            var paraSentences: [String] = []
-            tokenizer.enumerateTokens(in: para.startIndex..<para.endIndex) { range, _ in
-                let piece = String(para[range]).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !piece.isEmpty else { return true }
-                if !paraSentences.isEmpty, piece.allSatisfy({ trailingClosers.contains($0) }) {
-                    paraSentences[paraSentences.count - 1] += piece
-                } else {
-                    paraSentences.append(piece)
-                }
-                return true
-            }
-            if paraSentences.isEmpty {
-                sentences.append(para)
-            } else {
-                sentences.append(contentsOf: paraSentences)
-            }
-        }
-        return sentences
+        NarrativeTextUtilities.splitSentences(text)
     }
 
-    private static func joinParagraph(_ sentences: [String]) -> String {
-        var out = ""
-        for sentence in sentences {
-            if !out.isEmpty, let last = out.last,
-               !sentenceTerminators.contains(last), !trailingClosers.contains(last) {
-                out.append("。")
-            }
-            out.append(sentence)
-        }
-        return out
-    }
-
-    /// 按完整句子顺序裁剪长度，避免抽取或展示时跳掉中间句造成断章取义。
     static func trimToSentenceBoundary(_ text: String, maxLength: Int) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count > maxLength, maxLength > 0 else { return trimmed }
-        let sentences = splitSentences(trimmed)
-        guard !sentences.isEmpty else { return String(trimmed.prefix(maxLength)) }
-
-        var kept: [String] = []
-        var used = 0
-        for sentence in sentences {
-            let cost = kept.isEmpty ? sentence.count : (sentence.count + 1)
-            if used + cost > maxLength {
-                break
-            }
-            kept.append(sentence)
-            used += cost
-        }
-        if !kept.isEmpty {
-            return joinParagraph(kept)
-        }
-        let first = sentences[0]
-        let slice = String(first.prefix(maxLength))
-        let softBreaks: Set<Character> = ["，", ",", "；", ";", "、", "：", ":"]
-        if let breakIdx = slice.lastIndex(where: { softBreaks.contains($0) }),
-           slice.distance(from: slice.startIndex, to: breakIdx) >= maxLength / 2 {
-            return String(slice[..<breakIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return slice
+        NarrativeTextUtilities.trimToSentenceBoundary(text, maxLength: maxLength)
     }
 
-    /// 清除字段自身重复句，并剔除已在对照字段中完整出现的句子（防止身份、性格、声线互抄）。
     static func deduplicateCrossFieldText(
         primary: String,
         referenceTexts: [String]
     ) -> String {
-        let cleanPrimary = primary.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanPrimary.isEmpty else { return "" }
-        let refKeys = referenceTexts
-            .map { comparisonKey($0) }
-            .filter { !$0.isEmpty }
-        var seen = Set<String>()
-        var kept: [String] = []
-        for sentence in splitSentences(cleanPrimary) {
-            let key = comparisonKey(sentence)
-            guard !key.isEmpty else { continue }
-            let coveredByRef = refKeys.contains { $0.contains(key) }
-            guard !coveredByRef, seen.insert(key).inserted else { continue }
-            kept.append(sentence)
-        }
-        guard !kept.isEmpty else { return "" }
-        return joinParagraph(kept)
+        NarrativeTextUtilities.deduplicateCrossFieldText(
+            primary: primary,
+            referenceTexts: referenceTexts
+        )
     }
 
     /// 判断实体档案是否存在句内重复或跨字段（identity / summary / voiceProfile）重复句。

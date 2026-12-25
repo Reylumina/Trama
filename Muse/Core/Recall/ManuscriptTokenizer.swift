@@ -1,3 +1,4 @@
+import CoreTextKit
 import Foundation
 
 /// 中文长文分词与查询归一化，供段落级 BM25F 与工具检索共用。

@@ -1,3 +1,4 @@
+import CoreModelKit
 import Foundation
 
 /// 一本书导入后的规模摘要。

@@ -1,5 +1,7 @@
 // 设置三级子页面与共用区块：长上下文预算、外观与交互配置。
 
+import CoreContextKit
+import CoreModelKit
 import Foundation
 import SwiftUI
 
