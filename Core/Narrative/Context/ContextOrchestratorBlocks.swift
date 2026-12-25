@@ -151,112 +151,178 @@ extension ContextOrchestrator {
         return (causalPrefix, causalCutoff, tailText)
     }
 
+    struct LexicalPrefetchInput {
+        let workspace: NarrativeState
+        let state: NarrativeSnapshot
+        let onStageEntityIDs: Set<String>
+        let povCharacterID: String?
+        let causalPrefix: String
+        let tailText: String
+        let scanText: String
+        let cleanInstruction: String
+        let causalCutoff: Int?
+        let sceneBoundaryOffset: Int?
+        let inputBudget: Int
+        let enableTools: Bool
+        let bm25Index: ManuscriptIndex.IncrementalBM25Index?
+    }
+
+    private struct ExcerptRecallOptions {
+        let onStageNames: [String]
+        let domainTerms: Set<String>
+        let minOffset: Int
+        let maxExcerpts: Int
+        let recallBudget: Int
+        let povBlindSpots: [EpistemicBelief]
+    }
+
     static func buildLexicalPrefetchSection(
-        workspace: NarrativeState,
-        state: NarrativeSnapshot,
-        onStageEntityIDs: Set<String>,
-        povCharacterID: String?,
-        causalPrefix: String,
-        tailText: String,
-        scanText: String,
-        cleanInstruction: String,
-        causalCutoff: Int?,
-        sceneBoundaryOffset: Int?,
-        inputBudget: Int,
-        enableTools: Bool,
-        bm25Index: ManuscriptIndex.IncrementalBM25Index?
+        _ input: LexicalPrefetchInput
     ) -> (section: String?, usedFallbackBM25: Bool) {
-        let onStageNames = onStageEntityIDs.compactMap { state.entityPages[$0]?.name }
-        let maxExcerpts = enableTools ? 1 : 2
-        let maxAnchors = enableTools ? 3 : 4
-        let recallBudget = enableTools
-            ? min(220, max(120, inputBudget / 16))
-            : min(480, max(180, inputBudget / 10))
+        let onStageNames = input.onStageEntityIDs.compactMap { input.state.entityPages[$0]?.name }
+        let maxExcerpts = input.enableTools ? 1 : 2
+        let maxAnchors = input.enableTools ? 3 : 4
+        let recallBudget = input.enableTools
+            ? min(220, max(120, input.inputBudget / 16))
+            : min(480, max(180, input.inputBudget / 10))
         // 换场边界激活时仅允许检索本场起点的正文，避免前场高刺激原文回流（前情交由档案与摘要承接）。
         let minOffset: Int
-        if let boundary = sceneBoundaryOffset, boundary > 0 {
-            minOffset = causalCutoff.map { min(boundary, $0) } ?? boundary
+        if let boundary = input.sceneBoundaryOffset, boundary > 0 {
+            minOffset = input.causalCutoff.map { min(boundary, $0) } ?? boundary
         } else {
             minOffset = 0
         }
 
-        let domainTerms = state.domainTerms()
-        let povBlindSpots: [EpistemicBelief] = povCharacterID.map {
-            state.beliefs(for: $0).filter { !$0.knowsSecret }
+        let domainTerms = input.state.domainTerms()
+        let povBlindSpots: [EpistemicBelief] = input.povCharacterID.map {
+            input.state.beliefs(for: $0).filter { !$0.knowsSecret }
         } ?? []
 
-        let rawExcerpts: [ManuscriptIndex.Excerpt]
-        if let bm25Index, bm25Index.cachedPageCount > 0 {
-            rawExcerpts = bm25Index.recall(
-                queryTerms: onStageNames,
-                instructionText: cleanInstruction,
+        let excerpts = recallFilteredExcerpts(
+            input,
+            options: ExcerptRecallOptions(
+                onStageNames: onStageNames,
                 domainTerms: domainTerms,
-                causalLimit: causalCutoff,
-                minUTF16Offset: minOffset,
-                excludeTrailingUTF16: (tailText as NSString).length,
-                maxResults: maxExcerpts,
-                maxTokens: recallBudget
+                minOffset: minOffset,
+                maxExcerpts: maxExcerpts,
+                recallBudget: recallBudget,
+                povBlindSpots: povBlindSpots
             )
-        } else if minOffset > 0 {
-            let prefixNS = causalPrefix as NSString
-            if minOffset >= prefixNS.length {
-                rawExcerpts = []
-            } else {
-                let safeMinOffset = prefixNS.rangeOfComposedCharacterSequence(at: minOffset).location
-                rawExcerpts = ManuscriptIndex.recallHistoricalExcerpts(
-                    fullManuscript: prefixNS.substring(from: safeMinOffset),
-                    activeWindowText: tailText,
-                    queryTerms: onStageNames,
-                    instructionText: cleanInstruction,
-                    domainTerms: domainTerms,
-                    causalLimit: nil,
-                    maxResults: maxExcerpts,
-                    maxTokens: recallBudget
-                )
-            }
+        )
+        let anchorHits = selectAnchorHits(
+            anchorIndex: input.workspace.anchorIndex,
+            anchorQuery: input.cleanInstruction.isEmpty ? input.scanText : input.cleanInstruction,
+            cleanInstruction: input.cleanInstruction,
+            onStageNames: onStageNames,
+            tailText: input.tailText,
+            causalCutoff: input.causalCutoff,
+            minOffset: minOffset,
+            maxAnchors: maxAnchors,
+            povBlindSpots: povBlindSpots
+        )
+
+        let lines = renderLexicalPrefetchLines(
+            excerpts: excerpts,
+            anchorHits: anchorHits,
+            state: input.state,
+            onStageEntityIDs: input.onStageEntityIDs,
+            povCharacterID: input.povCharacterID,
+            cleanInstruction: input.cleanInstruction,
+            tailText: input.tailText,
+            domainTerms: domainTerms,
+            enableTools: input.enableTools
+        )
+        guard !lines.isEmpty else { return (nil, false) }
+        // 明确状态时序优先级：早期细节回忆不得覆盖当前在场事实与关键事件（抗状态漂移）。
+        let precedenceRule = "以下早期片段与锚点仅作细节回忆；若与当前在场事实、关键事件或正文状态冲突，一律以当前最新状态为准。"
+        return (([precedenceRule] + lines).joined(separator: "\n"), !input.enableTools)
+    }
+
+    private static func recallFilteredExcerpts(
+        _ input: LexicalPrefetchInput,
+        options: ExcerptRecallOptions
+    ) -> [ManuscriptIndex.Excerpt] {
+        let rawExcerpts: [ManuscriptIndex.Excerpt]
+        if let bm25Index = input.bm25Index, bm25Index.cachedPageCount > 0 {
+            rawExcerpts = bm25Index.recall(
+                queryTerms: options.onStageNames,
+                instructionText: input.cleanInstruction,
+                domainTerms: options.domainTerms,
+                causalLimit: input.causalCutoff,
+                minUTF16Offset: options.minOffset,
+                excludeTrailingUTF16: (input.tailText as NSString).length,
+                maxResults: options.maxExcerpts,
+                maxTokens: options.recallBudget
+            )
+        } else if options.minOffset > 0 {
+            let prefixNS = input.causalPrefix as NSString
+            guard options.minOffset < prefixNS.length else { return [] }
+            let safeMinOffset = prefixNS.rangeOfComposedCharacterSequence(at: options.minOffset).location
+            rawExcerpts = ManuscriptIndex.recallHistoricalExcerpts(
+                fullManuscript: prefixNS.substring(from: safeMinOffset),
+                activeWindowText: input.tailText,
+                queryTerms: options.onStageNames,
+                instructionText: input.cleanInstruction,
+                domainTerms: options.domainTerms,
+                causalLimit: nil,
+                maxResults: options.maxExcerpts,
+                maxTokens: options.recallBudget
+            )
         } else {
             rawExcerpts = ManuscriptIndex.recallHistoricalExcerpts(
-                fullManuscript: causalPrefix,
-                activeWindowText: tailText,
-                queryTerms: onStageNames,
-                instructionText: cleanInstruction,
-                domainTerms: domainTerms,
-                causalLimit: causalCutoff,
-                maxResults: maxExcerpts,
-                maxTokens: recallBudget
+                fullManuscript: input.causalPrefix,
+                activeWindowText: input.tailText,
+                queryTerms: options.onStageNames,
+                instructionText: input.cleanInstruction,
+                domainTerms: options.domainTerms,
+                causalLimit: input.causalCutoff,
+                maxResults: options.maxExcerpts,
+                maxTokens: options.recallBudget
             )
         }
-        let excerpts: [ManuscriptIndex.Excerpt] = povBlindSpots.isEmpty
+        return options.povBlindSpots.isEmpty
             ? rawExcerpts
-            : rawExcerpts.filter { !isTextMaskedByPOVBlindSpot($0.text, povBlindSpots: povBlindSpots) }
+            : rawExcerpts.filter { !isTextMaskedByPOVBlindSpot($0.text, povBlindSpots: options.povBlindSpots) }
+    }
 
-        let anchorQuery = cleanInstruction.isEmpty ? scanText : cleanInstruction
-        let rawHits = workspace.anchorIndex
+    private static func selectAnchorHits(
+        anchorIndex: AnchorIndex,
+        anchorQuery: String,
+        cleanInstruction: String,
+        onStageNames: [String],
+        tailText: String,
+        causalCutoff: Int?,
+        minOffset: Int,
+        maxAnchors: Int,
+        povBlindSpots: [EpistemicBelief]
+    ) -> [MechanicalAnchor] {
+        let lowerAnchorQuery = anchorQuery.lowercased()
+        let lowerInstruction = cleanInstruction.lowercased()
+        let lowerOnStageNames = onStageNames.filter { !$0.isEmpty }.map { $0.lowercased() }
+        let rawHits = anchorIndex
             .anchors(beforeUTF16: causalCutoff)
             .filter { anchor in
-                if minOffset > 0, anchor.span.utf16Start < minOffset {
-                    return false
-                }
-                guard tailText.isEmpty || !tailText.contains(anchor.span.quote) else {
-                    return false
-                }
+                if minOffset > 0, anchor.span.utf16Start < minOffset { return false }
+                guard tailText.isEmpty || !tailText.contains(anchor.span.quote) else { return false }
                 if !povBlindSpots.isEmpty,
                    isTextMaskedByPOVBlindSpot(anchor.surfaceText + " " + anchor.span.quote, povBlindSpots: povBlindSpots) {
                     return false
                 }
-                return anchorQuery.localizedCaseInsensitiveContains(anchor.surfaceText)
-                    || onStageNames.contains { name in
-                        !name.isEmpty && (
-                            anchor.surfaceText.localizedCaseInsensitiveContains(name)
-                                || anchor.span.quote.localizedCaseInsensitiveContains(name)
-                        )
+                let lowerSurface = anchor.surfaceText.lowercased()
+                let lowerQuote = anchor.span.quote.lowercased()
+                return lowerAnchorQuery.contains(lowerSurface)
+                    || lowerOnStageNames.contains { lowerName in
+                        lowerSurface.contains(lowerName) || lowerQuote.contains(lowerName)
                     }
             }
             .sorted { lhs, rhs in
-                let leftScore = anchorPriorityScore(lhs, instruction: cleanInstruction)
-                let rightScore = anchorPriorityScore(rhs, instruction: cleanInstruction)
-                if leftScore != rightScore { return leftScore > rightScore }
-                return lhs.span.utf16Start > rhs.span.utf16Start
+                (
+                    -anchorPriorityScore(lhs, lowerInstruction: lowerInstruction),
+                    -lhs.span.utf16Start
+                ) < (
+                    -anchorPriorityScore(rhs, lowerInstruction: lowerInstruction),
+                    -rhs.span.utf16Start
+                )
             }
 
         var seenAnchorKeys = Set<String>()
@@ -268,54 +334,53 @@ extension ContextOrchestrator {
             if anchorHits.count >= maxAnchors { break }
         }
         // 按正文时间顺序重排锚点，防止高分早段内容与后段发生时序倒错。
-        anchorHits.sort {
-            if $0.span.utf16Start != $1.span.utf16Start {
-                return $0.span.utf16Start < $1.span.utf16Start
-            }
-            return $0.id < $1.id
-        }
+        return anchorHits.sorted { ($0.span.utf16Start, $0.id) < ($1.span.utf16Start, $1.id) }
+    }
 
+    private static func renderLexicalPrefetchLines(
+        excerpts: [ManuscriptIndex.Excerpt],
+        anchorHits: [MechanicalAnchor],
+        state: NarrativeSnapshot,
+        onStageEntityIDs: Set<String>,
+        povCharacterID: String?,
+        cleanInstruction: String,
+        tailText: String,
+        domainTerms: Set<String>,
+        enableTools: Bool
+    ) -> [String] {
         var lines: [String] = []
         if !excerpts.isEmpty {
             let header = enableTools
                 ? "【高关联早期细节预检（需更多原文可调用 grep_manuscript / read_entity_page）】"
                 : "【自动预检早期正文片段】"
             lines.append(header)
-            for item in excerpts {
-                lines.append(item.text)
-            }
+            lines.append(contentsOf: excerpts.map(\.text))
         }
         if !anchorHits.isEmpty {
             lines.append(enableTools ? "【高关联细节锚点】" : "【关联细节锚点】")
-            for hit in anchorHits {
-                lines.append("- [\(hit.kind.rawValue)] \(hit.surfaceText)：\(hit.span.quote)")
-            }
+            lines.append(contentsOf: anchorHits.map { "- [\($0.kind.rawValue)] \($0.surfaceText)：\($0.span.quote)" })
         }
         if !enableTools {
-            let structuredLines = buildStructuredBM25FPrefetchLines(
-                state: state,
-                onStageEntityIDs: onStageEntityIDs,
-                povCharacterID: povCharacterID,
-                cleanInstruction: cleanInstruction,
-                tailText: tailText,
-                domainTerms: domainTerms
+            lines.append(
+                contentsOf: buildStructuredBM25FPrefetchLines(
+                    state: state,
+                    onStageEntityIDs: onStageEntityIDs,
+                    povCharacterID: povCharacterID,
+                    cleanInstruction: cleanInstruction,
+                    tailText: tailText,
+                    domainTerms: domainTerms
+                )
             )
-            if !structuredLines.isEmpty {
-                lines.append(contentsOf: structuredLines)
-            }
         }
-        guard !lines.isEmpty else { return (nil, false) }
-        // 明确状态时序优先级：早期细节回忆不得覆盖当前在场事实与关键事件（抗状态漂移）。
-        let precedenceRule = "以下早期片段与锚点仅作细节回忆；若与当前在场事实、关键事件或正文状态冲突，一律以当前最新状态为准。"
-        return (([precedenceRule] + lines).joined(separator: "\n"), !enableTools)
+        return lines
     }
 
     private static func anchorPriorityScore(
         _ anchor: MechanicalAnchor,
-        instruction: String
+        lowerInstruction: String
     ) -> Int {
         var score = 0
-        if !instruction.isEmpty, instruction.localizedCaseInsensitiveContains(anchor.surfaceText) {
+        if !lowerInstruction.isEmpty, lowerInstruction.contains(anchor.surfaceText.lowercased()) {
             score += 4
         }
         switch anchor.kind {
@@ -379,10 +444,11 @@ extension ContextOrchestrator {
         povBlindSpots: [EpistemicBelief]
     ) -> Bool {
         guard !text.isEmpty, !povBlindSpots.isEmpty else { return false }
+        let lowerText = text.lowercased()
         return povBlindSpots.contains { belief in
             let topic = belief.topic.trimmingCharacters(in: .whitespacesAndNewlines)
             guard topic.count >= 2 else { return false }
-            return text.localizedCaseInsensitiveContains(topic)
+            return lowerText.contains(topic.lowercased())
         }
     }
 }

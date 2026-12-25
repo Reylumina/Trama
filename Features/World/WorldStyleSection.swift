@@ -153,68 +153,61 @@ struct WorldStyleView: View {
         let template = trimmedTemplate
         return Section {
             if !template.isEmpty {
-                NavigationLink {
-                    StyleTemplateDetailView(
-                        session: session,
-                        isDistillingStyle: isDistillingStyle,
-                        isActionDisabled: isActionDisabled,
-                        canDistill: hasManuscriptContent,
-                        onDistillStyle: { onDistillStyle(true) }
-                    )
-                } label: {
-                    VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                        HStack(spacing: Theme.Spacing.s) {
-                            Text("仿写模板")
-                                .font(Theme.labelEmphasis)
-                                .foregroundStyle(.primary)
-                            Spacer(minLength: 0)
-                            Text("\(template.count.formatted()) 字")
-                                .font(Theme.numericSmall)
-                                .foregroundStyle(.secondary)
-                        }
-                        if let fingerprint {
-                            Text(compactMetricsLine(for: fingerprint))
-                                .font(Theme.numericSmall)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
-                        Text(previewText(for: template))
-                            .font(Theme.labelSmall)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(3)
-                    }
-                    .padding(.vertical, Theme.Spacing.xs)
-                }
+                styleTemplateLink(for: template)
             } else {
-                if isDistillingStyle {
-                    AppStatusLine(kind: .progress, text: "正在提炼文风…")
-                }
-
-                if let fingerprint {
-                    Text(compactMetricsLine(for: fingerprint))
-                        .font(Theme.numericSmall)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, Theme.Spacing.xs)
-                }
-
-                Button {
-                    onDistillStyle(false)
-                } label: {
-                    SettingsLabelRow(
-                        title: "从正文提炼文风",
-                        detail: hasManuscriptContent ? "自动归纳" : "需先有正文"
-                    )
-                }
-                .disabled(isActionDisabled || !hasManuscriptContent)
-
-                NavigationLink {
-                    StyleTemplateEditorPage(session: session)
-                } label: {
-                    SettingsLabelRow(title: "手动填写")
-                }
+                emptyTemplateRows
             }
         } header: {
             AppSectionHeader(title: "仿写模板")
+        }
+    }
+
+    private func styleTemplateLink(for template: String) -> some View {
+        let metrics = fingerprint.map(compactMetricsLine(for:))
+        return NavigationLink {
+            StyleTemplateDetailView(
+                session: session,
+                isDistillingStyle: isDistillingStyle,
+                isActionDisabled: isActionDisabled,
+                canDistill: hasManuscriptContent,
+                onDistillStyle: { onDistillStyle(true) }
+            )
+        } label: {
+            StyleTemplateSummaryRow(
+                template: template,
+                metricsLine: metrics,
+                preview: previewText(for: template)
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var emptyTemplateRows: some View {
+        if isDistillingStyle {
+            AppStatusLine(kind: .progress, text: "正在提炼文风…")
+        }
+
+        if let fingerprint {
+            Text(compactMetricsLine(for: fingerprint))
+                .font(Theme.numericSmall)
+                .foregroundStyle(.secondary)
+                .padding(.vertical, Theme.Spacing.xs)
+        }
+
+        Button {
+            onDistillStyle(false)
+        } label: {
+            SettingsLabelRow(
+                title: "从正文提炼文风",
+                detail: hasManuscriptContent ? "自动归纳" : "需先有正文"
+            )
+        }
+        .disabled(isActionDisabled || !hasManuscriptContent)
+
+        NavigationLink {
+            StyleTemplateEditorPage(session: session)
+        } label: {
+            SettingsLabelRow(title: "手动填写")
         }
     }
 
@@ -271,31 +264,7 @@ struct StyleTemplateDetailView: View {
                 }
             }
 
-            Section {
-                if template.isEmpty {
-                    InlineEmptyState(
-                        symbol: "wand.and.stars",
-                        message: "暂无仿写模板。",
-                        actionTitle: canDistill ? "从正文提炼文风" : "手动填写",
-                        action: {
-                            if canDistill {
-                                onDistillStyle()
-                            } else {
-                                isEditing = true
-                            }
-                        }
-                    )
-                } else {
-                    MarkdownDocumentView(markdown: template)
-                        .padding(.vertical, Theme.Spacing.xs)
-
-                    CopyFeedbackButton(title: "复制模板文本", text: template) {
-                        store.toast = "已复制仿写模板"
-                    }
-                }
-            } header: {
-                AppSectionHeader(title: template.isEmpty ? "内容" : "\(template.count.formatted()) 字")
-            }
+            templateContentSection
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -318,6 +287,67 @@ struct StyleTemplateDetailView: View {
         .task(id: "\(session.project.id)-\(session.manuscriptCharacterCount)-\(session.bodyPageCount)") {
             fingerprint = await StyleFingerprintLoader.load(for: session, fileStore: store.fileStore)
         }
+    }
+
+    private var templateContentSection: some View {
+        Section {
+            if template.isEmpty {
+                InlineEmptyState(
+                    symbol: "wand.and.stars",
+                    message: "暂无仿写模板。",
+                    actionTitle: canDistill ? "从正文提炼文风" : "手动填写",
+                    action: handleEmptyAction
+                )
+            } else {
+                MarkdownDocumentView(markdown: template)
+                    .padding(.vertical, Theme.Spacing.xs)
+
+                CopyFeedbackButton(title: "复制模板文本", text: template) {
+                    store.toast = "已复制仿写模板"
+                }
+            }
+        } header: {
+            AppSectionHeader(title: template.isEmpty ? "内容" : "\(template.count.formatted()) 字")
+        }
+    }
+
+    private func handleEmptyAction() {
+        if canDistill {
+            onDistillStyle()
+        } else {
+            isEditing = true
+        }
+    }
+}
+
+private struct StyleTemplateSummaryRow: View {
+    let template: String
+    let metricsLine: String?
+    let preview: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+            HStack(spacing: Theme.Spacing.s) {
+                Text("仿写模板")
+                    .font(Theme.labelEmphasis)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+                Text("\(template.count.formatted()) 字")
+                    .font(Theme.numericSmall)
+                    .foregroundStyle(.secondary)
+            }
+            if let metricsLine {
+                Text(metricsLine)
+                    .font(Theme.numericSmall)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Text(preview)
+                .font(Theme.labelSmall)
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
+        }
+        .padding(.vertical, Theme.Spacing.xs)
     }
 }
 

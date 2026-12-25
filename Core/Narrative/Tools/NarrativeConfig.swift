@@ -46,7 +46,7 @@ enum NarrativeConfig {
         static let dedupeTemperature = 0.1
         static let stageMaxTokens = 4_096
         static let dedupeMaxTokens = 2_048
-        static let debounceNanoseconds: UInt64 = 1_500_000_000
+        static let debounceInterval: Duration = .milliseconds(1_500)
     }
 
     /// 终态档案整理触发阈值。

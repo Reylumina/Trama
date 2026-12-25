@@ -79,23 +79,103 @@ extension MuseRecallTools {
         }
 
         let contentBudget = maxOutputCharacters - 400
-        func renderCandidate(lower: Int, upper: Int) -> ReadBodyResult {
-            renderReadBody(
-                paragraphs: index.paragraphs(in: lower...upper),
-                index: index,
-                delivered: delivered,
-                includeChapterHeaders: true,
-                characterBudget: contentBudget
-            )
-        }
-
-        let targetProbe = renderCandidate(lower: target, upper: target)
+        let targetProbe = renderCandidateBody(
+            lower: target,
+            upper: target,
+            index: index,
+            delivered: delivered,
+            includeChapterHeaders: true,
+            characterBudget: contentBudget
+        )
         if !delivered.contains(target), targetProbe.included.isEmpty {
             return ToolResult(
                 output: "第 \(target) 段批注与原文合计超过单次 \(maxOutputCharacters) 字上限，无法在不截断句子的前提下返回整段原文。"
             )
         }
 
+        var (includedLower, includedUpper) = expandAroundBounds(
+            target: target,
+            requestedLower: requestedLower,
+            requestedUpper: requestedUpper,
+            index: index,
+            delivered: delivered,
+            characterBudget: contentBudget
+        )
+        var body = renderCandidateBody(
+            lower: includedLower,
+            upper: includedUpper,
+            index: index,
+            delivered: delivered,
+            includeChapterHeaders: true,
+            characterBudget: contentBudget
+        )
+        var output = composeAroundOutput(
+            target: target,
+            requestedLower: requestedLower,
+            requestedUpper: requestedUpper,
+            beforeInput: beforeInput,
+            afterInput: afterInput,
+            total: total,
+            body: body
+        )
+        while output.count > maxOutputCharacters,
+              includedLower < target || includedUpper > target {
+            if includedUpper > target {
+                includedUpper -= 1
+            } else {
+                includedLower += 1
+            }
+            body = renderCandidateBody(
+                lower: includedLower,
+                upper: includedUpper,
+                index: index,
+                delivered: delivered,
+                includeChapterHeaders: true,
+                characterBudget: contentBudget
+            )
+            output = composeAroundOutput(
+                target: target,
+                requestedLower: requestedLower,
+                requestedUpper: requestedUpper,
+                beforeInput: beforeInput,
+                afterInput: afterInput,
+                total: total,
+                body: body
+            )
+        }
+        guard output.count <= maxOutputCharacters, !body.included.isEmpty else {
+            return ToolResult(
+                output: "第 \(target) 段批注与原文合计超过单次 \(maxOutputCharacters) 字上限，无法在不截断句子的前提下返回整段原文。"
+            )
+        }
+        return ToolResult(output: output, newlyDeliveredParagraphs: body.newlyDelivered)
+    }
+
+    private static func renderCandidateBody(
+        lower: Int,
+        upper: Int,
+        index: ManuscriptRecallIndex,
+        delivered: Set<Int>,
+        includeChapterHeaders: Bool,
+        characterBudget: Int
+    ) -> ReadBodyResult {
+        renderReadBody(
+            paragraphs: index.paragraphs(in: lower...upper),
+            index: index,
+            delivered: delivered,
+            includeChapterHeaders: includeChapterHeaders,
+            characterBudget: characterBudget
+        )
+    }
+
+    private static func expandAroundBounds(
+        target: Int,
+        requestedLower: Int,
+        requestedUpper: Int,
+        index: ManuscriptRecallIndex,
+        delivered: Set<Int>,
+        characterBudget: Int
+    ) -> (lower: Int, upper: Int) {
         var includedLower = target
         var includedUpper = target
         var offset = 1
@@ -103,7 +183,14 @@ extension MuseRecallTools {
             var expanded = false
             if target - offset >= requestedLower {
                 let candidateLower = target - offset
-                let probe = renderCandidate(lower: candidateLower, upper: includedUpper)
+                let probe = renderCandidateBody(
+                    lower: candidateLower,
+                    upper: includedUpper,
+                    index: index,
+                    delivered: delivered,
+                    includeChapterHeaders: true,
+                    characterBudget: characterBudget
+                )
                 if probe.included.count == includedUpper - candidateLower + 1 {
                     includedLower = candidateLower
                     expanded = true
@@ -111,7 +198,14 @@ extension MuseRecallTools {
             }
             if target + offset <= requestedUpper {
                 let candidateUpper = target + offset
-                let probe = renderCandidate(lower: includedLower, upper: candidateUpper)
+                let probe = renderCandidateBody(
+                    lower: includedLower,
+                    upper: candidateUpper,
+                    index: index,
+                    delivered: delivered,
+                    includeChapterHeaders: true,
+                    characterBudget: characterBudget
+                )
                 if probe.included.count == candidateUpper - includedLower + 1 {
                     includedUpper = candidateUpper
                     expanded = true
@@ -120,67 +214,51 @@ extension MuseRecallTools {
             guard expanded else { break }
             offset += 1
         }
+        return (includedLower, includedUpper)
+    }
 
-        func compose(lower: Int, upper: Int, body: ReadBodyResult) -> String {
-            guard let first = body.included.first, let last = body.included.last else {
-                return ""
-            }
-            let range = first.paragraphNumber == last.paragraphNumber
-                ? "[P\(first.paragraphNumber)]"
-                : "[P\(first.paragraphNumber)]–[P\(last.paragraphNumber)]"
-            let header = "【连续精读｜中心 [P\(target)]｜范围 \(range)】"
-            let requestedBeforeRemaining = first.paragraphNumber - requestedLower
-            let requestedAfterRemaining = requestedUpper - last.paragraphNumber
-            let bookBeforeRemaining = first.paragraphNumber - 1
-            let bookAfterRemaining = total - last.paragraphNumber
-            var footerLines: [String] = []
-            if requestedBeforeRemaining > 0 || requestedAfterRemaining > 0 {
-                footerLines.append(
-                    "单次 \(maxOutputCharacters) 字上限，已按整段边界截断；请求范围内前侧剩余 \(requestedBeforeRemaining) 段、后侧剩余 \(requestedAfterRemaining) 段。"
-                )
-            } else {
-                footerLines.append("已完整覆盖请求范围，前后均按整段边界输出。")
-            }
+    private static func composeAroundOutput(
+        target: Int,
+        requestedLower: Int,
+        requestedUpper: Int,
+        beforeInput: Int,
+        afterInput: Int,
+        total: Int,
+        body: ReadBodyResult
+    ) -> String {
+        guard let first = body.included.first, let last = body.included.last else {
+            return ""
+        }
+        let range = first.paragraphNumber == last.paragraphNumber
+            ? "[P\(first.paragraphNumber)]"
+            : "[P\(first.paragraphNumber)]–[P\(last.paragraphNumber)]"
+        let header = "【连续精读｜中心 [P\(target)]｜范围 \(range)】"
+        let requestedBeforeRemaining = first.paragraphNumber - requestedLower
+        let requestedAfterRemaining = requestedUpper - last.paragraphNumber
+        var footerLines: [String] = []
+        if requestedBeforeRemaining > 0 || requestedAfterRemaining > 0 {
             footerLines.append(
-                "前后剩余：前侧剩余 \(bookBeforeRemaining) 段，后侧剩余 \(bookAfterRemaining) 段。"
+                "单次 \(maxOutputCharacters) 字上限，已按整段边界截断；请求范围内前侧剩余 \(requestedBeforeRemaining) 段、后侧剩余 \(requestedAfterRemaining) 段。"
             )
-            var hints: [String] = []
-            if first.paragraphNumber > 1 {
-                hints.append(
-                    "继续前读：\(readManuscriptName)(paragraph: \(first.paragraphNumber - 1), before: \(beforeInput), after: 0)"
-                )
-            }
-            if last.paragraphNumber < total {
-                hints.append(
-                    "继续后读：\(readManuscriptName)(paragraph: \(last.paragraphNumber + 1), before: 0, after: \(afterInput))"
-                )
-            }
-            if hints.isEmpty {
-                footerLines.append("已到续写锚点之前的正文边界。")
-            } else {
-                footerLines.append(hints.joined(separator: "；"))
-            }
-            return header + "\n\n" + body.text + "\n\n" + footerLines.joined(separator: "\n")
+        } else {
+            footerLines.append("已完整覆盖请求范围，前后均按整段边界输出。")
         }
-
-        var body = renderCandidate(lower: includedLower, upper: includedUpper)
-        var output = compose(lower: includedLower, upper: includedUpper, body: body)
-        while output.count > maxOutputCharacters,
-              includedLower < target || includedUpper > target {
-            if includedUpper > target {
-                includedUpper -= 1
-            } else {
-                includedLower += 1
-            }
-            body = renderCandidate(lower: includedLower, upper: includedUpper)
-            output = compose(lower: includedLower, upper: includedUpper, body: body)
-        }
-        guard output.count <= maxOutputCharacters, !body.included.isEmpty else {
-            return ToolResult(
-                output: "第 \(target) 段批注与原文合计超过单次 \(maxOutputCharacters) 字上限，无法在不截断句子的前提下返回整段原文。"
+        footerLines.append(
+            "前后剩余：前侧剩余 \(first.paragraphNumber - 1) 段，后侧剩余 \(total - last.paragraphNumber) 段。"
+        )
+        var hints: [String] = []
+        if first.paragraphNumber > 1 {
+            hints.append(
+                "继续前读：\(readManuscriptName)(paragraph: \(first.paragraphNumber - 1), before: \(beforeInput), after: 0)"
             )
         }
-        return ToolResult(output: output, newlyDeliveredParagraphs: body.newlyDelivered)
+        if last.paragraphNumber < total {
+            hints.append(
+                "继续后读：\(readManuscriptName)(paragraph: \(last.paragraphNumber + 1), before: 0, after: \(afterInput))"
+            )
+        }
+        footerLines.append(hints.isEmpty ? "已到续写锚点之前的正文边界。" : hints.joined(separator: "；"))
+        return header + "\n\n" + body.text + "\n\n" + footerLines.joined(separator: "\n")
     }
 
     private static func executeReadChapter(
@@ -246,54 +324,46 @@ extension MuseRecallTools {
         }
 
         let contentBudget = maxOutputCharacters - 400
-        func render(_ paragraphs: [ParagraphChunk]) -> ReadBodyResult {
-            renderReadBody(
-                paragraphs: paragraphs,
-                index: index,
-                delivered: delivered,
-                includeChapterHeaders: false,
-                characterBudget: contentBudget
-            )
-        }
-
-        var body = render(candidates)
+        var body = renderReadBody(
+            paragraphs: candidates,
+            index: index,
+            delivered: delivered,
+            includeChapterHeaders: false,
+            characterBudget: contentBudget
+        )
         guard let firstIncluded = body.included.first else {
             return ToolResult(
                 output: "第 \(firstCandidate.paragraphNumber) 段批注与原文合计超过单次 \(maxOutputCharacters) 字上限，无法在不截断句子的前提下返回整段原文。"
             )
         }
 
-        func compose(_ included: [ParagraphChunk], bodyText: String) -> String {
-            guard let first = included.first, let last = included.last else { return "" }
-            let range = first.paragraphNumber == last.paragraphNumber
-                ? "[P\(first.paragraphNumber)]"
-                : "[P\(first.paragraphNumber)]–[P\(last.paragraphNumber)]"
-            let header = "【章节精读｜第 \(chapter.chapterNumber) 章 · \(chapter.displayTitle)｜读取 \(range)】"
-            let next = last.paragraphNumber + 1
-            let beforeRemaining = first.paragraphNumber - chapterLower
-            let afterRemaining = chapterUpper - last.paragraphNumber
-            let remainingRequested = requestedUpper - last.paragraphNumber
-            var footer: String
-            if remainingRequested > 0 {
-                footer = "…（达到单次 \(maxOutputCharacters) 字上限或 max_paragraphs 上限；前侧剩余 \(beforeRemaining) 段，后侧剩余 \(afterRemaining) 段；下一轮请调用 \(readManuscriptName)(chapter: \(chapter.chapterNumber), start_paragraph: \(next)) 继续读取。）"
-            } else if next <= chapterUpper {
-                footer = "…（请求范围已读完，本章尚有后续段落；前侧剩余 \(beforeRemaining) 段，后侧剩余 \(afterRemaining) 段；下一轮请调用 \(readManuscriptName)(chapter: \(chapter.chapterNumber), start_paragraph: \(next)) 继续读取。）"
-            } else if chapterUpper < (index.paragraphs.last?.paragraphNumber ?? chapterUpper) {
-                footer = "（已读至本章第 \(chapterUpper) 段；前侧剩余 \(beforeRemaining) 段，后侧剩余 0 段。下一轮可调用 \(readManuscriptName)(paragraph: \(next)) 读取后续章节。）"
-            } else {
-                footer = "（已读至本章第 \(chapterUpper) 段，并已到续写锚点之前的正文边界；前侧剩余 \(beforeRemaining) 段。）"
-            }
-            return header + "\n\n" + bodyText + "\n\n" + footer
-        }
-
+        let lastBookParagraph = index.paragraphs.last?.paragraphNumber ?? chapterUpper
         var included = body.included
-        var output = compose(included, bodyText: body.text)
+        var output = composeChapterOutput(
+            chapter: chapter,
+            requestedUpper: requestedUpper,
+            lastBookParagraph: lastBookParagraph,
+            included: included,
+            bodyText: body.text
+        )
         while output.count > maxOutputCharacters, included.count > 1 {
             let reducedUpper = included[included.count - 2].paragraphNumber
-            let reduced = index.paragraphs(in: included[0].paragraphNumber...reducedUpper)
-            body = render(reduced)
+            body = renderCandidateBody(
+                lower: included[0].paragraphNumber,
+                upper: reducedUpper,
+                index: index,
+                delivered: delivered,
+                includeChapterHeaders: false,
+                characterBudget: contentBudget
+            )
             included = body.included
-            output = compose(included, bodyText: body.text)
+            output = composeChapterOutput(
+                chapter: chapter,
+                requestedUpper: requestedUpper,
+                lastBookParagraph: lastBookParagraph,
+                included: included,
+                bodyText: body.text
+            )
         }
         guard output.count <= maxOutputCharacters, !included.isEmpty else {
             return ToolResult(
@@ -304,6 +374,34 @@ extension MuseRecallTools {
             output: output,
             newlyDeliveredParagraphs: body.newlyDelivered
         )
+    }
+
+    private static func composeChapterOutput(
+        chapter: ChapterChunk,
+        requestedUpper: Int,
+        lastBookParagraph: Int,
+        included: [ParagraphChunk],
+        bodyText: String
+    ) -> String {
+        guard let first = included.first, let last = included.last else { return "" }
+        let range = first.paragraphNumber == last.paragraphNumber
+            ? "[P\(first.paragraphNumber)]"
+            : "[P\(first.paragraphNumber)]–[P\(last.paragraphNumber)]"
+        let header = "【章节精读｜第 \(chapter.chapterNumber) 章 · \(chapter.displayTitle)｜读取 \(range)】"
+        let next = last.paragraphNumber + 1
+        let beforeRemaining = first.paragraphNumber - chapter.startParagraph
+        let afterRemaining = chapter.endParagraph - last.paragraphNumber
+        let footer: String
+        if requestedUpper - last.paragraphNumber > 0 {
+            footer = "…（达到单次 \(maxOutputCharacters) 字上限或 max_paragraphs 上限；前侧剩余 \(beforeRemaining) 段，后侧剩余 \(afterRemaining) 段；下一轮请调用 \(readManuscriptName)(chapter: \(chapter.chapterNumber), start_paragraph: \(next)) 继续读取。）"
+        } else if next <= chapter.endParagraph {
+            footer = "…（请求范围已读完，本章尚有后续段落；前侧剩余 \(beforeRemaining) 段，后侧剩余 \(afterRemaining) 段；下一轮请调用 \(readManuscriptName)(chapter: \(chapter.chapterNumber), start_paragraph: \(next)) 继续读取。）"
+        } else if chapter.endParagraph < lastBookParagraph {
+            footer = "（已读至本章第 \(chapter.endParagraph) 段；前侧剩余 \(beforeRemaining) 段，后侧剩余 0 段。下一轮可调用 \(readManuscriptName)(paragraph: \(next)) 读取后续章节。）"
+        } else {
+            footer = "（已读至本章第 \(chapter.endParagraph) 段，并已到续写锚点之前的正文边界；前侧剩余 \(beforeRemaining) 段。）"
+        }
+        return header + "\n\n" + bodyText + "\n\n" + footer
     }
 
     private static func renderReadBody(

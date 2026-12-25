@@ -27,147 +27,174 @@ extension ContextOrchestrator {
         guard !queryTerms.isEmpty else { return [] }
 
         var lines: [String] = []
-
-        // 1) 离场实体档案多字段 BM25F（排除已在场实体与已驻留 Tier 0 的常驻世界观）
         if maxOffStageEntities > 0 {
-            let offStageCandidates = state.entityPages.values
-                .filter { page in
-                    page.enabled
-                        && !onStageEntityIDs.contains(page.id)
-                        && !(page.kind == .lore && page.activationMode == .always)
-                }
-                .sorted { lhs, rhs in
-                    if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
-                    return lhs.id < rhs.id
-                }
-
-            if !offStageCandidates.isEmpty {
-                let entityFieldSpecs: [BM25FEngine.FieldSpec] = [
-                    BM25FEngine.FieldSpec(name: "title", weight: 5.0, b: 0.3),
-                    BM25FEngine.FieldSpec(name: "summary", weight: 2.0, b: 0.6),
-                    BM25FEngine.FieldSpec(name: "facts", weight: 1.0, b: 0.75),
-                ]
-                let povBlindSpots: [EpistemicBelief] = povCharacterID.map {
-                    state.beliefs(for: $0).filter { !$0.knowsSecret }
-                } ?? []
-                let entityDocs: [BM25FEngine.Document<String>] = offStageCandidates.map { page in
-                    let titleText = ([page.name] + page.aliases + page.triggerKeywords)
-                        .joined(separator: " ")
-                    let summaryText = ([page.identity, page.summary] + page.hardBoundaries)
-                        .joined(separator: " ")
-                    let factLines = state.facts(for: page.id)
-                        .filter { fact in
-                            povBlindSpots.isEmpty
-                                || !isFactMaskedByPOVBlindSpot(fact, page: page, povBlindSpots: povBlindSpots)
-                        }
-                        .map { "\($0.attribute) \($0.value)" }
-                    let factsText = (factLines + [page.voiceProfile]).joined(separator: " ")
-
-                    return BM25FEngine.Document(
-                        id: page.id,
-                        fields: [
-                            "title": ManuscriptIndex.tokenize(titleText, domainTerms: domainTerms),
-                            "summary": ManuscriptIndex.tokenize(summaryText, domainTerms: domainTerms),
-                            "facts": ManuscriptIndex.tokenize(factsText, domainTerms: domainTerms),
-                        ]
-                    )
-                }
-                let entityHits = BM25FEngine.rank(
-                    documents: entityDocs,
-                    fieldSpecs: entityFieldSpecs,
+            lines.append(
+                contentsOf: buildOffStageEntityPrefetchLines(
+                    state: state,
+                    onStageEntityIDs: onStageEntityIDs,
+                    povCharacterID: povCharacterID,
                     queryTerms: queryTerms,
-                    k1: 1.5,
-                    minScore: 0.85,
+                    domainTerms: domainTerms,
                     limit: maxOffStageEntities
                 )
-                let matchedPages = entityHits.compactMap { state.entityPages[$0.id] }
-                if !matchedPages.isEmpty {
-                    lines.append("【BM25F 关联离场档案】")
-                    for page in matchedPages {
-                        lines.append(
-                            formatQueryConePageLine(
-                                for: page,
-                                state: state,
-                                povCharacterID: povCharacterID,
-                                includeInternalID: false
-                            )
-                        )
-                    }
-                }
-            }
+            )
         }
-
-        // 2) 历史关键事件与伏笔多字段 BM25F（捕捉指令提及的远期剧情承诺与前情因果）
         if maxEventsOrThreads > 0 {
-            let events = state.sortedEpisodicEvents()
-            let threads = state.threads.values
-                .filter { $0.state == .pending || $0.state == .ready }
-                .sorted { lhs, rhs in
-                    if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
-                    return lhs.id < rhs.id
-                }
-
-            var docs: [BM25FEngine.Document<String>] = []
-            var renderedByID: [String: String] = [:]
-
-            for (idx, event) in events.enumerated() {
-                let docID = "evt:\(event.id)"
-                let headText = [event.title, event.arcTitle, event.scene].joined(separator: " ")
-                let bodyText = [event.cause, event.development, event.outcome].joined(separator: " ")
-                let recency = events.count > 1 ? Double(idx) / Double(events.count - 1) : 0.0
-                docs.append(
-                    BM25FEngine.Document(
-                        id: docID,
-                        fields: [
-                            "head": ManuscriptIndex.tokenize(headText, domainTerms: domainTerms),
-                            "body": ManuscriptIndex.tokenize(bodyText, domainTerms: domainTerms),
-                        ],
-                        recencyBias: recency
-                    )
-                )
-                renderedByID[docID] = "- [事件] \(event.formattedSummaryLine)"
-            }
-
-            for thread in threads {
-                let docID = "thr:\(thread.id)"
-                let cleanCue = thread.activationCue.trimmingCharacters(in: .whitespacesAndNewlines)
-                let headText = cleanCue.isEmpty ? thread.goal : cleanCue
-                let bodyText = cleanCue.isEmpty ? "" : thread.goal
-                docs.append(
-                    BM25FEngine.Document(
-                        id: docID,
-                        fields: [
-                            "head": ManuscriptIndex.tokenize(headText, domainTerms: domainTerms),
-                            "body": ManuscriptIndex.tokenize(bodyText, domainTerms: domainTerms),
-                        ]
-                    )
-                )
-                let cue = cleanCue.isEmpty ? "" : "（线索：\(cleanCue)）"
-                renderedByID[docID] = "- [伏笔·\(thread.state.displayName)] \(thread.goal)\(cue)"
-            }
-
-            if !docs.isEmpty {
-                let recordFieldSpecs: [BM25FEngine.FieldSpec] = [
-                    BM25FEngine.FieldSpec(name: "head", weight: 3.5, b: 0.4),
-                    BM25FEngine.FieldSpec(name: "body", weight: 1.0, b: 0.75),
-                ]
-                let hits = BM25FEngine.rank(
-                    documents: docs,
-                    fieldSpecs: recordFieldSpecs,
+            lines.append(
+                contentsOf: buildEventAndThreadPrefetchLines(
+                    state: state,
                     queryTerms: queryTerms,
-                    k1: 1.5,
-                    minScore: 0.85,
+                    domainTerms: domainTerms,
                     limit: maxEventsOrThreads
                 )
-                let hitLines = hits.compactMap { renderedByID[$0.id] }
-                if !hitLines.isEmpty {
-                    lines.append("【BM25F 关联历史事件与伏笔】")
-                    lines.append(contentsOf: hitLines)
-                }
+            )
+        }
+        return lines
+    }
+
+    private static func buildOffStageEntityPrefetchLines(
+        state: NarrativeSnapshot,
+        onStageEntityIDs: Set<String>,
+        povCharacterID: String?,
+        queryTerms: [BM25FEngine.QueryTerm],
+        domainTerms: Set<String>,
+        limit: Int
+    ) -> [String] {
+        // 排除已在场实体与已驻留 Tier 0 的常驻世界观。
+        let offStageCandidates = state.entityPages.values
+            .filter { page in
+                page.enabled
+                    && !onStageEntityIDs.contains(page.id)
+                    && !(page.kind == .lore && page.activationMode == .always)
             }
+            .sorted {
+                (-$0.updatedAt.timeIntervalSinceReferenceDate, $0.id)
+                    < (-$1.updatedAt.timeIntervalSinceReferenceDate, $1.id)
+            }
+        guard !offStageCandidates.isEmpty else { return [] }
+
+        let povBlindSpots: [EpistemicBelief] = povCharacterID.map {
+            state.beliefs(for: $0).filter { !$0.knowsSecret }
+        } ?? []
+        let entityDocs = offStageCandidates.map {
+            makeOffStageEntityDocument(
+                page: $0,
+                state: state,
+                povBlindSpots: povBlindSpots,
+                domainTerms: domainTerms
+            )
+        }
+        let fieldSpecs = [
+            BM25FEngine.FieldSpec(name: "title", weight: 5.0, b: 0.3),
+            BM25FEngine.FieldSpec(name: "summary", weight: 2.0, b: 0.6),
+            BM25FEngine.FieldSpec(name: "facts", weight: 1.0, b: 0.75),
+        ]
+        let matchedPages = BM25FEngine.rank(
+            documents: entityDocs,
+            fieldSpecs: fieldSpecs,
+            queryTerms: queryTerms,
+            k1: 1.5,
+            minScore: 0.85,
+            limit: limit
+        ).compactMap { state.entityPages[$0.id] }
+        guard !matchedPages.isEmpty else { return [] }
+
+        return ["【BM25F 关联离场档案】"] + matchedPages.map {
+            formatQueryConePageLine(
+                for: $0,
+                state: state,
+                povCharacterID: povCharacterID,
+                includeInternalID: false
+            )
+        }
+    }
+
+    private static func makeOffStageEntityDocument(
+        page: EntityPage,
+        state: NarrativeSnapshot,
+        povBlindSpots: [EpistemicBelief],
+        domainTerms: Set<String>
+    ) -> BM25FEngine.Document<String> {
+        let titleText = ([page.name] + page.aliases + page.triggerKeywords).joined(separator: " ")
+        let summaryText = ([page.identity, page.summary] + page.hardBoundaries).joined(separator: " ")
+        let factLines = state.facts(for: page.id)
+            .filter { povBlindSpots.isEmpty || !isFactMaskedByPOVBlindSpot($0, page: page, povBlindSpots: povBlindSpots) }
+            .map { "\($0.attribute) \($0.value)" }
+        let factsText = (factLines + [page.voiceProfile]).joined(separator: " ")
+        return BM25FEngine.Document(
+            id: page.id,
+            fields: [
+                "title": ManuscriptIndex.tokenize(titleText, domainTerms: domainTerms),
+                "summary": ManuscriptIndex.tokenize(summaryText, domainTerms: domainTerms),
+                "facts": ManuscriptIndex.tokenize(factsText, domainTerms: domainTerms),
+            ]
+        )
+    }
+
+    private static func buildEventAndThreadPrefetchLines(
+        state: NarrativeSnapshot,
+        queryTerms: [BM25FEngine.QueryTerm],
+        domainTerms: Set<String>,
+        limit: Int
+    ) -> [String] {
+        let events = state.sortedEpisodicEvents()
+        let threads = state.threads.values
+            .filter { $0.state == .pending || $0.state == .ready }
+            .sorted {
+                (-$0.updatedAt.timeIntervalSinceReferenceDate, $0.id)
+                    < (-$1.updatedAt.timeIntervalSinceReferenceDate, $1.id)
+            }
+
+        var docs: [BM25FEngine.Document<String>] = []
+        var renderedByID: [String: String] = [:]
+
+        for (idx, event) in events.enumerated() {
+            let recency = events.count > 1 ? Double(idx) / Double(events.count - 1) : 0.0
+            let docID = "evt:\(event.id)"
+            docs.append(
+                BM25FEngine.Document(
+                    id: docID,
+                    fields: [
+                        "head": ManuscriptIndex.tokenize([event.title, event.arcTitle, event.scene].joined(separator: " "), domainTerms: domainTerms),
+                        "body": ManuscriptIndex.tokenize([event.cause, event.development, event.outcome].joined(separator: " "), domainTerms: domainTerms),
+                    ],
+                    recencyBias: recency
+                )
+            )
+            renderedByID[docID] = "- [事件] \(event.formattedSummaryLine)"
         }
 
-        return lines
+        for thread in threads {
+            let docID = "thr:\(thread.id)"
+            let cleanCue = thread.activationCue.trimmingCharacters(in: .whitespacesAndNewlines)
+            docs.append(
+                BM25FEngine.Document(
+                    id: docID,
+                    fields: [
+                        "head": ManuscriptIndex.tokenize(cleanCue.isEmpty ? thread.goal : cleanCue, domainTerms: domainTerms),
+                        "body": ManuscriptIndex.tokenize(cleanCue.isEmpty ? "" : thread.goal, domainTerms: domainTerms),
+                    ]
+                )
+            )
+            let cue = cleanCue.isEmpty ? "" : "（线索：\(cleanCue)）"
+            renderedByID[docID] = "- [伏笔·\(thread.state.displayName)] \(thread.goal)\(cue)"
+        }
+        guard !docs.isEmpty else { return [] }
+
+        let recordFieldSpecs = [
+            BM25FEngine.FieldSpec(name: "head", weight: 3.5, b: 0.4),
+            BM25FEngine.FieldSpec(name: "body", weight: 1.0, b: 0.75),
+        ]
+        let hitLines = BM25FEngine.rank(
+            documents: docs,
+            fieldSpecs: recordFieldSpecs,
+            queryTerms: queryTerms,
+            k1: 1.5,
+            minScore: 0.85,
+            limit: limit
+        ).compactMap { renderedByID[$0.id] }
+        guard !hitLines.isEmpty else { return [] }
+        return ["【BM25F 关联历史事件与伏笔】"] + hitLines
     }
 
     private static func buildStructuredPrefetchQuery(

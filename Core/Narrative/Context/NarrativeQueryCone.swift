@@ -14,80 +14,133 @@ extension ContextOrchestrator {
     ) -> (block: String, onStageEntityIDs: Set<String>) {
         let tier2Candidates = state.entityPages.values
             .filter { $0.enabled && !($0.kind == .lore && $0.activationMode == .always) }
-            .sorted { lhs, rhs in
-                if lhs.kind.rawValue != rhs.kind.rawValue {
-                    return lhs.kind.rawValue < rhs.kind.rawValue
-                }
-                if lhs.name != rhs.name { return lhs.name < rhs.name }
-                return lhs.id < rhs.id
-            }
+            .sorted { ($0.kind.rawValue, $0.name, $0.id) < ($1.kind.rawValue, $1.name, $1.id) }
 
-        var selectedPages: [EntityPage] = []
-        var onStageIDs = Set<String>()
+        let lowerScan = scanText.lowercased()
+        let (selectedPages, onStageIDs) = selectOnStagePages(
+            from: tier2Candidates,
+            lowerScan: lowerScan,
+            povCharacterID: povCharacterID
+        )
 
-        for page in tier2Candidates {
-            let matchesScan = !scanText.isEmpty && (
-                scanText.localizedCaseInsensitiveContains(page.name)
-                    || page.aliases.contains { !$0.isEmpty && scanText.localizedCaseInsensitiveContains($0) }
-                    || page.triggerKeywords.contains { !$0.isEmpty && scanText.localizedCaseInsensitiveContains($0) }
+        var parts = renderEntitySections(
+            selectedPages: selectedPages,
+            state: state,
+            povCharacterID: povCharacterID,
+            includeInternalID: includeInternalID
+        )
+
+        let (selectedReadyThreads, selectedPendingThreads) = selectSceneThreads(
+            state: state,
+            onStageIDs: onStageIDs,
+            lowerScan: lowerScan
+        )
+
+        if let oneHopSection = renderOneHopOffStageSection(
+            selectedPages: selectedPages,
+            onStageIDs: onStageIDs,
+            enabledPages: tier2Candidates,
+            readyThreads: selectedReadyThreads + selectedPendingThreads,
+            state: state,
+            povCharacterID: povCharacterID,
+            includeInternalID: includeInternalID
+        ) {
+            parts.append(oneHopSection)
+        }
+
+        if !selectedReadyThreads.isEmpty {
+            parts.append((["【条件已就绪待推进伏笔】"] + selectedReadyThreads.map(formattedThreadContextLine)).joined(separator: "\n"))
+        }
+        if !selectedPendingThreads.isEmpty {
+            parts.append((["【当前场景关联潜伏伏笔（可自然呼应，不必强行收线）】"] + selectedPendingThreads.map(formattedThreadContextLine)).joined(separator: "\n"))
+        }
+
+        parts.append(
+            contentsOf: renderSummaryTailSections(
+                state: state,
+                onStageIDs: onStageIDs,
+                lowerScan: lowerScan,
+                causalAncestors: causalAncestors,
+                plannedBeat: plannedBeat,
+                includePlannedBeat: includePlannedBeat
+            )
+        )
+
+        return (parts.joined(separator: "\n\n"), onStageIDs)
+    }
+
+    private static func selectOnStagePages(
+        from tier2Candidates: [EntityPage],
+        lowerScan: String,
+        povCharacterID: String?
+    ) -> (pages: [EntityPage], ids: Set<String>) {
+        let selected = tier2Candidates.filter { page in
+            let matchesScan = !lowerScan.isEmpty && (
+                lowerScan.contains(page.name.lowercased())
+                    || page.aliases.contains { !$0.isEmpty && lowerScan.contains($0.lowercased()) }
+                    || page.triggerKeywords.contains { !$0.isEmpty && lowerScan.contains($0.lowercased()) }
             )
             let isPOV = povCharacterID != nil && page.id == povCharacterID
-            if matchesScan || isPOV {
-                selectedPages.append(page)
-                onStageIDs.insert(page.id)
-            }
+            return matchesScan || isPOV
         }
-
+        if !selected.isEmpty {
+            return (selected, Set(selected.map(\.id)))
+        }
         // 无显式命中时，仅在角色总量极小（不超过 3 人）时默认全部带入，避免大量离场角色稀释注意力。
-        if selectedPages.isEmpty {
-            let characters = tier2Candidates.filter { $0.kind == .character }
-            if characters.count <= 3 {
-                selectedPages = characters
-                onStageIDs = Set(characters.map(\.id))
-            }
-        }
+        let characters = tier2Candidates.filter { $0.kind == .character }
+        guard characters.count <= 3 else { return ([], []) }
+        return (characters, Set(characters.map(\.id)))
+    }
 
-        var parts: [String] = []
-
+    private static func renderEntitySections(
+        selectedPages: [EntityPage],
+        state: NarrativeSnapshot,
+        povCharacterID: String?,
+        includeInternalID: Bool
+    ) -> [String] {
         let kindSections: [(EntityKind, String)] = [
             (.character, "【当前在场人物与认知边界】"),
             (.location, "【当前地点】"),
             (.artifact, "【当前物件】"),
             (.lore, "【相关世界观】"),
         ]
-        for (kind, headerTitle) in kindSections {
+        return kindSections.compactMap { kind, headerTitle in
             let group = selectedPages.filter { $0.kind == kind }
-            guard !group.isEmpty else { continue }
-            var lines = [headerTitle]
-            for page in group {
-                lines.append(
-                    formatQueryConePageLine(
-                        for: page,
-                        state: state,
-                        povCharacterID: povCharacterID,
-                        includeInternalID: includeInternalID
-                    )
+            guard !group.isEmpty else { return nil }
+            let lines = group.map {
+                formatQueryConePageLine(
+                    for: $0,
+                    state: state,
+                    povCharacterID: povCharacterID,
+                    includeInternalID: includeInternalID
                 )
             }
-            parts.append(lines.joined(separator: "\n"))
+            return ([headerTitle] + lines).joined(separator: "\n")
         }
+    }
 
+    private static func selectSceneThreads(
+        state: NarrativeSnapshot,
+        onStageIDs: Set<String>,
+        lowerScan: String
+    ) -> (ready: [ProspectiveThread], pending: [ProspectiveThread]) {
         let scoredReadyThreads = state.threads.values
             .filter { $0.state == .ready || ($0.state == .enacted && $0.recurrence == .recurring) }
-            .map { thread in
-                (
-                    thread: thread,
-                    score: threadSceneRelevanceScore(thread, onStageIDs: onStageIDs, scanText: scanText)
-                )
-            }
+            .map { (thread: $0, score: threadSceneRelevanceScore($0, onStageIDs: onStageIDs, lowerScan: lowerScan)) }
             .sorted { lhs, rhs in
-                let leftMatched = lhs.score > 0
-                let rightMatched = rhs.score > 0
-                if leftMatched != rightMatched { return leftMatched }
-                if lhs.score != rhs.score { return lhs.score > rhs.score }
-                if lhs.thread.state != rhs.thread.state { return lhs.thread.state == .ready }
-                if lhs.thread.updatedAt != rhs.thread.updatedAt { return lhs.thread.updatedAt > rhs.thread.updatedAt }
-                return lhs.thread.id < rhs.thread.id
+                (
+                    lhs.score > 0 ? 0 : 1,
+                    -lhs.score,
+                    lhs.thread.state == .ready ? 0 : 1,
+                    -lhs.thread.updatedAt.timeIntervalSinceReferenceDate,
+                    lhs.thread.id
+                ) < (
+                    rhs.score > 0 ? 0 : 1,
+                    -rhs.score,
+                    rhs.thread.state == .ready ? 0 : 1,
+                    -rhs.thread.updatedAt.timeIntervalSinceReferenceDate,
+                    rhs.thread.id
+                )
             }
         let sceneMatchedReady = scoredReadyThreads.filter { $0.score > 0 }.map(\.thread)
         let selectedReadyThreads = sceneMatchedReady.isEmpty
@@ -95,88 +148,81 @@ extension ContextOrchestrator {
             : Array(sceneMatchedReady.prefix(3))
 
         let selectedPendingThreads = state.threads.values
-            .filter { $0.state == .pending && threadActivationCueMatches($0, scanText: scanText) }
-            .map { thread in
-                (
-                    thread: thread,
-                    score: threadSceneRelevanceScore(thread, onStageIDs: onStageIDs, scanText: scanText)
-                )
-            }
+            .filter { $0.state == .pending && threadActivationCueMatches($0, lowerScan: lowerScan) }
+            .map { (thread: $0, score: threadSceneRelevanceScore($0, onStageIDs: onStageIDs, lowerScan: lowerScan)) }
             .sorted { lhs, rhs in
-                if lhs.score != rhs.score { return lhs.score > rhs.score }
-                if lhs.thread.updatedAt != rhs.thread.updatedAt { return lhs.thread.updatedAt > rhs.thread.updatedAt }
-                return lhs.thread.id < rhs.thread.id
+                (-lhs.score, -lhs.thread.updatedAt.timeIntervalSinceReferenceDate, lhs.thread.id)
+                    < (-rhs.score, -rhs.thread.updatedAt.timeIntervalSinceReferenceDate, rhs.thread.id)
             }
             .prefix(2)
             .map(\.thread)
 
+        return (selectedReadyThreads, selectedPendingThreads)
+    }
+
+    private static func renderOneHopOffStageSection(
+        selectedPages: [EntityPage],
+        onStageIDs: Set<String>,
+        enabledPages: [EntityPage],
+        readyThreads: [ProspectiveThread],
+        state: NarrativeSnapshot,
+        povCharacterID: String?,
+        includeInternalID: Bool
+    ) -> String? {
         let oneHopOffStagePages = collectOneHopRelatedOffStagePages(
             selectedPages: selectedPages,
             onStageIDs: onStageIDs,
-            enabledPages: tier2Candidates,
-            readyThreads: selectedReadyThreads + selectedPendingThreads,
+            enabledPages: enabledPages,
+            readyThreads: readyThreads,
             state: state
         )
-        if !oneHopOffStagePages.isEmpty {
-            let oneHopPOVBlindSpots: [EpistemicBelief] = povCharacterID.map { povID in
-                state.beliefs(for: povID).filter { !$0.knowsSecret }
-            } ?? []
-            var relatedLines = ["【关联离场实体（一跳）】"]
-            for page in oneHopOffStagePages {
-                var briefParts: [String] = []
-                let summaryRaw = [page.summary, page.identity]
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .first { !$0.isEmpty }
-                if let summaryRaw {
-                    let clipped = summaryRaw.count > 60 ? String(summaryRaw.prefix(60)) + "…" : summaryRaw
-                    briefParts.append("简述：\(clipped)")
-                }
-                let visibleFacts = state.facts(for: page.id).filter { fact in
-                    oneHopPOVBlindSpots.isEmpty
-                        || !isFactMaskedByPOVBlindSpot(fact, page: page, povBlindSpots: oneHopPOVBlindSpots)
-                }
-                for fact in visibleFacts.prefix(2) {
-                    let label = localizedFactAttribute(fact.attribute)
-                    briefParts.append("\(label)：\(fact.value)")
-                }
-                let header = includeInternalID
-                    ? "- \(page.name)（\(page.kind.rawValue)/\(page.id)）"
-                    : "- \(page.name)"
-                if briefParts.isEmpty {
-                    relatedLines.append(header)
-                } else {
-                    relatedLines.append("\(header)：" + briefParts.joined(separator: "｜"))
-                }
-            }
-            parts.append(relatedLines.joined(separator: "\n"))
-        }
+        guard !oneHopOffStagePages.isEmpty else { return nil }
 
-        if !selectedReadyThreads.isEmpty {
-            var threadLines = ["【条件已就绪待推进伏笔】"]
-            for thread in selectedReadyThreads {
-                threadLines.append(formattedThreadContextLine(thread))
-            }
-            parts.append(threadLines.joined(separator: "\n"))
-        }
+        let oneHopPOVBlindSpots: [EpistemicBelief] = povCharacterID.map { povID in
+            state.beliefs(for: povID).filter { !$0.knowsSecret }
+        } ?? []
 
-        if !selectedPendingThreads.isEmpty {
-            var pendingLines = ["【当前场景关联潜伏伏笔（可自然呼应，不必强行收线）】"]
-            for thread in selectedPendingThreads {
-                pendingLines.append(formattedThreadContextLine(thread))
+        let lines = oneHopOffStagePages.map { page -> String in
+            var briefParts: [String] = []
+            let summaryRaw = [page.summary, page.identity]
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+            if let summaryRaw {
+                let clipped = summaryRaw.count > 60 ? String(summaryRaw.prefix(60)) + "…" : summaryRaw
+                briefParts.append("简述：\(clipped)")
             }
-            parts.append(pendingLines.joined(separator: "\n"))
+            let visibleFacts = state.facts(for: page.id).filter { fact in
+                oneHopPOVBlindSpots.isEmpty
+                    || !isFactMaskedByPOVBlindSpot(fact, page: page, povBlindSpots: oneHopPOVBlindSpots)
+            }
+            for fact in visibleFacts.prefix(2) {
+                briefParts.append("\(localizedFactAttribute(fact.attribute))：\(fact.value)")
+            }
+            let header = includeInternalID
+                ? "- \(page.name)（\(page.kind.rawValue)/\(page.id)）"
+                : "- \(page.name)"
+            return briefParts.isEmpty ? header : "\(header)：" + briefParts.joined(separator: "｜")
         }
+        return (["【关联离场实体（一跳）】"] + lines).joined(separator: "\n")
+    }
 
+    private static func renderSummaryTailSections(
+        state: NarrativeSnapshot,
+        onStageIDs: Set<String>,
+        lowerScan: String,
+        causalAncestors: [String],
+        plannedBeat: String?,
+        includePlannedBeat: Bool
+    ) -> [String] {
+        var parts: [String] = []
         if !causalAncestors.isEmpty {
             parts.append("【当前情节因果脉络】\n" + causalAncestors.map { "- \($0)" }.joined(separator: "\n"))
         }
-
         if includePlannedBeat,
            let cleanBeat = plannedBeat?.trimmingCharacters(in: .whitespacesAndNewlines),
            !cleanBeat.isEmpty {
             parts.append("【本幕待写目标】\n- \(cleanBeat)")
         }
-
         let closedPlotlines = state.pyramid.closedPlotlines
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -184,7 +230,6 @@ extension ContextOrchestrator {
         if !closedPlotlines.isEmpty {
             parts.append("【近期阶段/章节摘要】\n" + closedPlotlines.map { "- \($0)" }.joined(separator: "\n"))
         }
-
         let recentCards = deduplicatedRecentSceneCards(
             state.pyramid.recentSceneCards.suffix(3),
             excludingCausalAncestors: causalAncestors
@@ -192,16 +237,14 @@ extension ContextOrchestrator {
         if !recentCards.isEmpty {
             parts.append("【近期场拍卡】\n" + recentCards.map { "- \($0)" }.joined(separator: "\n"))
         }
-
         if let eventsBlock = buildEpisodicEventsBlock(
             state: state,
             onStageIDs: onStageIDs,
-            scanText: scanText
+            lowerScan: lowerScan
         ) {
             parts.append(eventsBlock)
         }
-
-        return (parts.joined(separator: "\n\n"), onStageIDs)
+        return parts
     }
 
     private static func deduplicatedRecentSceneCards<S: Sequence>(
@@ -412,22 +455,29 @@ extension ContextOrchestrator {
         }
         let pageName = page.name.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        let lowerRawAttr = rawAttr.lowercased()
+        let lowerLocalizedAttr = localizedAttr.lowercased()
+        let lowerAttrBody = attrBody.lowercased()
+        let lowerValue = fact.value.lowercased()
+        let lowerPageName = pageName.lowercased()
+
         return povBlindSpots.contains { belief in
             if belief.slotKey == fact.slotKey {
                 return true
             }
             let topic = belief.topic.trimmingCharacters(in: .whitespacesAndNewlines)
             guard topic.count >= 2 else { return false }
+            let lowerTopic = topic.lowercased()
             let sameSubject = belief.characterID == fact.entityID
-                || (!pageName.isEmpty && topic.localizedCaseInsensitiveContains(pageName))
+                || (!lowerPageName.isEmpty && lowerTopic.contains(lowerPageName))
             guard sameSubject else { return false }
 
-            return rawAttr.localizedCaseInsensitiveContains(topic)
-                || localizedAttr.localizedCaseInsensitiveContains(topic)
-                || (localizedAttr.count >= 2 && topic.localizedCaseInsensitiveContains(localizedAttr))
-                || (!attrBody.isEmpty && attrBody.localizedCaseInsensitiveContains(topic))
-                || (attrBody.count >= 2 && topic.localizedCaseInsensitiveContains(attrBody))
-                || fact.value.localizedCaseInsensitiveContains(topic)
+            return lowerRawAttr.contains(lowerTopic)
+                || lowerLocalizedAttr.contains(lowerTopic)
+                || (localizedAttr.count >= 2 && lowerTopic.contains(lowerLocalizedAttr))
+                || (!lowerAttrBody.isEmpty && lowerAttrBody.contains(lowerTopic))
+                || (attrBody.count >= 2 && lowerTopic.contains(lowerAttrBody))
+                || lowerValue.contains(lowerTopic)
         }
     }
 
@@ -466,23 +516,8 @@ extension ContextOrchestrator {
             }
         }
         if !relationValues.isEmpty {
-            for candidate in offStagePages {
-                let name = candidate.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                let aliases = candidate.aliases
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { $0.count >= 2 }
-                let hit = relationValues.contains { value in
-                    if !name.isEmpty {
-                        if value == name { return true }
-                        if name.count >= 2 && value.localizedCaseInsensitiveContains(name) {
-                            return true
-                        }
-                    }
-                    return aliases.contains { value.localizedCaseInsensitiveContains($0) }
-                }
-                if hit {
-                    matchedIDs.insert(candidate.id)
-                }
+            for candidate in offStagePages where offStageEntityMatchesRelationValues(candidate, in: relationValues) {
+                matchedIDs.insert(candidate.id)
             }
         }
 
@@ -490,31 +525,50 @@ extension ContextOrchestrator {
         return Array(offStagePages.filter { matchedIDs.contains($0.id) }.prefix(limit))
     }
 
+    private static func offStageEntityMatchesRelationValues(
+        _ candidate: EntityPage,
+        in relationValues: [String]
+    ) -> Bool {
+        let name = candidate.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerName = name.lowercased()
+        let lowerAliases = candidate.aliases
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.count >= 2 }
+            .map { $0.lowercased() }
+        return relationValues.contains { value in
+            let lowerValue = value.lowercased()
+            if !lowerName.isEmpty && (value == name || (name.count >= 2 && lowerValue.contains(lowerName))) {
+                return true
+            }
+            return lowerAliases.contains { lowerValue.contains($0) }
+        }
+    }
+
     private static func threadActivationCueMatches(
         _ thread: ProspectiveThread,
-        scanText: String
+        lowerScan: String
     ) -> Bool {
         let cleanCue = thread.activationCue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !scanText.isEmpty, !cleanCue.isEmpty else { return false }
+        guard !lowerScan.isEmpty, !cleanCue.isEmpty else { return false }
         let delimiters = CharacterSet(charactersIn: "，。、；;！？!?,.\n\t：:")
             .union(.whitespaces)
         let tokens = cleanCue.components(separatedBy: delimiters)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { $0.count >= 2 }
-        return (cleanCue.count >= 2 && scanText.localizedCaseInsensitiveContains(cleanCue))
-            || tokens.contains { scanText.localizedCaseInsensitiveContains($0) }
+        return (cleanCue.count >= 2 && lowerScan.contains(cleanCue.lowercased()))
+            || tokens.contains { lowerScan.contains($0.lowercased()) }
     }
 
     private static func threadSceneRelevanceScore(
         _ thread: ProspectiveThread,
         onStageIDs: Set<String>,
-        scanText: String
+        lowerScan: String
     ) -> Int {
         var score = 0
         if thread.relatedEntityIDs.contains(where: { onStageIDs.contains($0) }) {
             score += 3
         }
-        if threadActivationCueMatches(thread, scanText: scanText) {
+        if threadActivationCueMatches(thread, lowerScan: lowerScan) {
             score += 2
         }
         return score
@@ -540,7 +594,7 @@ extension ContextOrchestrator {
     private static func buildEpisodicEventsBlock(
         state: NarrativeSnapshot,
         onStageIDs: Set<String>,
-        scanText: String
+        lowerScan: String
     ) -> String? {
         guard !state.episodicEvents.isEmpty else { return nil }
         let scored = state.episodicEvents.values
@@ -548,11 +602,11 @@ extension ContextOrchestrator {
                 var score = event.status == .ongoing ? 1 : 0
                 let participantHits = event.participantEntityIDs.filter { onStageIDs.contains($0) }.count
                 score += participantHits * 3
-                if !scanText.isEmpty {
+                if !lowerScan.isEmpty {
                     let tokens = [event.title, event.scene, event.arcTitle]
                         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                         .filter { $0.count >= 2 }
-                    if tokens.contains(where: { scanText.localizedCaseInsensitiveContains($0) }) {
+                    if tokens.contains(where: { lowerScan.contains($0.lowercased()) }) {
                         score += 2
                     }
                 }

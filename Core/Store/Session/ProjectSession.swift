@@ -235,9 +235,8 @@ final class ProjectSession {
         while index < shared, old.character(at: index) == new.character(at: index) {
             index += 1
         }
-        if index > 0, index < shared {
-            let next = new.character(at: index)
-            if next >= 0xDC00, next <= 0xDFFF { index -= 1 }
+        if index < shared {
+            index = UTF16Boundary.alignBackward(index, in: new)
         }
         return index / FileStore.bodyPageSize
     }

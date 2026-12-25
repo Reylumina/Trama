@@ -248,6 +248,8 @@ enum MemoryAuditor {
 
         let cleanTopic = belief.topic.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanTruth = belief.believedTruth.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerTopic = cleanTopic.lowercased()
+        let lowerTruth = cleanTruth.lowercased()
 
         let candidates = state.facts(for: belief.characterID).compactMap { fact -> (fact: WorldFactEvent, depth: Int)? in
             guard !fact.isRetracted,
@@ -264,15 +266,18 @@ enum MemoryAuditor {
             } else {
                 attrBody = rawAttr
             }
+            let lowerRawAttr = rawAttr.lowercased()
+            let lowerAttrBody = attrBody.lowercased()
+            let lowerValue = fact.value.lowercased()
 
             let topicHitsFact = cleanTopic.count >= 2 && (
-                rawAttr.localizedCaseInsensitiveContains(cleanTopic)
-                    || (!attrBody.isEmpty && attrBody.localizedCaseInsensitiveContains(cleanTopic))
-                    || fact.value.localizedCaseInsensitiveContains(cleanTopic)
+                lowerRawAttr.contains(lowerTopic)
+                    || (!lowerAttrBody.isEmpty && lowerAttrBody.contains(lowerTopic))
+                    || lowerValue.contains(lowerTopic)
             )
             let attrHitsBelief = attrBody.count >= 2 && (
-                cleanTopic.localizedCaseInsensitiveContains(attrBody)
-                    || cleanTruth.localizedCaseInsensitiveContains(attrBody)
+                lowerTopic.contains(lowerAttrBody)
+                    || lowerTruth.contains(lowerAttrBody)
             )
             guard topicHitsFact || attrHitsBelief else { return nil }
             return (fact, factDepth)

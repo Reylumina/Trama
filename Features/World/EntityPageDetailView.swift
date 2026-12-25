@@ -30,7 +30,57 @@ struct EntityPageDetailView: View {
         }
     }
 
+    private var isAddFactDisabled: Bool {
+        newFactAttribute.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || newFactValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
+        detailList
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .groupedPageBackground()
+            .navigationTitle(page?.name ?? "档案详情")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if page != nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("编辑") { isEditingPage = true }
+                    }
+                }
+            }
+            .sheet(isPresented: $isEditingPage) {
+                if let page {
+                    EntityPageEditorSheet(
+                        session: session,
+                        existingPage: page,
+                        initialKind: page.kind
+                    )
+                }
+            }
+            .alert("添加已知事实", isPresented: $showingAddFact) {
+                TextField("属性（如：所在地、持有物、状态）", text: $newFactAttribute)
+                TextField("事实内容（如：钟楼顶层）", text: $newFactValue)
+                Button("保存") { addManualFact() }
+                    .disabled(isAddFactDisabled)
+                Button("取消", role: .cancel) {}
+            }
+            .deleteConfirmationDialog(
+                "删除档案「\(page?.name ?? "")」？",
+                isPresented: $showingDeleteConfirm
+            ) {
+                session.deleteEntityPage(id: entityID)
+                store.toast = "已删除档案"
+                dismiss()
+            }
+            .task(id: session.narrativeRevision) {
+                _ = session.ensureNarrativeState()
+                reloadSnapshot()
+            }
+            .narrativeErrorAlert($errorMessage)
+    }
+
+    private var detailList: some View {
         List {
             if let page {
                 heroHeaderSection(for: page)
@@ -56,52 +106,6 @@ struct EntityPageDetailView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .groupedPageBackground()
-        .navigationTitle(page?.name ?? "档案详情")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if page != nil {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("编辑") { isEditingPage = true }
-                }
-            }
-        }
-        .sheet(isPresented: $isEditingPage) {
-            if let page {
-                EntityPageEditorSheet(
-                    session: session,
-                    existingPage: page,
-                    initialKind: page.kind
-                )
-            }
-        }
-        .alert("添加已知事实", isPresented: $showingAddFact) {
-            TextField("属性（如：所在地、持有物、状态）", text: $newFactAttribute)
-            TextField("事实内容（如：钟楼顶层）", text: $newFactValue)
-            Button("保存") { addManualFact() }
-                .disabled(
-                    newFactAttribute.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || newFactValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                )
-            Button("取消", role: .cancel) {}
-        }
-        .deleteConfirmationDialog(
-            "删除档案「\(page?.name ?? "")」？",
-            isPresented: $showingDeleteConfirm
-        ) {
-            session.deleteEntityPage(
-                id: entityID
-            )
-            store.toast = "已删除档案"
-            dismiss()
-        }
-        .task(id: session.narrativeRevision) {
-            _ = session.ensureNarrativeState()
-            reloadSnapshot()
-        }
-        .narrativeErrorAlert($errorMessage)
     }
 
     private func reloadSnapshot() {
@@ -231,11 +235,7 @@ struct EntityPageDetailView: View {
                     .font(Theme.labelSmall)
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(facts) { fact in
-                    EntityFactRow(fact: fact) {
-                        retractFact(fact)
-                    }
-                }
+                factRows
             }
 
             Button("添加近况或细节") {
@@ -245,6 +245,14 @@ struct EntityPageDetailView: View {
             }
         } header: {
             AppSectionHeader(title: "设定与近况（\(facts.count)）")
+        }
+    }
+
+    private var factRows: some View {
+        ForEach(facts) { fact in
+            EntityFactRow(fact: fact) {
+                retractFact(fact)
+            }
         }
     }
 
@@ -267,23 +275,7 @@ struct EntityPageDetailView: View {
     private var relatedEventsSection: some View {
         Section {
             ForEach(relatedEvents) { event in
-                VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                    HStack(spacing: Theme.Spacing.s) {
-                        Text(event.title)
-                            .font(Theme.label)
-                            .foregroundStyle(.primary)
-                        Spacer(minLength: 0)
-                        StatusPill(
-                            text: event.status.displayName,
-                            tone: event.status == .ongoing ? .accent : .success
-                        )
-                    }
-                    Text(event.formattedSummaryLine)
-                        .font(Theme.metadata)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-                .padding(.vertical, Theme.Spacing.xs)
+                EntityRelatedEventRow(event: event)
             }
         } header: {
             AppSectionHeader(title: "关联关键事件（\(relatedEvents.count)）")
@@ -451,6 +443,30 @@ private struct EntityFactRow: View {
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button("删除", role: .destructive, action: onDelete)
         }
+    }
+}
+
+private struct EntityRelatedEventRow: View {
+    let event: EpisodicEvent
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+            HStack(spacing: Theme.Spacing.s) {
+                Text(event.title)
+                    .font(Theme.label)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+                StatusPill(
+                    text: event.status.displayName,
+                    tone: event.status == .ongoing ? .accent : .success
+                )
+            }
+            Text(event.formattedSummaryLine)
+                .font(Theme.metadata)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+        .padding(.vertical, Theme.Spacing.xs)
     }
 }
 

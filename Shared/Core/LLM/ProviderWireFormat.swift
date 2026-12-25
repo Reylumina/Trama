@@ -246,7 +246,7 @@ struct ProviderRequestStyle {
 /// OpenCode Go 的路由会话标识。
 enum ProviderSession {
     static func identifier(for providerID: String) -> String {
-        let key = "opencode.session.\(providerID)"
+        let key = AppStorageKey.providerSessionID(providerID)
         if let saved = UserDefaults.standard.string(forKey: key) { return saved }
         let value = UUID().uuidString
         UserDefaults.standard.set(value, forKey: key)

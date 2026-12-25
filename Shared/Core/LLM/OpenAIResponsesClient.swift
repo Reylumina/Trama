@@ -67,61 +67,7 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
         for request: LLMRequest,
         provider: ProviderSetting
     ) -> Data {
-        let systemParts = request.messages
-            .filter { $0.role == "system" }
-            .map(\.content)
-            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-
-        var inputItems: [[String: Any]] = []
-        for msg in request.messages where msg.role != "system" {
-            if msg.role == "tool" {
-                inputItems.append([
-                    "type": "function_call_output",
-                    "call_id": msg.toolCallID ?? "",
-                    "output": msg.content,
-                ])
-                continue
-            }
-
-            if msg.role == "assistant", let calls = msg.toolCalls, !calls.isEmpty {
-                if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    inputItems.append([
-                        "type": "message",
-                        "role": "assistant",
-                        "content": [["type": "output_text", "text": msg.content]],
-                    ])
-                }
-                for call in calls {
-                    inputItems.append([
-                        "type": "function_call",
-                        "call_id": call.id,
-                        "name": call.functionName,
-                        "arguments": call.arguments,
-                    ])
-                }
-                continue
-            }
-
-            let isAssistant = msg.role == "assistant"
-            inputItems.append([
-                "type": "message",
-                "role": isAssistant ? "assistant" : "user",
-                "content": [[
-                    "type": isAssistant ? "output_text" : "input_text",
-                    "text": msg.content,
-                ]],
-            ])
-        }
-
-        let systemText = systemParts.joined(separator: "\n\n")
-        if !systemText.isEmpty {
-            inputItems.insert([
-                "type": "message",
-                "role": "developer",
-                "content": [["type": "input_text", "text": systemText]],
-            ], at: 0)
-        }
-
+        let inputItems = encodeInputItems(from: request.messages)
         let resolved = request.resolveThinking(for: provider)
 
         var body: [String: Any] = [
@@ -156,24 +102,10 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
             }
         }
 
-        if let tools = request.tools, !tools.isEmpty {
-            let mapped: [[String: Any]] = tools.compactMap { tool in
-                guard let data = tool.parametersJSON.data(using: .utf8),
-                      let params = try? JSONSerialization.jsonObject(with: data) else {
-                    return nil
-                }
-                return [
-                    "type": "function",
-                    "name": tool.name,
-                    "description": tool.description,
-                    "parameters": params,
-                ]
-            }
-            if !mapped.isEmpty {
-                body["tools"] = mapped
-            }
+        let mappedTools = encodeTools(from: request.tools)
+        if !mappedTools.isEmpty {
+            body["tools"] = mappedTools
         }
-
         if let choiceName = request.toolChoiceName, !choiceName.isEmpty {
             body["tool_choice"] = [
                 "type": "function",
@@ -185,6 +117,81 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
         }
 
         return (try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])) ?? Data()
+    }
+
+    private static func encodeInputItems(from messages: [LLMMessage]) -> [[String: Any]] {
+        let systemText = messages
+            .filter { $0.role == "system" }
+            .map(\.content)
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .joined(separator: "\n\n")
+
+        var inputItems: [[String: Any]] = []
+        if !systemText.isEmpty {
+            inputItems.append([
+                "type": "message",
+                "role": "developer",
+                "content": [["type": "input_text", "text": systemText]],
+            ])
+        }
+
+        for msg in messages where msg.role != "system" {
+            inputItems.append(contentsOf: encodeInputMessage(msg))
+        }
+        return inputItems
+    }
+
+    private static func encodeInputMessage(_ msg: LLMMessage) -> [[String: Any]] {
+        if msg.role == "tool" {
+            return [[
+                "type": "function_call_output",
+                "call_id": msg.toolCallID ?? "",
+                "output": msg.content,
+            ]]
+        }
+        if msg.role == "assistant", let calls = msg.toolCalls, !calls.isEmpty {
+            var items: [[String: Any]] = []
+            if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                items.append([
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [["type": "output_text", "text": msg.content]],
+                ])
+            }
+            for call in calls {
+                items.append([
+                    "type": "function_call",
+                    "call_id": call.id,
+                    "name": call.functionName,
+                    "arguments": call.arguments,
+                ])
+            }
+            return items
+        }
+        let isAssistant = msg.role == "assistant"
+        return [[
+            "type": "message",
+            "role": isAssistant ? "assistant" : "user",
+            "content": [[
+                "type": isAssistant ? "output_text" : "input_text",
+                "text": msg.content,
+            ]],
+        ]]
+    }
+
+    private static func encodeTools(from tools: [LLMToolDefinition]?) -> [[String: Any]] {
+        (tools ?? []).compactMap { tool in
+            guard let data = tool.parametersJSON.data(using: .utf8),
+                  let params = try? JSONSerialization.jsonObject(with: data) else {
+                return nil
+            }
+            return [
+                "type": "function",
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": params,
+            ]
+        }
     }
 
     private func makeRequest(
@@ -249,193 +256,171 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
         }
     }
 
-    private func consumeStream(
-        _ bytes: URLSession.AsyncBytes,
-        request: LLMRequest,
-        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
-    ) async throws {
-        var splitter = ThinkTagStreamSplitter()
-        var emittedAnything = false
-        var finishReason: String?
-        var accumulatedOutput = ""
-        var accumulatedReasoning = ""
-        var reportedInputTokens: Int?
-        var reportedOutputTokens: Int?
-        var reportedTotalTokens: Int?
-        var reportedCachedTokens: Int?
-        var toolOrder: [String] = []
-        var pendingToolCalls: [String: (callID: String, name: String, arguments: String)] = [:]
+    private struct ResponsesToolCallAccumulator {
+        private var order: [String] = []
+        private var pending: [String: (callID: String, name: String, arguments: String)] = [:]
 
-        defer {
-            let finalCalls = toolOrder.compactMap { key -> LLMToolCall? in
-                guard let entry = pendingToolCalls[key], !entry.name.isEmpty else { return nil }
+        mutating func applyOutputItem(_ item: ResponsesOutputItem, isDone: Bool) {
+            let key = item.id ?? item.call_id ?? UUID().uuidString
+            var entry = ensureEntry(for: key)
+            if let cid = item.call_id, !cid.isEmpty { entry.callID = cid }
+            if let name = item.name, !name.isEmpty { entry.name = name }
+            if let args = item.arguments, !args.isEmpty, (isDone || entry.arguments.isEmpty) {
+                entry.arguments = args
+            }
+            pending[key] = entry
+        }
+
+        mutating func appendArguments(_ delta: String, itemID: String?) {
+            let key = itemID ?? order.last ?? "call_0"
+            var entry = ensureEntry(for: key)
+            entry.arguments += delta
+            pending[key] = entry
+        }
+
+        mutating func replaceArguments(_ args: String, itemID: String?) {
+            let key = itemID ?? order.last ?? "call_0"
+            var entry = ensureEntry(for: key)
+            entry.arguments = args
+            pending[key] = entry
+        }
+
+        func finalizedCalls() -> [LLMToolCall] {
+            order.compactMap { key in
+                guard let entry = pending[key], !entry.name.isEmpty else { return nil }
                 return LLMToolCall(
                     id: entry.callID.isEmpty ? key : entry.callID,
                     functionName: entry.name,
                     arguments: entry.arguments
                 )
             }
-            let record = LLMTokenUsage.resolveRecord(
-                reportedPrompt: reportedInputTokens,
-                reportedCompletion: reportedOutputTokens,
-                reportedTotal: reportedTotalTokens,
-                reportedCached: reportedCachedTokens,
+        }
+
+        private mutating func ensureEntry(for key: String) -> (callID: String, name: String, arguments: String) {
+            if let existing = pending[key] {
+                return existing
+            }
+            order.append(key)
+            return (callID: "", name: "", arguments: "")
+        }
+    }
+
+    private func consumeStream(
+        _ bytes: URLSession.AsyncBytes,
+        request: LLMRequest,
+        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
+    ) async throws {
+        var collector = LLMStreamCollector(startsInsideThink: false)
+        var toolCalls = ResponsesToolCallAccumulator()
+        let decoder = JSONDecoder()
+
+        defer {
+            collector.reportUsageIfNeeded(
+                providerKind: provider.kind.rawValue,
                 request: request,
-                outputText: accumulatedOutput,
-                reasoningText: accumulatedReasoning,
-                toolCalls: finalCalls,
-                emittedAnything: emittedAnything
+                pendingToolCalls: toolCalls.finalizedCalls(),
+                onUsage: onUsage
             )
-            if let promptTokens = reportedInputTokens, promptTokens > 0 {
-                LLMTokenUsage.recordCacheObservation(
-                    provider: provider.kind.rawValue,
-                    promptTokens: promptTokens,
-                    cachedTokens: reportedCachedTokens ?? 0
-                )
-            }
-            if record.totalTokens > 0 {
-                onUsage?(record)
-            }
         }
 
         for try await rawLine in bytes.lines {
             try Task.checkCancellation()
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard line.hasPrefix("data:") else { continue }
-            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-            if payload.isEmpty { continue }
-            if payload == "[DONE]" { break }
-
-            let obj: [String: Any]? = autoreleasepool {
-                guard let data = payload.data(using: .utf8) else { return nil }
-                return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            }
-            guard let obj, let eventType = obj["type"] as? String else { continue }
-
-            switch eventType {
-            case "response.output_text.delta":
-                if let delta = obj["delta"] as? String, !delta.isEmpty {
-                    LLMHTTPTransport.emitSplitEvents(
-                        splitter.push(delta),
-                        output: &accumulatedOutput,
-                        reasoning: &accumulatedReasoning,
-                        emitted: &emittedAnything,
-                        continuation: continuation
-                    )
-                }
-
-            case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
-                if let delta = obj["delta"] as? String, !delta.isEmpty {
-                    emittedAnything = true
-                    accumulatedReasoning += delta
-                    continuation.yield(.reasoning(delta))
-                }
-
-            case "response.output_item.added", "response.output_item.done":
-                if let item = obj["item"] as? [String: Any],
-                   (item["type"] as? String) == "function_call" {
-                    let key = (item["id"] as? String)
-                        ?? (item["call_id"] as? String)
-                        ?? UUID().uuidString
-                    if pendingToolCalls[key] == nil {
-                        toolOrder.append(key)
-                    }
-                    var entry = pendingToolCalls[key] ?? (callID: "", name: "", arguments: "")
-                    if let cid = item["call_id"] as? String, !cid.isEmpty { entry.callID = cid }
-                    if let name = item["name"] as? String, !name.isEmpty { entry.name = name }
-                    if let args = item["arguments"] as? String, !args.isEmpty {
-                        if eventType == "response.output_item.done" || entry.arguments.isEmpty {
-                            entry.arguments = args
-                        }
-                    }
-                    pendingToolCalls[key] = entry
-                    emittedAnything = true
-                }
-
-            case "response.function_call_arguments.delta":
-                if let delta = obj["delta"] as? String, !delta.isEmpty {
-                    let key = (obj["item_id"] as? String) ?? toolOrder.last ?? "call_0"
-                    if pendingToolCalls[key] == nil {
-                        toolOrder.append(key)
-                    }
-                    var entry = pendingToolCalls[key] ?? (callID: "", name: "", arguments: "")
-                    entry.arguments += delta
-                    pendingToolCalls[key] = entry
-                    emittedAnything = true
-                }
-
-            case "response.function_call_arguments.done":
-                if let args = obj["arguments"] as? String, !args.isEmpty {
-                    let key = (obj["item_id"] as? String) ?? toolOrder.last ?? "call_0"
-                    if pendingToolCalls[key] == nil {
-                        toolOrder.append(key)
-                    }
-                    var entry = pendingToolCalls[key] ?? (callID: "", name: "", arguments: "")
-                    entry.arguments = args
-                    pendingToolCalls[key] = entry
-                    emittedAnything = true
-                }
-
-            case "response.completed", "response.incomplete":
-                if let response = obj["response"] as? [String: Any] {
-                    if let incomplete = response["incomplete_details"] as? [String: Any],
-                       let reason = incomplete["reason"] as? String,
-                       !reason.isEmpty {
-                        finishReason = reason
-                    } else if let status = response["status"] as? String, !status.isEmpty {
-                        finishReason = status == "completed" ? "stop" : status
-                    }
-                    if let usage = response["usage"] as? [String: Any] {
-                        reportedInputTokens = usage["input_tokens"] as? Int
-                        reportedOutputTokens = usage["output_tokens"] as? Int
-                        reportedTotalTokens = usage["total_tokens"] as? Int
-                        if let details = usage["input_tokens_details"] as? [String: Any] {
-                            reportedCachedTokens = details["cached_tokens"] as? Int
-                        }
-                    }
-                }
-
-            case "response.failed":
-                let detail = Self.extractErrorDetail(from: obj["response"] as? [String: Any] ?? obj)
-                throw LLMError.streamError(detail: detail)
-
-            case "error":
-                let detail = Self.extractErrorDetail(from: obj)
-                throw LLMError.streamError(detail: detail)
-
-            default:
+            collector.recordRawLine(rawLine)
+            switch LLMHTTPTransport.parseSSELine(rawLine) {
+            case .ignore:
+                continue
+            case .done:
+                collector.sawDone = true
                 break
+            case .payload(let payload):
+                guard let data = payload.data(using: .utf8),
+                      let event = autoreleasepool(invoking: {
+                          try? decoder.decode(ResponsesStreamEvent.self, from: data)
+                      }) else {
+                    collector.noteUndecodableLine()
+                    continue
+                }
+                try handleStreamEvent(
+                    event,
+                    collector: &collector,
+                    toolCalls: &toolCalls,
+                    continuation: continuation
+                )
             }
+            if collector.sawDone { break }
         }
 
-        LLMHTTPTransport.emitSplitEvents(
-            splitter.finish(),
-            output: &accumulatedOutput,
-            reasoning: &accumulatedReasoning,
-            emitted: &emittedAnything,
-            continuation: continuation
+        try collector.finishStream(
+            continuation: continuation,
+            pendingToolCalls: toolCalls.finalizedCalls(),
+            emptyDetailFallback: "Responses API 未返回任何内容",
+            failOnTruncatedReason: request.failOnLength ? "max_output_tokens" : nil,
+            truncatedMessage: "输出触及 max_output_tokens 上限被截断"
         )
+    }
 
-        let collectedCalls: [LLMToolCall] = toolOrder.compactMap { key in
-            guard let entry = pendingToolCalls[key], !entry.name.isEmpty else { return nil }
-            return LLMToolCall(
-                id: entry.callID.isEmpty ? key : entry.callID,
-                functionName: entry.name,
-                arguments: entry.arguments
-            )
-        }
-        if !collectedCalls.isEmpty {
-            continuation.yield(.toolCalls(collectedCalls))
-        }
+    private func handleStreamEvent(
+        _ event: ResponsesStreamEvent,
+        collector: inout LLMStreamCollector,
+        toolCalls: inout ResponsesToolCallAccumulator,
+        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
+    ) throws {
+        guard let eventType = event.type else { return }
 
-        if request.failOnLength, finishReason == "max_output_tokens" {
-            throw LLMError.truncated(detail: "输出触及 max_output_tokens 上限被截断")
+        switch eventType {
+        case "response.output_text.delta":
+            if let delta = event.delta, !delta.isEmpty {
+                collector.emitProse(delta, continuation: continuation)
+            }
+
+        case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+            if let delta = event.delta, !delta.isEmpty {
+                collector.emitReasoning(delta, continuation: continuation)
+            }
+
+        case "response.output_item.added", "response.output_item.done":
+            guard let item = event.item, item.type == "function_call" else { return }
+            toolCalls.applyOutputItem(item, isDone: eventType == "response.output_item.done")
+            collector.noteEmitted()
+
+        case "response.function_call_arguments.delta":
+            if let delta = event.delta, !delta.isEmpty {
+                toolCalls.appendArguments(delta, itemID: event.item_id)
+                collector.noteEmitted()
+            }
+
+        case "response.function_call_arguments.done":
+            if let args = event.arguments, !args.isEmpty {
+                toolCalls.replaceArguments(args, itemID: event.item_id)
+                collector.noteEmitted()
+            }
+
+        case "response.completed", "response.incomplete":
+            guard let response = event.response else { return }
+            if let reason = response.incomplete_details?.reason, !reason.isEmpty {
+                collector.finishReason = reason
+            } else if let status = response.status, !status.isEmpty {
+                collector.finishReason = status == "completed" ? "stop" : status
+            }
+            if let usage = response.usage {
+                collector.noteUsage(
+                    prompt: usage.input_tokens,
+                    completion: usage.output_tokens,
+                    total: usage.total_tokens,
+                    cached: usage.input_tokens_details?.cached_tokens
+                )
+            }
+
+        case "response.failed":
+            let detail = event.response?.errorDetail ?? event.errorDetail
+            throw LLMError.streamError(detail: detail)
+
+        case "error":
+            throw LLMError.streamError(detail: event.errorDetail)
+
+        default:
+            break
         }
-        if !emittedAnything && collectedCalls.isEmpty {
-            throw LLMError.emptyResponse(detail: "Responses API 未返回任何内容")
-        }
-        continuation.yield(.finished(reason: finishReason))
-        continuation.finish()
     }
 
     // MARK: - 非流式
@@ -480,19 +465,19 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
             )
             (data, _) = try await LLMHTTPTransport.performData(retryRequest, session: session)
         }
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let root = try? JSONDecoder().decode(ResponsesPayload.self, from: data) else {
             throw LLMError.decoding("无法解析 Responses API 返回 JSON")
         }
-        if let err = root["error"], !(err is NSNull) {
-            throw LLMError.streamError(detail: Self.extractErrorDetail(from: root))
+        if root.error != nil {
+            throw LLMError.streamError(detail: root.errorDetail)
         }
 
         let extracted = Self.extractOutputParts(from: root)
         let joinedText = ThinkTagStreamSplitter.stripThinkTags(from: extracted.textParts.joined()).prose
-        let incompleteReason = (root["incomplete_details"] as? [String: Any])?["reason"] as? String
+        let incompleteReason = root.incomplete_details?.reason
 
         reportCompletionUsage(
-            root["usage"] as? [String: Any],
+            root.usage,
             request: req,
             outputText: joinedText,
             toolCalls: extracted.toolCalls
@@ -506,47 +491,45 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
     }
 
     private static func extractOutputParts(
-        from root: [String: Any]
+        from root: ResponsesPayload
     ) -> (textParts: [String], toolCalls: [LLMToolCall]) {
         var textParts: [String] = []
         var toolCalls: [LLMToolCall] = []
 
-        for item in (root["output"] as? [[String: Any]]) ?? [] {
-            let type = item["type"] as? String ?? ""
-            switch type {
+        for item in root.output ?? [] {
+            switch item.type {
             case "message":
-                for part in (item["content"] as? [[String: Any]]) ?? [] {
-                    let partType = part["type"] as? String ?? ""
-                    guard (partType == "output_text" || partType == "text"),
-                          let text = part["text"] as? String, !text.isEmpty else { continue }
+                for part in item.content ?? [] {
+                    guard part.type == "output_text" || part.type == "text",
+                          let text = part.text, !text.isEmpty else { continue }
                     textParts.append(text)
                 }
             case "function_call":
-                let name = (item["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = (item.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !name.isEmpty else { continue }
-                let callID = (item["call_id"] as? String) ?? (item["id"] as? String) ?? UUID().uuidString
-                let args = item["arguments"] as? String ?? "{}"
+                let callID = item.call_id ?? item.id ?? UUID().uuidString
+                let args = item.arguments ?? "{}"
                 toolCalls.append(LLMToolCall(id: callID, functionName: name, arguments: args))
             default:
                 break
             }
         }
-        if textParts.isEmpty, let directText = root["output_text"] as? String, !directText.isEmpty {
+        if textParts.isEmpty, let directText = root.output_text, !directText.isEmpty {
             textParts.append(directText)
         }
         return (textParts, toolCalls)
     }
 
     private func reportCompletionUsage(
-        _ usage: [String: Any]?,
+        _ usage: ResponsesUsage?,
         request: LLMRequest,
         outputText: String,
         toolCalls: [LLMToolCall]
     ) {
-        let inputTokens = usage?["input_tokens"] as? Int
-        let outputTokens = usage?["output_tokens"] as? Int
-        let totalTokens = usage?["total_tokens"] as? Int
-        let cachedTokens = (usage?["input_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int
+        let inputTokens = usage?.input_tokens
+        let outputTokens = usage?.output_tokens
+        let totalTokens = usage?.total_tokens
+        let cachedTokens = usage?.input_tokens_details?.cached_tokens
         let record = LLMTokenUsage.resolveRecord(
             reportedPrompt: inputTokens,
             reportedCompletion: outputTokens,
@@ -585,18 +568,74 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
         try await probeConnection(provider: provider, maxTokens: 16)
     }
 
-    private static func extractErrorDetail(from object: [String: Any]) -> String {
-        if let err = object["error"] as? [String: Any] {
-            if let message = err["message"] as? String, !message.isEmpty {
-                return message
-            }
-            if let code = err["code"] as? String, !code.isEmpty {
-                return code
-            }
+    // MARK: - 线格式
+
+    private struct ResponsesError: Decodable {
+        let message: String?
+        let code: String?
+
+        var detail: String? {
+            if let message, !message.isEmpty { return message }
+            if let code, !code.isEmpty { return code }
+            return nil
         }
-        if let message = object["message"] as? String, !message.isEmpty {
-            return message
+    }
+
+    private struct ResponsesUsage: Decodable {
+        struct InputTokensDetails: Decodable {
+            let cached_tokens: Int?
         }
-        return "Responses API 返回错误"
+
+        let input_tokens: Int?
+        let output_tokens: Int?
+        let total_tokens: Int?
+        let input_tokens_details: InputTokensDetails?
+    }
+
+    private struct ResponsesIncompleteDetails: Decodable {
+        let reason: String?
+    }
+
+    private struct ResponsesOutputContent: Decodable {
+        let type: String?
+        let text: String?
+    }
+
+    private struct ResponsesOutputItem: Decodable {
+        let type: String?
+        let id: String?
+        let call_id: String?
+        let name: String?
+        let arguments: String?
+        let content: [ResponsesOutputContent]?
+    }
+
+    private struct ResponsesPayload: Decodable {
+        let status: String?
+        let output: [ResponsesOutputItem]?
+        let output_text: String?
+        let usage: ResponsesUsage?
+        let incomplete_details: ResponsesIncompleteDetails?
+        let error: ResponsesError?
+        let message: String?
+
+        var errorDetail: String {
+            error?.detail ?? message.flatMap { $0.isEmpty ? nil : $0 } ?? "Responses API 返回错误"
+        }
+    }
+
+    private struct ResponsesStreamEvent: Decodable {
+        let type: String?
+        let delta: String?
+        let item_id: String?
+        let arguments: String?
+        let item: ResponsesOutputItem?
+        let response: ResponsesPayload?
+        let error: ResponsesError?
+        let message: String?
+
+        var errorDetail: String {
+            error?.detail ?? message.flatMap { $0.isEmpty ? nil : $0 } ?? "Responses API 返回错误"
+        }
     }
 }

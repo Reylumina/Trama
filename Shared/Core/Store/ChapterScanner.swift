@@ -62,6 +62,19 @@ enum ChapterScanner {
         pattern: #"^[零〇一二三四五六七八九十百]+[、．.]\s*[^\n，,。；;]{1,40}$"#
     )
 
+    private struct HeadingRule {
+        let regex: NSRegularExpression?
+        let requiresBlankBefore: Bool
+    }
+
+    private static let headingRules: [HeadingRule] = [
+        HeadingRule(regex: cnStructuralRegex, requiresBlankBefore: false),
+        HeadingRule(regex: cnNamedSectionRegex, requiresBlankBefore: false),
+        HeadingRule(regex: ifSectionRegex, requiresBlankBefore: false),
+        HeadingRule(regex: enStructuralRegex, requiresBlankBefore: false),
+        HeadingRule(regex: bareCNOrdinalRegex, requiresBlankBefore: true),
+    ]
+
     private static let leadingQuotes = CharacterSet(charactersIn: "“”\"「」『』‘’'")
     private static let trailingSentenceStops = CharacterSet(charactersIn: "。；;，,")
     private static let internalSentenceStops = CharacterSet(charactersIn: "。；;")
@@ -78,28 +91,28 @@ enum ChapterScanner {
 
         while lineStart < ns.length {
             let range = ns.lineRange(for: NSRange(location: lineStart, length: 0))
+            defer { lineStart = range.location + range.length }
+            if range.length == 0 { break }
+
             let rawLine = ns.substring(with: range)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-
-            if rawLine.isEmpty {
+            guard !rawLine.isEmpty else {
                 prevLineBlank = true
-            } else {
-                if rawLine.count <= 72 {
-                    let (normalized, isMarkdownHeading) = normalizeHeadingLine(rawLine)
-                    if isHeadingCandidate(normalized),
-                       matchesAnyRule(
-                           normalized,
-                           isMarkdownHeading: isMarkdownHeading,
-                           precededByBlank: prevLineBlank
-                       ) {
-                        chapters.append(Chapter(title: normalized, location: range.location))
-                    }
-                }
-                prevLineBlank = false
+                continue
             }
 
-            lineStart = range.location + range.length
-            if range.length == 0 { break }
+            if rawLine.count <= 72 {
+                let (normalized, isMarkdownHeading) = normalizeHeadingLine(rawLine)
+                if isHeadingCandidate(normalized),
+                   matchesAnyRule(
+                       normalized,
+                       isMarkdownHeading: isMarkdownHeading,
+                       precededByBlank: prevLineBlank
+                   ) {
+                    chapters.append(Chapter(title: normalized, location: range.location))
+                }
+            }
+            prevLineBlank = false
         }
         return chapters
     }
@@ -148,12 +161,9 @@ enum ChapterScanner {
             return true
         }
         let range = NSRange(location: 0, length: (line as NSString).length)
-        if matches(cnStructuralRegex, in: line, range: range) { return true }
-        if matches(cnNamedSectionRegex, in: line, range: range) { return true }
-        if matches(ifSectionRegex, in: line, range: range) { return true }
-        if matches(enStructuralRegex, in: line, range: range) { return true }
-        if precededByBlank, matches(bareCNOrdinalRegex, in: line, range: range) { return true }
-        return false
+        return headingRules.contains { rule in
+            (!rule.requiresBlankBefore || precededByBlank) && matches(rule.regex, in: line, range: range)
+        }
     }
 
     private static func matches(

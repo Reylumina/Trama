@@ -374,17 +374,12 @@ extension ManuscriptIndex {
             return line
         }
         let sideContext = max(GrepLimits.sideContextMinLength, (maxLength - matchRange.length) / 2)
-        var start = max(0, matchRange.location - sideContext)
-        if start > 0 && start < nsLine.length {
-            let ch = nsLine.character(at: start)
-            if ch >= 0xDC00 && ch <= 0xDFFF { start -= 1 }
-        }
-        var end = min(nsLine.length, matchRange.location + matchRange.length + sideContext)
-        if end > start && end < nsLine.length {
-            let ch = nsLine.character(at: end - 1)
-            if ch >= 0xD800 && ch <= 0xDBFF { end -= 1 }
-        }
-        let slice = nsLine.substring(with: NSRange(location: start, length: max(0, end - start)))
+        let start = UTF16Boundary.alignBackward(matchRange.location - sideContext, in: nsLine)
+        let rawEnd = min(nsLine.length, matchRange.location + matchRange.length + sideContext)
+        let end = rawEnd < nsLine.length
+            ? UTF16Boundary.alignEndExcludingDanglingLead(rawEnd, in: nsLine, minEnd: start)
+            : rawEnd
+        let slice = UTF16Boundary.safeSubstring(in: nsLine, start: start, end: end)
         let prefix = start > 0 ? "…" : ""
         let suffix = end < nsLine.length ? "…" : ""
         return prefix + slice + suffix

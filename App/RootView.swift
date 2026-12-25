@@ -5,7 +5,7 @@ import SwiftUI
 /// 书架作为弹层（`LibraryView` sheet）呈现，Tab 栏仅展示当前书稿标题与切换入口。
 struct RootView: View {
     /// 上次打开的书。冷启动直接回到上次书稿。
-    static let activeProjectKey = "root.activeProjectID"
+    static let activeProjectKey = AppStorageKey.activeProjectID
 
     static var launchDestination: AppDestination {
         AppDestination(rawValue: LaunchArguments.initialTab ?? "") ?? .compose
@@ -38,83 +38,13 @@ struct RootView: View {
     }
 
     var body: some View {
-        @Bindable var store = store
-
         TabView(selection: $destination) {
-            Tab(AppDestination.compose.rawValue, systemImage: AppDestination.compose.symbol, value: .compose) {
-                tabStack(activeProject?.title ?? "创作") {
-                    composeScreen
-                } toolbar: {
-                    projectToolbar
-                }
-            }
-
-            Tab(AppDestination.reader.rawValue, systemImage: AppDestination.reader.symbol, value: .reader) {
-                tabStack(activeProject?.title ?? "阅读") {
-                    readerScreen
-                } toolbar: {
-                    projectToolbar
-                }
-            }
-
-            Tab(AppDestination.world.rawValue, systemImage: AppDestination.world.symbol, value: .world) {
-                tabStack("世界") {
-                    worldScreen
-                } toolbar: {
-                    projectToolbar
-                }
-            }
-
-            Tab(AppDestination.universe.rawValue, systemImage: AppDestination.universe.symbol, value: .universe) {
-                tabStack("宇宙") {
-                    UniversePane(store: store, session: session)
-                        .id(session?.project.id ?? "universe-no-book")
-                }
-            }
-
-            // SettingsView 自带 NavigationStack（它内部用 NavigationLink 进二级页），
-            // 这里不能再套一层，否则出现双重导航栏。
-            Tab(AppDestination.settings.rawValue, systemImage: AppDestination.settings.symbol, value: .settings) {
-                SettingsView(store: store)
-            }
+            tabContent
         }
         .minimizeTabBarOnScroll()
-        .onAppear {
-            if activeProjectID == nil {
-                activeProjectID = store.activeProjects.first?.id
-            }
-            #if DEBUG
-            if LaunchArguments.opensLibrary {
-                libraryVisible = true
-            }
-            #endif
-        }
+        .onAppear(perform: handleAppear)
         .task(id: activeProjectID) {
-            guard let project = activeProject else {
-                store.activeProjectID = nil
-                session = nil
-                // 没有当前书稿时清除该键：创作页依赖此键判断书稿切换，
-                // 保留旧 id 会导致原面板误判为同一书稿而未能停止后台任务。
-                UserDefaults.standard.removeObject(forKey: Self.activeProjectKey)
-                await store.trimSessionCache(keeping: [])
-                // 上次打开的书被删除或放进回收站：落到最近一本，不留空白页。
-                if let fallback = store.activeProjects.first, activeProjectID != fallback.id {
-                    activeProjectID = fallback.id
-                }
-                return
-            }
-            store.activeProjectID = project.id
-            UserDefaults.standard.set(project.id, forKey: Self.activeProjectKey)
-            if let cached = store.cachedSession(for: project.id) {
-                session = cached
-                await store.trimSessionCache(keeping: [project.id])
-                return
-            }
-            session = nil
-            let loaded = await store.openSessionAsync(for: project)
-            guard !Task.isCancelled else { return }
-            session = loaded
-            await store.trimSessionCache(keeping: [project.id])
+            await handleActiveProjectChange()
         }
         .onChange(of: activeProjectID) { oldValue, newValue in
             store.activeProjectID = activeProject?.id
@@ -144,37 +74,13 @@ struct RootView: View {
             }
         }
         .sheet(isPresented: $libraryVisible) {
-            NavigationStack {
-                LibraryView(
-                    store: store,
-                    activeProjectID: activeProjectID,
-                    onOpen: { project in
-                        activeProjectID = project.id
-                        libraryVisible = false
-                        // 从书架打开书稿时，默认导航至「创作」页。
-                        destination = .compose
-                    },
-                    onOpenSettings: {
-                        libraryVisible = false
-                        destination = .settings
-                    }
-                )
-            }
-            // sheet 会盖住根视图的 toast：书架里的重命名、移入回收站等结果
-            // 要在这一层显示，包括 push 出来的回收站页。
-            .sheetToast()
+            librarySheet
         }
         .overlay(alignment: .bottom) {
-            if let toast = store.toast {
-                ToastPresenter(text: toast, bottomPadding: Theme.Spacing.xxl * 2)
-                    .glassStack()
-            }
+            toastAndErrorOverlays(isError: false)
         }
         .overlay {
-            if let error = store.errorMessage {
-                ErrorBanner(message: error) { store.errorMessage = nil }
-                    .glassStack()
-            }
+            toastAndErrorOverlays(isError: true)
         }
         .alert("重建叙事状态？", isPresented: $resetNarrativeAlertVisible) {
             Button("取消", role: .cancel) {}
@@ -186,6 +92,109 @@ struct RootView: View {
         }
         // 「正在打开书稿…」只留各 Tab 里的占位（openingPlaceholder），不在此处另加全屏浮层。
         .themeAnimation(Theme.motionLayout, value: store.toast)
+    }
+
+    // MARK: - 主视图拆分
+
+    @TabContentBuilder<AppDestination>
+    private var tabContent: some TabContent<AppDestination> {
+        Tab(AppDestination.compose.rawValue, systemImage: AppDestination.compose.symbol, value: .compose) {
+            tabStack(activeProject?.title ?? "创作") { composeScreen } toolbar: { projectToolbar }
+        }
+
+        Tab(AppDestination.reader.rawValue, systemImage: AppDestination.reader.symbol, value: .reader) {
+            tabStack(activeProject?.title ?? "阅读") { readerScreen } toolbar: { projectToolbar }
+        }
+
+        Tab(AppDestination.world.rawValue, systemImage: AppDestination.world.symbol, value: .world) {
+            tabStack("世界") { worldScreen } toolbar: { projectToolbar }
+        }
+
+        Tab(AppDestination.universe.rawValue, systemImage: AppDestination.universe.symbol, value: .universe) {
+            tabStack("宇宙") {
+                UniversePane(store: store, session: session)
+                    .id(session?.project.id ?? "universe-no-book")
+            }
+        }
+
+        // SettingsView 自带 NavigationStack（它内部用 NavigationLink 进二级页），
+        // 这里不能再套一层，否则出现双重导航栏。
+        Tab(AppDestination.settings.rawValue, systemImage: AppDestination.settings.symbol, value: .settings) {
+            SettingsView(store: store)
+        }
+    }
+
+    private func handleAppear() {
+        if activeProjectID == nil {
+            activeProjectID = store.activeProjects.first?.id
+        }
+        #if DEBUG
+        if LaunchArguments.opensLibrary {
+            libraryVisible = true
+        }
+        #endif
+    }
+
+    private func handleActiveProjectChange() async {
+        guard let project = activeProject else {
+            store.activeProjectID = nil
+            session = nil
+            // 没有当前书稿时清除该键：创作页依赖此键判断书稿切换，
+            // 保留旧 id 会导致原面板误判为同一书稿而未能停止后台任务。
+            UserDefaults.standard.removeObject(forKey: Self.activeProjectKey)
+            await store.trimSessionCache(keeping: [])
+            // 上次打开的书被删除或放进回收站：落到最近一本，不留空白页。
+            if let fallback = store.activeProjects.first, activeProjectID != fallback.id {
+                activeProjectID = fallback.id
+            }
+            return
+        }
+        store.activeProjectID = project.id
+        UserDefaults.standard.set(project.id, forKey: Self.activeProjectKey)
+        if let cached = store.cachedSession(for: project.id) {
+            session = cached
+            await store.trimSessionCache(keeping: [project.id])
+            return
+        }
+        session = nil
+        let loaded = await store.openSessionAsync(for: project)
+        guard !Task.isCancelled else { return }
+        session = loaded
+        await store.trimSessionCache(keeping: [project.id])
+    }
+
+    private var librarySheet: some View {
+        NavigationStack {
+            LibraryView(
+                store: store,
+                activeProjectID: activeProjectID,
+                onOpen: { project in
+                    activeProjectID = project.id
+                    libraryVisible = false
+                    // 从书架打开书稿时，默认导航至「创作」页。
+                    destination = .compose
+                },
+                onOpenSettings: {
+                    libraryVisible = false
+                    destination = .settings
+                },
+                onResetProject: { store.resetBookState($0) }
+            )
+        }
+        // sheet 会盖住根视图的 toast：书架里的重命名、移入回收站等结果
+        // 要在这一层显示，包括 push 出来的回收站页。
+        .sheetToast()
+    }
+
+    @ViewBuilder
+    private func toastAndErrorOverlays(isError: Bool) -> some View {
+        if isError, let error = store.errorMessage {
+            ErrorBanner(message: error) { store.errorMessage = nil }
+                .glassStack()
+        } else if !isError, let toast = store.toast {
+            ToastPresenter(text: toast, bottomPadding: Theme.Spacing.xxl * 2)
+                .glassStack()
+        }
     }
 
     // MARK: - Tab 外壳
@@ -227,31 +236,31 @@ struct RootView: View {
     @ViewBuilder
     private var narrativeCorruptionBanner: some View {
         if let session, session.isNarrativeCorrupted {
-            HStack(alignment: .center, spacing: Theme.Spacing.s) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                    .font(Theme.labelSmall)
-                VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                    Text("叙事数据损坏，当前修改不会自动保存")
-                        .font(Theme.labelSmall.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Text("请从备份恢复，或重建叙事状态以恢复保存。")
-                        .font(Theme.metadata)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Button("重建") {
-                    resetNarrativeAlertVisible = true
-                }
+            corruptionBannerRow
+                .padding(.horizontal, Theme.Spacing.m)
+                .padding(.vertical, Theme.Spacing.s)
+                .background(.regularMaterial)
+                .overlay(alignment: .bottom) { Divider() }
+        }
+    }
+
+    private var corruptionBannerRow: some View {
+        HStack(alignment: .center, spacing: Theme.Spacing.s) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .font(Theme.labelSmall)
+            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                Text("叙事数据损坏，当前修改不会自动保存")
+                    .font(Theme.labelSmall.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text("请从备份恢复，或重建叙事状态以恢复保存。")
+                    .font(Theme.metadata)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Button("重建") { resetNarrativeAlertVisible = true }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-            }
-            .padding(.horizontal, Theme.Spacing.m)
-            .padding(.vertical, Theme.Spacing.s)
-            .background(.regularMaterial)
-            .overlay(alignment: .bottom) {
-                Divider()
-            }
         }
     }
 

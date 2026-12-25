@@ -2,10 +2,56 @@
 //
 // 集中管理正文与气泡排版换算，确保流式视图与静态气泡具有一致的高度与行距。
 
+import os
 import SwiftUI
 import UIKit
 
 enum WriterTypography {
+    private struct ColorSignature: Hashable, Sendable {
+        let red: CGFloat
+        let green: CGFloat
+        let blue: CGFloat
+        let alpha: CGFloat
+    }
+
+    private struct AttributedDocCacheKey: Hashable, Sendable {
+        let text: String
+        let fontSize: CGFloat
+        let lineHeight: Double
+        let alignsLastLine: Bool
+        let lightColor: ColorSignature
+        let darkColor: ColorSignature
+    }
+
+    private struct AttributedDocCache: @unchecked Sendable {
+        private let limit = 64
+        private var entries: [AttributedDocCacheKey: NSAttributedString] = [:]
+        private var order: [AttributedDocCacheKey] = []
+
+        mutating func value(for key: AttributedDocCacheKey) -> NSAttributedString? {
+            guard let cached = entries[key] else { return nil }
+            if order.last != key {
+                order.removeAll { $0 == key }
+                order.append(key)
+            }
+            return cached
+        }
+
+        mutating func insert(_ value: NSAttributedString, for key: AttributedDocCacheKey) {
+            if entries[key] != nil {
+                order.removeAll { $0 == key }
+            } else if order.count >= limit, let oldest = order.first {
+                order.removeFirst()
+                entries.removeValue(forKey: oldest)
+            }
+            entries[key] = value
+            order.append(key)
+        }
+    }
+
+    private static let lightTraits = UITraitCollection(userInterfaceStyle: .light)
+    private static let darkTraits = UITraitCollection(userInterfaceStyle: .dark)
+    private static let documentCache = OSAllocatedUnfairLock(initialState: AttributedDocCache())
     /// 正文行高倍数。流式气泡、正文编辑器、阅读页默认 1.3。
     static let lineHeight: Double = 1.3
 
@@ -105,6 +151,74 @@ enum WriterTypography {
         lineHeight: Double,
         alignsLastLine: Bool,
         foregroundColor: UIColor = .label
+    ) -> NSAttributedString {
+        let cacheKey = makeDocumentCacheKey(
+            text: text,
+            fontSize: fontSize,
+            lineHeight: lineHeight,
+            alignsLastLine: alignsLastLine,
+            foregroundColor: foregroundColor
+        )
+        if let cacheKey,
+           let cached = documentCache.withLock({ $0.value(for: cacheKey) }) {
+            return cached
+        }
+
+        let result = buildAttributedDocument(
+            text,
+            fontSize: fontSize,
+            lineHeight: lineHeight,
+            alignsLastLine: alignsLastLine,
+            foregroundColor: foregroundColor
+        )
+        if let cacheKey {
+            documentCache.withLock { $0.insert(result, for: cacheKey) }
+        }
+        return result
+    }
+
+    private static func makeDocumentCacheKey(
+        text: String,
+        fontSize: CGFloat,
+        lineHeight: Double,
+        alignsLastLine: Bool,
+        foregroundColor: UIColor
+    ) -> AttributedDocCacheKey? {
+        guard let lightColor = colorSignature(for: foregroundColor, traits: lightTraits),
+              let darkColor = colorSignature(for: foregroundColor, traits: darkTraits)
+        else {
+            return nil
+        }
+        return AttributedDocCacheKey(
+            text: text,
+            fontSize: fontSize,
+            lineHeight: lineHeight,
+            alignsLastLine: alignsLastLine,
+            lightColor: lightColor,
+            darkColor: darkColor
+        )
+    }
+
+    private static func colorSignature(
+        for color: UIColor,
+        traits: UITraitCollection
+    ) -> ColorSignature? {
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        guard color.resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a) else {
+            return nil
+        }
+        return ColorSignature(red: r, green: g, blue: b, alpha: a)
+    }
+
+    private static func buildAttributedDocument(
+        _ text: String,
+        fontSize: CGFloat,
+        lineHeight: Double,
+        alignsLastLine: Bool,
+        foregroundColor: UIColor
     ) -> NSAttributedString {
         let paragraphs = paragraphs(text)
         let lineSpacing = lineSpacing(size: fontSize, lineHeight: lineHeight)

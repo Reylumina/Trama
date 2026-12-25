@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 
 /// 同一书稿与续写锚点对应的只读召回索引缓存，供后台装配与工具轮次复用。
 final class RecallIndexCache: @unchecked Sendable {
@@ -8,9 +9,12 @@ final class RecallIndexCache: @unchecked Sendable {
         let contentHash: String
     }
 
-    private let lock = NSLock()
-    private var cachedKey: Key?
-    private var cachedIndex: ManuscriptRecallIndex?
+    private struct CacheState: @unchecked Sendable {
+        var key: Key?
+        var index: ManuscriptRecallIndex?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: CacheState())
 
     func index(manuscript: String, continuationAnchor: Int?) -> ManuscriptRecallIndex {
         let prefix = ManuscriptRecallIndex.causalPrefix(
@@ -22,22 +26,22 @@ final class RecallIndexCache: @unchecked Sendable {
             effectiveUTF16Length: effectiveLength,
             contentHash: ContentHash.of(manuscript)
         )
-        lock.lock()
-        defer { lock.unlock() }
-        if cachedKey == key, let cachedIndex {
-            return cachedIndex
+        return state.withLock { cache in
+            if cache.key == key, let cachedIndex = cache.index {
+                return cachedIndex
+            }
+            let built = ManuscriptRecallIndex(causalPrefix: prefix)
+            cache.key = key
+            cache.index = built
+            return built
         }
-        let built = ManuscriptRecallIndex(causalPrefix: prefix)
-        cachedKey = key
-        cachedIndex = built
-        return built
     }
 
     func invalidate() {
-        lock.lock()
-        defer { lock.unlock() }
-        cachedKey = nil
-        cachedIndex = nil
+        state.withLock { cache in
+            cache.key = nil
+            cache.index = nil
+        }
     }
 }
 
@@ -267,9 +271,8 @@ final class ProjectSession {
         while index < shared, old.character(at: index) == new.character(at: index) {
             index += 1
         }
-        if index > 0, index < shared {
-            let next = new.character(at: index)
-            if next >= 0xDC00, next <= 0xDFFF { index -= 1 }
+        if index < shared {
+            index = UTF16Boundary.alignBackward(index, in: new)
         }
         return index / FileStore.bodyPageSize
     }

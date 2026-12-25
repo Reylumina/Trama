@@ -46,15 +46,15 @@ enum StyleLintProfile: String, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .literary: return "文学 / 正剧"
-        case .webFiction: return "网文 / 快节奏"
+        case .literary: "文学 / 正剧"
+        case .webFiction: "网文 / 快节奏"
         }
     }
 
     var thresholds: StyleLintThresholds {
         switch self {
-        case .literary: return .literaryP90
-        case .webFiction: return .webFictionP90
+        case .literary: .literaryP90
+        case .webFiction: .webFictionP90
         }
     }
 }
@@ -66,8 +66,16 @@ enum ProseStyleLinter {
     private struct RuleSpec {
         let key: String
         let regex: NSRegularExpression?
-        let threshold: (StyleLintThresholds) -> Double
+        let threshold: KeyPath<StyleLintThresholds, Double>
     }
+
+    private static let newlineUnit = unichar(Unicode.Scalar("\n").value)
+    private static let quotePairs: [unichar: unichar] = [
+        unichar(Unicode.Scalar("“").value): unichar(Unicode.Scalar("”").value),
+        unichar(Unicode.Scalar("「").value): unichar(Unicode.Scalar("」").value),
+        unichar(Unicode.Scalar("『").value): unichar(Unicode.Scalar("』").value),
+        unichar(Unicode.Scalar("\"").value): unichar(Unicode.Scalar("\"").value),
+    ]
 
     private static let rules: [RuleSpec] = [
         RuleSpec(
@@ -75,33 +83,33 @@ enum ProseStyleLinter {
             regex: try? NSRegularExpression(
                 pattern: "某种程度|某种|一种难以|一丝|一抹|仿佛某种|不由得|不禁|莫名地"
             ),
-            threshold: { $0.hollowPronounsPer1K }
+            threshold: \.hollowPronounsPer1K
         ),
         RuleSpec(
             key: "demonstrative_clutter",
             regex: try? NSRegularExpression(
                 pattern: "这个|那个|这些|那些|这一刻|那一刻|这种|那种"
             ),
-            threshold: { $0.demonstrativeClutterPer1K }
+            threshold: \.demonstrativeClutterPer1K
         ),
         RuleSpec(
             key: "contrastive_negation",
             regex: try? NSRegularExpression(
                 pattern: "(?:不是|并非)[^。！？\\n]{1,28}(?:而是|却只是)|与其说[^。！？\\n]{1,20}不如说"
             ),
-            threshold: { $0.contrastiveNegationPer1K }
+            threshold: \.contrastiveNegationPer1K
         ),
         RuleSpec(
             key: "narration_em_dash",
             regex: try? NSRegularExpression(pattern: "——"),
-            threshold: { $0.narrationEmDashPer1K }
+            threshold: \.narrationEmDashPer1K
         ),
         RuleSpec(
             key: "bare_pronoun_chain",
             regex: try? NSRegularExpression(
                 pattern: "(?:^|[。！？\\n])[他她它][^。！？\\n]{0,18}[，,][^。！？\\n]{0,12}[他她它]"
             ),
-            threshold: { $0.barePronounChainPer1K }
+            threshold: \.barePronounChainPer1K
         ),
     ]
 
@@ -117,7 +125,7 @@ enum ProseStyleLinter {
 
         for idx in 0..<length {
             let ch = nsText.character(at: idx)
-            if ch == 0x000A {
+            if ch == newlineUnit {
                 expectedClosers.removeAll(keepingCapacity: true)
                 if segmentStart == nil {
                     segmentStart = idx
@@ -133,21 +141,7 @@ enum ProseStyleLinter {
                 continue
             }
 
-            let closingQuote: unichar?
-            switch ch {
-            case 0x201C: // “
-                closingQuote = 0x201D
-            case 0x300C: // 「
-                closingQuote = 0x300D
-            case 0x300E: // 『
-                closingQuote = 0x300F
-            case 0x0022: // "
-                closingQuote = 0x0022
-            default:
-                closingQuote = nil
-            }
-
-            if let closer = closingQuote {
+            if let closer = quotePairs[ch] {
                 if expectedClosers.isEmpty, let start = segmentStart, idx > start {
                     ranges.append(NSRange(location: start, length: idx - start))
                 }
@@ -195,7 +189,7 @@ enum ProseStyleLinter {
             metricsPer1K[rule.key] = per1K
 
             guard narrationCharCount >= thresholds.minimumNarrationChars,
-                  per1K > rule.threshold(thresholds) else {
+                  per1K > thresholds[keyPath: rule.threshold] else {
                 continue
             }
             appendFlaggedSpans(

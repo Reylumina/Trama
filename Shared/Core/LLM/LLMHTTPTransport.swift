@@ -137,26 +137,20 @@ enum LLMHTTPTransport {
         return collected
     }
 
-    /// 统一消费 `ThinkTagStreamSplitter` 产出的增量事件，消除四端流式解析中的重复嵌套循环。
-    static func emitSplitEvents(
-        _ events: [LLMStreamEvent],
-        output: inout String,
-        reasoning: inout String,
-        emitted: inout Bool,
-        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
-    ) {
-        for event in events {
-            emitted = true
-            switch event {
-            case .delta(let delta):
-                output += delta
-            case .reasoning(let delta):
-                reasoning += delta
-            case .toolCalls, .finished:
-                break
-            }
-            continuation.yield(event)
-        }
+    /// 解析单行 SSE 文本，统一处理 `data:` 前缀、空白与 `[DONE]` 结束标记。
+    enum SSELine {
+        case ignore
+        case done
+        case payload(String)
+    }
+
+    static func parseSSELine(_ rawLine: String) -> SSELine {
+        let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard line.hasPrefix("data:") else { return .ignore }
+        let payload = line.dropFirst("data:".count).trimmingCharacters(in: .whitespaces)
+        if payload.isEmpty { return .ignore }
+        if payload == "[DONE]" { return .done }
+        return .payload(payload)
     }
 
     /// 包装流式执行体，将结构化并发取消与 URLError 取消统一归类为 `LLMError.cancelled`。

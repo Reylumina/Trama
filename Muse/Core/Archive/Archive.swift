@@ -36,10 +36,15 @@ enum Archive {
         return decoder
     }
 
+    private static let filenameDateStyle = Date.VerbatimFormatStyle(
+        format: "\(year: .padded(4))\(month: .twoDigits)\(day: .twoDigits)-\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased))\(minute: .twoDigits)\(second: .twoDigits)",
+        locale: Locale(identifier: "en_US_POSIX"),
+        timeZone: .current,
+        calendar: Calendar(identifier: .gregorian)
+    )
+
     static func filename(kind: Kind, date: Date = Date()) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let stamp = formatter.string(from: date)
+        let stamp = date.formatted(filenameDateStyle)
         let prefix = kind.isFull ? "muse-full-backup" : "muse-project-backup"
         return "\(prefix)-\(stamp).\(fileExtension)"
     }

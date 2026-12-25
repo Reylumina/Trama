@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 
 /// 多行 Markdown 文档只读排版视图。
@@ -7,7 +8,40 @@ import SwiftUI
 struct MarkdownDocumentView: View {
     let markdown: String
 
-    enum Block: Identifiable, Equatable {
+    private struct QuoteLine: Identifiable {
+        let id: Int
+        let text: String
+    }
+
+    private struct BlockCache: Sendable {
+        private let limit = 16
+        private var entries: [String: [Block]] = [:]
+        private var order: [String] = []
+
+        mutating func value(for key: String) -> [Block]? {
+            guard let cached = entries[key] else { return nil }
+            if order.last != key {
+                order.removeAll { $0 == key }
+                order.append(key)
+            }
+            return cached
+        }
+
+        mutating func insert(_ blocks: [Block], for key: String) {
+            if entries[key] != nil {
+                order.removeAll { $0 == key }
+            } else if order.count >= limit, let oldest = order.first {
+                order.removeFirst()
+                entries.removeValue(forKey: oldest)
+            }
+            entries[key] = blocks
+            order.append(key)
+        }
+    }
+
+    private static let blockCache = OSAllocatedUnfairLock(initialState: BlockCache())
+
+    enum Block: Identifiable, Equatable, Sendable {
         case heading(id: Int, level: Int, text: String)
         case bullet(id: Int, text: String)
         case numbered(id: Int, marker: String, text: String)
@@ -31,10 +65,11 @@ struct MarkdownDocumentView: View {
     }
 
     var body: some View {
-        let blocks = Self.parseBlocks(from: markdown)
+        let blocks = Self.cachedBlocks(from: markdown)
+        let firstID = blocks.first?.id
         VStack(alignment: .leading, spacing: Theme.Spacing.s) {
-            ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
-                blockView(block, isFirst: index == 0)
+            ForEach(blocks) { block in
+                blockView(block, isFirst: block.id == firstID)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -83,22 +118,7 @@ struct MarkdownDocumentView: View {
             }
 
         case .quote(_, let lines):
-            HStack(alignment: .top, spacing: Theme.Spacing.m) {
-                Capsule()
-                    .fill(Theme.separator)
-                    .frame(width: 2)
-                VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                        inlineText(line)
-                            .font(Theme.reply)
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(4)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, Theme.Spacing.xs)
+            quoteBlockView(lines)
 
         case .codeBlock(_, let code):
             ScrollView(.horizontal, showsIndicators: false) {
@@ -124,6 +144,26 @@ struct MarkdownDocumentView: View {
                 .lineSpacing(4)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private func quoteBlockView(_ lines: [String]) -> some View {
+        let quoteLines = lines.indices.map { QuoteLine(id: $0, text: lines[$0]) }
+        return HStack(alignment: .top, spacing: Theme.Spacing.m) {
+            Capsule()
+                .fill(Theme.separator)
+                .frame(width: 2)
+            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                ForEach(quoteLines) { item in
+                    inlineText(item.text)
+                        .font(Theme.reply)
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, Theme.Spacing.xs)
     }
 
     private func headingFont(for level: Int) -> Font {
@@ -152,22 +192,32 @@ struct MarkdownDocumentView: View {
             return Text(attributed)
         }
         if raw.contains("*") {
-            var combined = AttributedString()
-            for (segment, style) in MarkdownInline.runs(raw) {
-                var part = AttributedString(segment)
-                switch style {
-                case .normal:
-                    break
-                case .bold:
-                    part.inlinePresentationIntent = .stronglyEmphasized
-                case .italic:
-                    part.inlinePresentationIntent = .emphasized
-                }
-                combined.append(part)
-            }
-            return Text(combined)
+            return styledAsteriskText(raw)
         }
         return MarkdownInline.text(raw)
+    }
+
+    private func styledAsteriskText(_ raw: String) -> Text {
+        var combined = AttributedString()
+        for (segment, style) in MarkdownInline.runs(raw) {
+            var part = AttributedString(segment)
+            if style == .bold {
+                part.inlinePresentationIntent = .stronglyEmphasized
+            } else if style == .italic {
+                part.inlinePresentationIntent = .emphasized
+            }
+            combined.append(part)
+        }
+        return Text(combined)
+    }
+
+    private static func cachedBlocks(from markdown: String) -> [Block] {
+        if let cached = blockCache.withLock({ $0.value(for: markdown) }) {
+            return cached
+        }
+        let parsed = parseBlocks(from: markdown)
+        blockCache.withLock { $0.insert(parsed, for: markdown) }
+        return parsed
     }
 
     static func parseBlocks(from markdown: String) -> [Block] {
@@ -179,22 +229,8 @@ struct MarkdownDocumentView: View {
             let trimmed = lines[index].trimmingCharacters(in: .whitespacesAndNewlines)
 
             if trimmed.hasPrefix("```") {
-                let blockID = index
-                index += 1
-                var codeLines: [String] = []
-                while index < lines.count {
-                    let candidate = lines[index].trimmingCharacters(in: .whitespacesAndNewlines)
-                    if candidate.hasPrefix("```") {
-                        index += 1
-                        break
-                    }
-                    codeLines.append(String(lines[index]))
-                    index += 1
-                }
-                let code = codeLines.joined(separator: "\n")
-                    .trimmingCharacters(in: .newlines)
-                if !code.isEmpty {
-                    result.append(.codeBlock(id: blockID, code: code))
+                if let block = parseCodeBlock(from: lines, index: &index) {
+                    result.append(block)
                 }
                 continue
             }
@@ -211,41 +247,68 @@ struct MarkdownDocumentView: View {
             }
 
             if let quoteFirst = strippingQuotePrefix(trimmed) {
-                let blockID = index
-                var quoteLines: [String] = []
-                if !quoteFirst.isEmpty { quoteLines.append(quoteFirst) }
-                index += 1
-                while index < lines.count {
-                    let nextTrimmed = lines[index].trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard let nextQuote = strippingQuotePrefix(nextTrimmed) else { break }
-                    if !nextQuote.isEmpty { quoteLines.append(nextQuote) }
-                    index += 1
-                }
-                if !quoteLines.isEmpty {
-                    result.append(.quote(id: blockID, lines: quoteLines))
+                if let block = parseQuoteBlock(firstLine: quoteFirst, from: lines, index: &index) {
+                    result.append(block)
                 }
                 continue
             }
 
-            if let level = MarkdownInline.headingLevel(trimmed) {
-                let clean = MarkdownInline.strippingHeadingMarker(trimmed)
-                if !clean.isEmpty {
-                    result.append(.heading(id: index, level: level, text: clean))
-                }
-            } else if let bulletText = strippingBulletPrefix(trimmed) {
-                if !bulletText.isEmpty {
-                    result.append(.bullet(id: index, text: bulletText))
-                }
-            } else if let numbered = parseNumberedLine(trimmed) {
-                if !numbered.text.isEmpty {
-                    result.append(.numbered(id: index, marker: numbered.marker, text: numbered.text))
-                }
-            } else {
-                result.append(.paragraph(id: index, text: trimmed))
+            if let block = parseSingleLineBlock(trimmed, id: index) {
+                result.append(block)
             }
             index += 1
         }
         return result
+    }
+
+    private static func parseCodeBlock(from lines: [Substring], index: inout Int) -> Block? {
+        let blockID = index
+        index += 1
+        var codeLines: [String] = []
+        while index < lines.count {
+            let candidate = lines[index].trimmingCharacters(in: .whitespacesAndNewlines)
+            if candidate.hasPrefix("```") {
+                index += 1
+                break
+            }
+            codeLines.append(String(lines[index]))
+            index += 1
+        }
+        let code = codeLines.joined(separator: "\n")
+            .trimmingCharacters(in: .newlines)
+        return code.isEmpty ? nil : .codeBlock(id: blockID, code: code)
+    }
+
+    private static func parseQuoteBlock(
+        firstLine: String,
+        from lines: [Substring],
+        index: inout Int
+    ) -> Block? {
+        let blockID = index
+        var quoteLines: [String] = []
+        if !firstLine.isEmpty { quoteLines.append(firstLine) }
+        index += 1
+        while index < lines.count {
+            let nextTrimmed = lines[index].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let nextQuote = strippingQuotePrefix(nextTrimmed) else { break }
+            if !nextQuote.isEmpty { quoteLines.append(nextQuote) }
+            index += 1
+        }
+        return quoteLines.isEmpty ? nil : .quote(id: blockID, lines: quoteLines)
+    }
+
+    private static func parseSingleLineBlock(_ trimmed: String, id: Int) -> Block? {
+        if let level = MarkdownInline.headingLevel(trimmed) {
+            let clean = MarkdownInline.strippingHeadingMarker(trimmed)
+            return clean.isEmpty ? nil : .heading(id: id, level: level, text: clean)
+        }
+        if let bulletText = strippingBulletPrefix(trimmed) {
+            return bulletText.isEmpty ? nil : .bullet(id: id, text: bulletText)
+        }
+        if let numbered = parseNumberedLine(trimmed) {
+            return numbered.text.isEmpty ? nil : .numbered(id: id, marker: numbered.marker, text: numbered.text)
+        }
+        return .paragraph(id: id, text: trimmed)
     }
 
     private static func strippingQuotePrefix(_ line: String) -> String? {

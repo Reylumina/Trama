@@ -131,6 +131,49 @@ enum EntityResolver {
             }
         }
 
+        private func resolveByID(
+            _ cleanID: String,
+            cleanName: String,
+            expectedKind: EntityKind?,
+            mapping: ExtractionIDMapping?,
+            newEntityRefs: [String: EntityPage]
+        ) -> EntityPage? {
+            // 1. 请求级短编号（如 E1 / [E1] / E1（林清羽））：必须交叉校验类型与姓名兼容性。
+            if let shortToken = EntityResolver.parseShortIDToken(cleanID, prefix: "E"),
+               let realID = mapping?.entityShortToReal[shortToken],
+               let mapped = byID[realID],
+               isCompatible(mapped, expectedKind: expectedKind, cleanName: cleanName) {
+                return mapped
+            }
+
+            // 2. 本轮新建实体引用（如 NEW:林清寒）
+            if cleanID.lowercased().hasPrefix("new:") {
+                let refKey = EntityResolver.normalizeName(String(cleanID.dropFirst(4)))
+                if !refKey.isEmpty,
+                   let created = newEntityRefs[refKey],
+                   expectedKind == nil || created.kind == expectedKind {
+                    return created
+                }
+            }
+
+            // 3. 精确持久化 ID：同样校验类型与姓名兼容性。
+            if let exactByID = byID[cleanID],
+               isCompatible(exactByID, expectedKind: expectedKind, cleanName: cleanName) {
+                return exactByID
+            }
+            return nil
+        }
+
+        private func isCompatible(
+            _ page: EntityPage,
+            expectedKind: EntityKind?,
+            cleanName: String
+        ) -> Bool {
+            let kindOK = expectedKind == nil || page.kind == expectedKind
+            let nameOK = cleanName.isEmpty || EntityResolver.isNameCompatible(cleanName, with: page)
+            return kindOK && nameOK
+        }
+
         func resolve(
             rawID: String? = nil,
             name: String? = nil,
@@ -142,47 +185,24 @@ enum EntityResolver {
             let cleanID = (rawID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanName = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
-            if !cleanID.isEmpty {
-                // 1. 请求级短编号（如 E1 / [E1] / E1（林清羽））：必须交叉校验类型与姓名兼容性。
-                if let shortToken = EntityResolver.parseShortIDToken(cleanID, prefix: "E"),
-                   let realID = mapping?.entityShortToReal[shortToken],
-                   let mapped = byID[realID] {
-                    let kindOK = expectedKind == nil || mapped.kind == expectedKind
-                    let nameOK = cleanName.isEmpty || EntityResolver.isNameCompatible(cleanName, with: mapped)
-                    if kindOK && nameOK {
-                        return .matched(mapped)
-                    }
-                    // 类型或真名明显冲突：判定为模型标错短编号，拒绝误绑并回退到按 name 精确查找。
-                }
-
-                // 2. 本轮新建实体引用（如 NEW:林清寒）
-                if cleanID.lowercased().hasPrefix("new:") {
-                    let refName = String(cleanID.dropFirst(4))
-                    let refKey = EntityResolver.normalizeName(refName)
-                    if !refKey.isEmpty, let created = newEntityRefs[refKey] {
-                        if expectedKind == nil || created.kind == expectedKind {
-                            return .matched(created)
-                        }
-                    }
-                }
-
-                // 3. 精确持久化 ID：同样校验类型与姓名兼容性。
-                if let exactByID = byID[cleanID] {
-                    let kindOK = expectedKind == nil || exactByID.kind == expectedKind
-                    let nameOK = cleanName.isEmpty || EntityResolver.isNameCompatible(cleanName, with: exactByID)
-                    if kindOK && nameOK {
-                        return .matched(exactByID)
-                    }
-                }
+            if !cleanID.isEmpty,
+               let matched = resolveByID(
+                   cleanID,
+                   cleanName: cleanName,
+                   expectedKind: expectedKind,
+                   mapping: mapping,
+                   newEntityRefs: newEntityRefs
+               ) {
+                return .matched(matched)
             }
 
             let effectiveName = cleanName.isEmpty ? cleanID : cleanName
             let nameKey = EntityResolver.normalizeName(effectiveName)
 
-            if !nameKey.isEmpty, let created = newEntityRefs[nameKey] {
-                if expectedKind == nil || created.kind == expectedKind {
-                    return .matched(created)
-                }
+            if !nameKey.isEmpty,
+               let created = newEntityRefs[nameKey],
+               expectedKind == nil || created.kind == expectedKind {
+                return .matched(created)
             }
 
             if let expectedKind {
@@ -365,54 +385,74 @@ enum EntityResolver {
 
         var suggestions: [EntityDedupeSuggestion] = []
         for idx in candidateIDs.indices {
-            guard let entry = rawByIndex[idx] else { continue }
-            if entry.dupExisting >= 0 {
-                let targetID = existingIDs[entry.dupExisting]
-                let sourceID = candidateIDs[idx]
-                if sourceID != targetID {
-                    suggestions.append(
-                        EntityDedupeSuggestion(
-                            sourceID: sourceID,
-                            targetID: targetID,
-                            canonicalName: "",
-                            extraAliases: entry.aliases
-                        )
-                    )
-                }
+            guard let entry = rawByIndex[idx],
+                  let suggestion = resolveDedupeSuggestion(
+                      index: idx,
+                      entry: entry,
+                      rawByIndex: rawByIndex,
+                      candidateIDs: candidateIDs,
+                      existingIDs: existingIDs
+                  ) else {
                 continue
             }
-
-            if entry.mergeNew >= 0 {
-                // 沿着候选内部合并链向上追溯最终目标（支持多跳或指向已并入已有档案的候选），防止环路。
-                var cursor = entry.mergeNew
-                var visited: Set<Int> = [idx]
-                var resolvedExistingTarget: String?
-                while visited.insert(cursor).inserted, let parent = rawByIndex[cursor] {
-                    if parent.dupExisting >= 0 {
-                        resolvedExistingTarget = existingIDs[parent.dupExisting]
-                        break
-                    }
-                    if parent.mergeNew >= 0 {
-                        cursor = parent.mergeNew
-                    } else {
-                        break
-                    }
-                }
-                let targetID = resolvedExistingTarget ?? candidateIDs[cursor]
-                let sourceID = candidateIDs[idx]
-                if sourceID != targetID {
-                    suggestions.append(
-                        EntityDedupeSuggestion(
-                            sourceID: sourceID,
-                            targetID: targetID,
-                            canonicalName: resolvedExistingTarget == nil ? entry.canonical : "",
-                            extraAliases: entry.aliases
-                        )
-                    )
-                }
-            }
+            suggestions.append(suggestion)
         }
         return suggestions
+    }
+
+    private static func resolveDedupeSuggestion(
+        index idx: Int,
+        entry: (dupExisting: Int, mergeNew: Int, canonical: String, aliases: [String]),
+        rawByIndex: [Int: (dupExisting: Int, mergeNew: Int, canonical: String, aliases: [String])],
+        candidateIDs: [String],
+        existingIDs: [String]
+    ) -> EntityDedupeSuggestion? {
+        let sourceID = candidateIDs[idx]
+        if entry.dupExisting >= 0 {
+            let targetID = existingIDs[entry.dupExisting]
+            guard sourceID != targetID else { return nil }
+            return EntityDedupeSuggestion(
+                sourceID: sourceID,
+                targetID: targetID,
+                canonicalName: "",
+                extraAliases: entry.aliases
+            )
+        }
+        guard entry.mergeNew >= 0 else { return nil }
+
+        let (resolvedExistingTarget, rootCandidateIndex) = traceMergeChain(
+            start: entry.mergeNew,
+            origin: idx,
+            rawByIndex: rawByIndex,
+            existingIDs: existingIDs
+        )
+        let targetID = resolvedExistingTarget ?? candidateIDs[rootCandidateIndex]
+        guard sourceID != targetID else { return nil }
+        return EntityDedupeSuggestion(
+            sourceID: sourceID,
+            targetID: targetID,
+            canonicalName: resolvedExistingTarget == nil ? entry.canonical : "",
+            extraAliases: entry.aliases
+        )
+    }
+
+    /// 沿着候选内部合并链向上追溯最终目标（支持多跳或指向已并入已有档案的候选），防止环路。
+    private static func traceMergeChain(
+        start: Int,
+        origin: Int,
+        rawByIndex: [Int: (dupExisting: Int, mergeNew: Int, canonical: String, aliases: [String])],
+        existingIDs: [String]
+    ) -> (existingTarget: String?, rootCandidateIndex: Int) {
+        var cursor = start
+        var visited: Set<Int> = [origin]
+        while visited.insert(cursor).inserted, let parent = rawByIndex[cursor] {
+            if parent.dupExisting >= 0 {
+                return (existingIDs[parent.dupExisting], cursor)
+            }
+            guard parent.mergeNew >= 0 else { break }
+            cursor = parent.mergeNew
+        }
+        return (nil, cursor)
     }
 
     static func mergeEntityPage(

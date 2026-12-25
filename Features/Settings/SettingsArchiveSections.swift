@@ -2,6 +2,51 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
+// MARK: - 共用行与账本读取
+
+private struct ArchiveActionRow: View {
+    let title: String
+    let symbol: String
+    let isLoading: Bool
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.s) {
+            if isLoading {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: symbol)
+                    .font(.footnote.weight(.semibold))
+            }
+            Text(title)
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: Theme.Layout.controlHeight)
+    }
+}
+
+private nonisolated func loadArchiveNarrative(
+    files: FileStore,
+    project: Project,
+    isFull: Bool
+) throws -> NarrativeState? {
+    switch files.narrative.loadWorkspaceState(projectID: project.id) {
+    case .loaded(let workspace):
+        workspace
+    case .missing:
+        nil
+    case .corrupted:
+        throw ArchiveError.corruptedDetail(
+            isFull: isFull,
+            detail: "《\(project.title)》的叙事账本已损坏，已中止导出以防静默丢数据。"
+        )
+    case .keyUnavailable:
+        throw ArchiveError.corruptedDetail(
+            isFull: isFull,
+            detail: "设备密钥暂不可用，无法读取《\(project.title)》的叙事账本。"
+        )
+    }
+}
+
 // MARK: - 书项目存档
 
 /// 单本书的导出 / 导入。
@@ -25,33 +70,21 @@ struct ProjectArchiveSection: View {
             }
             .pickerStyle(.menu)
 
-            Button {
-                prepareExport()
-            } label: {
-                HStack(spacing: Theme.Spacing.s) {
-                    if isPreparingExport {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.footnote.weight(.semibold))
-                    }
-                    Text(isPreparingExport ? "正在打包…" : "导出书项目")
-                    Spacer(minLength: 0)
-                }
-                .frame(minHeight: Theme.Layout.controlHeight)
+            Button(action: prepareExport) {
+                ArchiveActionRow(
+                    title: isPreparingExport ? "正在打包…" : "导出书项目",
+                    symbol: "square.and.arrow.up",
+                    isLoading: isPreparingExport
+                )
             }
             .disabled(store.activeProjects.isEmpty || isPreparingExport)
 
-            Button {
-                onPickFile()
-            } label: {
-                HStack(spacing: Theme.Spacing.s) {
-                    Image(systemName: "square.and.arrow.down")
-                        .font(.footnote.weight(.semibold))
-                    Text("导入书项目存档")
-                    Spacer(minLength: 0)
-                }
-                .frame(minHeight: Theme.Layout.controlHeight)
+            Button(action: onPickFile) {
+                ArchiveActionRow(
+                    title: "导入书项目存档",
+                    symbol: "square.and.arrow.down",
+                    isLoading: false
+                )
             }
         } header: {
             AppSectionHeader(title: "书项目存档")
@@ -80,36 +113,37 @@ struct ProjectArchiveSection: View {
         let files = store.fileStore
         let universeEntries = store.settings.universeEntries
         Task { @MainActor in
+            defer { isPreparingExport = false }
             do {
                 await session?.saveNowAndWait()
                 let data = try await Task.detached(priority: .userInitiated) {
-                    let narrative: NarrativeState?
-                    switch files.narrative.loadWorkspaceState(projectID: project.id) {
-                    case .loaded(let ws):
-                        narrative = ws
-                    case .missing:
-                        narrative = nil
-                    case .corrupted:
-                        throw ArchiveError.corruptedDetail(isFull: false, detail: "《\(project.title)》的叙事账本已损坏，已中止导出以防静默丢数据。")
-                    case .keyUnavailable:
-                        throw ArchiveError.corruptedDetail(isFull: false, detail: "设备密钥暂不可用，无法读取《\(project.title)》的叙事账本。")
-                    }
-                    let backup = Archive.ProjectBackup(
+                    try Self.buildProjectArchiveData(
                         project: project,
-                        payload: try files.loadVerifiedFullPayload(project.id),
-                        universeEntries: universeEntries,
-                        narrative: narrative
+                        files: files,
+                        universeEntries: universeEntries
                     )
-                    return try Archive.makeProjectArchive([backup])
                 }.value
                 onExportReady(data, Archive.filename(kind: .project))
             } catch {
                 store.errorMessage = error.localizedDescription
             }
-            isPreparingExport = false
         }
     }
 
+    private nonisolated static func buildProjectArchiveData(
+        project: Project,
+        files: FileStore,
+        universeEntries: [UniverseEntry]
+    ) throws -> Data {
+        let narrative = try loadArchiveNarrative(files: files, project: project, isFull: false)
+        let backup = Archive.ProjectBackup(
+            project: project,
+            payload: try files.loadVerifiedFullPayload(project.id),
+            universeEntries: universeEntries,
+            narrative: narrative
+        )
+        return try Archive.makeProjectArchive([backup])
+    }
 }
 
 // MARK: - 全量存档
@@ -129,33 +163,21 @@ struct FullArchiveSection: View {
                 value: "\(store.projects.count) 个（回收站 \(store.trashedProjects.count)）"
             )
 
-            Button {
-                prepareExport()
-            } label: {
-                HStack(spacing: Theme.Spacing.s) {
-                    if isPreparingExport {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "archivebox")
-                            .font(.footnote.weight(.semibold))
-                    }
-                    Text(isPreparingExport ? "正在打包…" : "导出全部书项目")
-                    Spacer(minLength: 0)
-                }
-                .frame(minHeight: Theme.Layout.controlHeight)
+            Button(action: prepareExport) {
+                ArchiveActionRow(
+                    title: isPreparingExport ? "正在打包…" : "导出全部书项目",
+                    symbol: "archivebox",
+                    isLoading: isPreparingExport
+                )
             }
             .disabled(store.projects.isEmpty || isPreparingExport)
 
-            Button {
-                onPickFile()
-            } label: {
-                HStack(spacing: Theme.Spacing.s) {
-                    Image(systemName: "square.and.arrow.down.on.square")
-                        .font(.footnote.weight(.semibold))
-                    Text("导入全量存档")
-                    Spacer(minLength: 0)
-                }
-                .frame(minHeight: Theme.Layout.controlHeight)
+            Button(action: onPickFile) {
+                ArchiveActionRow(
+                    title: "导入全量存档",
+                    symbol: "square.and.arrow.down.on.square",
+                    isLoading: false
+                )
             }
         } header: {
             AppSectionHeader(title: "全部项目")
@@ -202,17 +224,7 @@ struct FullArchiveSection: View {
         universeEntries: [UniverseEntry]
     ) throws -> Data {
         let backups = try projects.map { project -> Archive.ProjectBackup in
-            let narrative: NarrativeState?
-            switch files.narrative.loadWorkspaceState(projectID: project.id) {
-            case .loaded(let ws):
-                narrative = ws
-            case .missing:
-                narrative = nil
-            case .corrupted:
-                throw ArchiveError.corruptedDetail(isFull: true, detail: "《\(project.title)》的叙事账本已损坏，已中止导出以防静默丢数据。")
-            case .keyUnavailable:
-                throw ArchiveError.corruptedDetail(isFull: true, detail: "设备密钥暂不可用，无法读取《\(project.title)》的叙事账本。")
-            }
+            let narrative = try loadArchiveNarrative(files: files, project: project, isFull: true)
             return Archive.ProjectBackup(
                 project: project,
                 payload: try files.loadVerifiedFullPayload(project.id),
@@ -222,5 +234,4 @@ struct FullArchiveSection: View {
         }
         return try Archive.makeFullArchive(settings: settings, projects: backups)
     }
-
 }

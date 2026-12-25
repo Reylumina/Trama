@@ -1,6 +1,28 @@
 import Foundation
 import SwiftUI
 
+// MARK: - 共用按钮行
+
+private struct ArchiveActionRow: View {
+    let title: String
+    let symbol: String
+    let isLoading: Bool
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.s) {
+            if isLoading {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: symbol)
+                    .font(.footnote.weight(.semibold))
+            }
+            Text(title)
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: Theme.Layout.controlHeight)
+    }
+}
+
 // MARK: - 书项目存档
 
 /// 单本书的导出 / 导入；仅写 Muse 自身格式。
@@ -22,33 +44,21 @@ struct ProjectArchiveSection: View {
             }
             .pickerStyle(.menu)
 
-            Button {
-                prepareExport()
-            } label: {
-                HStack(spacing: Theme.Spacing.s) {
-                    if isPreparingExport {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.footnote.weight(.semibold))
-                    }
-                    Text(isPreparingExport ? "正在打包…" : "导出书项目")
-                    Spacer(minLength: 0)
-                }
-                .frame(minHeight: Theme.Layout.controlHeight)
+            Button(action: prepareExport) {
+                ArchiveActionRow(
+                    title: isPreparingExport ? "正在打包…" : "导出书项目",
+                    symbol: "square.and.arrow.up",
+                    isLoading: isPreparingExport
+                )
             }
             .disabled(store.activeProjects.isEmpty || isPreparingExport)
 
-            Button {
-                onPickFile()
-            } label: {
-                HStack(spacing: Theme.Spacing.s) {
-                    Image(systemName: "square.and.arrow.down")
-                        .font(.footnote.weight(.semibold))
-                    Text("导入书项目存档")
-                    Spacer(minLength: 0)
-                }
-                .frame(minHeight: Theme.Layout.controlHeight)
+            Button(action: onPickFile) {
+                ArchiveActionRow(
+                    title: "导入书项目存档",
+                    symbol: "square.and.arrow.down",
+                    isLoading: false
+                )
             }
         } header: {
             AppSectionHeader(title: "书项目存档")
@@ -79,15 +89,22 @@ struct ProjectArchiveSection: View {
             do {
                 await session?.saveNowAndWait()
                 let data = try await Task.detached(priority: .userInitiated) {
-                    let payload = try files.loadVerifiedFullPayload(project.id)
-                    let backup = Archive.ProjectBackup(project: project, payload: payload)
-                    return try Archive.makeProjectArchive([backup])
+                    try Self.buildProjectArchiveData(project: project, files: files)
                 }.value
                 onExportReady(data, Archive.filename(kind: .project))
             } catch {
                 store.errorMessage = error.localizedDescription
             }
         }
+    }
+
+    private nonisolated static func buildProjectArchiveData(
+        project: Project,
+        files: FileStore
+    ) throws -> Data {
+        let payload = try files.loadVerifiedFullPayload(project.id)
+        let backup = Archive.ProjectBackup(project: project, payload: payload)
+        return try Archive.makeProjectArchive([backup])
     }
 }
 
@@ -108,33 +125,21 @@ struct FullArchiveSection: View {
                 value: "\(store.projects.count) 个（回收站 \(store.trashedProjects.count)）"
             )
 
-            Button {
-                prepareExport()
-            } label: {
-                HStack(spacing: Theme.Spacing.s) {
-                    if isPreparingExport {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "archivebox")
-                            .font(.footnote.weight(.semibold))
-                    }
-                    Text(isPreparingExport ? "正在打包…" : "导出全部书项目")
-                    Spacer(minLength: 0)
-                }
-                .frame(minHeight: Theme.Layout.controlHeight)
+            Button(action: prepareExport) {
+                ArchiveActionRow(
+                    title: isPreparingExport ? "正在打包…" : "导出全部书项目",
+                    symbol: "archivebox",
+                    isLoading: isPreparingExport
+                )
             }
             .disabled(store.projects.isEmpty || isPreparingExport)
 
-            Button {
-                onPickFile()
-            } label: {
-                HStack(spacing: Theme.Spacing.s) {
-                    Image(systemName: "square.and.arrow.down.on.square")
-                        .font(.footnote.weight(.semibold))
-                    Text("导入全量存档")
-                    Spacer(minLength: 0)
-                }
-                .frame(minHeight: Theme.Layout.controlHeight)
+            Button(action: onPickFile) {
+                ArchiveActionRow(
+                    title: "导入全量存档",
+                    symbol: "square.and.arrow.down.on.square",
+                    isLoading: false
+                )
             }
         } header: {
             AppSectionHeader(title: "全部项目")
@@ -163,15 +168,10 @@ struct FullArchiveSection: View {
                     await session.saveNowAndWait()
                 }
                 let data = try await Task.detached(priority: .userInitiated) {
-                    let backups = try projects.map { project -> Archive.ProjectBackup in
-                        Archive.ProjectBackup(
-                            project: project,
-                            payload: try files.loadVerifiedFullPayload(project.id)
-                        )
-                    }
-                    return try Archive.makeFullArchive(
+                    try Self.buildFullArchiveData(
+                        projects: projects,
+                        files: files,
                         settings: settings,
-                        projects: backups,
                         activeProjectID: activeProjectID
                     )
                 }.value
@@ -180,5 +180,24 @@ struct FullArchiveSection: View {
                 store.errorMessage = error.localizedDescription
             }
         }
+    }
+
+    private nonisolated static func buildFullArchiveData(
+        projects: [Project],
+        files: FileStore,
+        settings: AppSettings,
+        activeProjectID: String
+    ) throws -> Data {
+        let backups = try projects.map { project -> Archive.ProjectBackup in
+            Archive.ProjectBackup(
+                project: project,
+                payload: try files.loadVerifiedFullPayload(project.id)
+            )
+        }
+        return try Archive.makeFullArchive(
+            settings: settings,
+            projects: backups,
+            activeProjectID: activeProjectID
+        )
     }
 }

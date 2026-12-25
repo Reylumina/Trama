@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 根容器：灵感、阅读与设置三个一级 Tab，共享当前书稿选择。
 struct RootView: View {
-    static let activeProjectKey = "root.activeProjectID"
+    static let activeProjectKey = AppStorageKey.activeProjectID
 
     static var launchDestination: AppDestination {
         let raw = LaunchArguments.initialTab ?? ""
@@ -35,60 +35,12 @@ struct RootView: View {
 
     var body: some View {
         TabView(selection: $destination) {
-            Tab(AppDestination.inspire.rawValue, systemImage: AppDestination.inspire.symbol, value: .inspire) {
-                tabStack(activeProject?.title ?? "灵感") {
-                    inspireScreen
-                } toolbar: {
-                    projectToolbar
-                }
-            }
-
-            Tab(AppDestination.reader.rawValue, systemImage: AppDestination.reader.symbol, value: .reader) {
-                tabStack(activeProject?.title ?? "阅读") {
-                    readerScreen
-                } toolbar: {
-                    projectToolbar
-                }
-            }
-
-            Tab(AppDestination.settings.rawValue, systemImage: AppDestination.settings.symbol, value: .settings) {
-                SettingsView(store: store)
-            }
+            tabContent
         }
         .minimizeTabBarOnScroll()
-        .onAppear {
-            if activeProjectID == nil {
-                activeProjectID = store.activeProjects.first?.id
-            }
-            #if DEBUG
-            if LaunchArguments.opensLibrary {
-                libraryVisible = true
-            }
-            #endif
-        }
+        .onAppear(perform: handleAppear)
         .task(id: activeProjectID) {
-            guard let project = activeProject else {
-                store.activeProjectID = nil
-                session = nil
-                UserDefaults.standard.removeObject(forKey: Self.activeProjectKey)
-                await store.trimSessionCache(keeping: [])
-                if let fallback = store.activeProjects.first, activeProjectID != fallback.id {
-                    activeProjectID = fallback.id
-                }
-                return
-            }
-            store.activeProjectID = project.id
-            UserDefaults.standard.set(project.id, forKey: Self.activeProjectKey)
-            if let cached = store.cachedSession(for: project.id) {
-                session = cached
-                await store.trimSessionCache(keeping: [project.id])
-                return
-            }
-            session = nil
-            let loaded = await store.openSessionAsync(for: project)
-            guard !Task.isCancelled else { return }
-            session = loaded
-            await store.trimSessionCache(keeping: [project.id])
+            await handleActiveProjectChange()
         }
         .onChange(of: activeProjectID) { _, newValue in
             store.activeProjectID = activeProject?.id ?? newValue
@@ -111,39 +63,103 @@ struct RootView: View {
             }
         }
         .sheet(isPresented: $libraryVisible) {
-            NavigationStack {
-                LibraryView(
-                    store: store,
-                    activeProjectID: activeProjectID,
-                    onOpen: { project in
-                        activeProjectID = project.id
-                        libraryVisible = false
-                        // 从书架打开书稿时，设置页回到灵感页；已在阅读或灵感页则保持当前 Tab。
-                        if destination == .settings {
-                            destination = .inspire
-                        }
-                    },
-                    onOpenSettings: {
-                        libraryVisible = false
-                        destination = .settings
-                    }
-                )
-            }
-            .sheetToast()
+            librarySheet
         }
         .overlay(alignment: .bottom) {
-            if let toast = store.toast {
-                ToastPresenter(text: toast, bottomPadding: Theme.Spacing.xxl * 2)
-                    .glassStack()
-            }
+            toastAndErrorOverlays(isError: false)
         }
         .overlay {
-            if let error = store.errorMessage {
-                ErrorBanner(message: error) { store.errorMessage = nil }
-                    .glassStack()
-            }
+            toastAndErrorOverlays(isError: true)
         }
         .themeAnimation(Theme.motionLayout, value: store.toast)
+    }
+
+    // MARK: - 主视图拆分
+
+    @TabContentBuilder<AppDestination>
+    private var tabContent: some TabContent<AppDestination> {
+        Tab(AppDestination.inspire.rawValue, systemImage: AppDestination.inspire.symbol, value: .inspire) {
+            tabStack(activeProject?.title ?? "灵感") { inspireScreen } toolbar: { projectToolbar }
+        }
+
+        Tab(AppDestination.reader.rawValue, systemImage: AppDestination.reader.symbol, value: .reader) {
+            tabStack(activeProject?.title ?? "阅读") { readerScreen } toolbar: { projectToolbar }
+        }
+
+        Tab(AppDestination.settings.rawValue, systemImage: AppDestination.settings.symbol, value: .settings) {
+            SettingsView(store: store)
+        }
+    }
+
+    private func handleAppear() {
+        if activeProjectID == nil {
+            activeProjectID = store.activeProjects.first?.id
+        }
+        #if DEBUG
+        if LaunchArguments.opensLibrary {
+            libraryVisible = true
+        }
+        #endif
+    }
+
+    private func handleActiveProjectChange() async {
+        guard let project = activeProject else {
+            store.activeProjectID = nil
+            session = nil
+            UserDefaults.standard.removeObject(forKey: Self.activeProjectKey)
+            await store.trimSessionCache(keeping: [])
+            if let fallback = store.activeProjects.first, activeProjectID != fallback.id {
+                activeProjectID = fallback.id
+            }
+            return
+        }
+        store.activeProjectID = project.id
+        UserDefaults.standard.set(project.id, forKey: Self.activeProjectKey)
+        if let cached = store.cachedSession(for: project.id) {
+            session = cached
+            await store.trimSessionCache(keeping: [project.id])
+            return
+        }
+        session = nil
+        let loaded = await store.openSessionAsync(for: project)
+        guard !Task.isCancelled else { return }
+        session = loaded
+        await store.trimSessionCache(keeping: [project.id])
+    }
+
+    private func openProjectFromLibrary(_ project: Project) {
+        activeProjectID = project.id
+        libraryVisible = false
+        // 从书架打开书稿时，设置页回到灵感页；已在阅读或灵感页则保持当前 Tab。
+        if destination == .settings {
+            destination = .inspire
+        }
+    }
+
+    private var librarySheet: some View {
+        NavigationStack {
+            LibraryView(
+                store: store,
+                activeProjectID: activeProjectID,
+                onOpen: openProjectFromLibrary,
+                onOpenSettings: {
+                    libraryVisible = false
+                    destination = .settings
+                }
+            )
+        }
+        .sheetToast()
+    }
+
+    @ViewBuilder
+    private func toastAndErrorOverlays(isError: Bool) -> some View {
+        if isError, let error = store.errorMessage {
+            ErrorBanner(message: error) { store.errorMessage = nil }
+                .glassStack()
+        } else if !isError, let toast = store.toast {
+            ToastPresenter(text: toast, bottomPadding: Theme.Spacing.xxl * 2)
+                .glassStack()
+        }
     }
 
     private func tabStack<Content: View, Toolbar: ToolbarContent>(

@@ -438,21 +438,13 @@ struct AnchorIndex: Codable, Hashable {
         let editEnd = max(editStart, editStart + max(0, range.length))
         let delta = max(0, replacementUTF16Length) - max(0, range.length)
 
-        var oldWindowStart = max(0, editStart - 40)
-        if oldWindowStart > 0 && oldWindowStart < nsUpdated.length {
-            let ch = nsUpdated.character(at: oldWindowStart)
-            if ch >= 0xDC00 && ch <= 0xDFFF {
-                oldWindowStart -= 1
-            }
-        }
+        let oldWindowStart = UTF16Boundary.alignBackward(max(0, editStart - 40), in: nsUpdated)
         let oldWindowEnd = editEnd + 40
-        var newWindowEnd = min(nsUpdated.length, editStart + max(0, replacementUTF16Length) + 40)
-        if newWindowEnd > oldWindowStart && newWindowEnd < nsUpdated.length {
-            let tailCh = nsUpdated.character(at: newWindowEnd - 1)
-            if tailCh >= 0xD800 && tailCh <= 0xDBFF {
-                newWindowEnd -= 1
-            }
-        }
+        let newWindowEnd = UTF16Boundary.alignEndExcludingDanglingLead(
+            min(nsUpdated.length, editStart + max(0, replacementUTF16Length) + 40),
+            in: nsUpdated,
+            minEnd: oldWindowStart
+        )
 
         let safePageSize = max(1, FileStore.bodyPageSize)
         var preserved: [MechanicalAnchor] = []

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// `/models` 接口下发的模型思考能力元数据。
 struct RemoteThinkingSpec: Codable, Equatable {
@@ -12,10 +13,9 @@ final class ModelThinkingCache: @unchecked Sendable {
     static let shared = ModelThinkingCache()
 
     private static let fileName = AppRuntimeIdentity.thinkingCacheFileName
-    private let lock = NSLock()
     private let ioQueue = DispatchQueue(label: AppRuntimeIdentity.thinkingCacheQueueLabel, qos: .utility)
     private let fileURL: URL
-    private var specMap: [String: RemoteThinkingSpec]
+    private let specMap: OSAllocatedUnfairLock<[String: RemoteThinkingSpec]>
 
     init(fileURL: URL? = nil) {
         let resolvedURL = fileURL ?? Self.defaultFileURL
@@ -27,7 +27,7 @@ final class ModelThinkingCache: @unchecked Sendable {
             loaded = [:]
         }
         self.fileURL = resolvedURL
-        self.specMap = loaded
+        self.specMap = OSAllocatedUnfairLock(initialState: loaded)
     }
 
     func record(providerID: String, model: String, spec: RemoteThinkingSpec) {
@@ -40,41 +40,40 @@ final class ModelThinkingCache: @unchecked Sendable {
         replaceProvider: Bool = true
     ) {
         let prefix = "\(providerID)|"
-        lock.lock()
-        var changed = false
-        if replaceProvider {
-            let previousCount = specMap.count
-            specMap = specMap.filter { !$0.key.hasPrefix(prefix) }
-            if specMap.count != previousCount {
-                changed = true
+        specMap.withLock { map in
+            var changed = false
+            if replaceProvider {
+                let previousCount = map.count
+                map = map.filter { !$0.key.hasPrefix(prefix) }
+                if map.count != previousCount {
+                    changed = true
+                }
+            }
+            for (model, spec) in specs {
+                let key = Self.cacheKey(providerID: providerID, model: model)
+                if map[key] != spec {
+                    map[key] = spec
+                    changed = true
+                }
+            }
+            if changed {
+                enqueuePersist(map)
             }
         }
-        for (model, spec) in specs {
-            let key = Self.cacheKey(providerID: providerID, model: model)
-            if specMap[key] != spec {
-                specMap[key] = spec
-                changed = true
-            }
-        }
-        if changed {
-            enqueuePersist(specMap)
-        }
-        lock.unlock()
     }
 
     func hasCachedSpecs(providerID: String) -> Bool {
         let prefix = "\(providerID)|"
-        lock.lock()
-        defer { lock.unlock() }
-        return specMap.keys.contains { $0.hasPrefix(prefix) }
+        return specMap.withLock { map in
+            map.keys.contains { $0.hasPrefix(prefix) }
+        }
     }
 
     func spec(providerID: String, model: String) -> RemoteThinkingSpec? {
         let key = Self.cacheKey(providerID: providerID, model: model)
-        lock.lock()
-        let value = specMap[key]
-        lock.unlock()
-        return value
+        return specMap.withLock { map in
+            map[key]
+        }
     }
 
     private static var defaultFileURL: URL {
@@ -83,7 +82,7 @@ final class ModelThinkingCache: @unchecked Sendable {
         return directory.appendingPathComponent(fileName)
     }
 
-    /// 调用方需持有 `lock`，保证后台写盘顺序与内存状态变更顺序一致。
+    /// 调用方需持有 `specMap` 锁，保证后台写盘顺序与内存状态变更顺序一致。
     private func enqueuePersist(_ snapshot: [String: RemoteThinkingSpec]) {
         let url = fileURL
         ioQueue.async {

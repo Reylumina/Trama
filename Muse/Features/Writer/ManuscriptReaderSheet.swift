@@ -44,32 +44,7 @@ struct ManuscriptReaderSheet: View {
                     windowBanner
                 }
 
-                let scaledFontSize = DynamicTypeFont.bodySize(
-                    store.settings.bodyFontSize,
-                    dynamicTypeSize: dynamicTypeSize
-                )
-                ManuscriptTextEditor(
-                    text: Binding(
-                        get: { session.editorText },
-                        set: { session.updateEditorText($0) }
-                    ),
-                    cursor: editorCursor,
-                    scrollRequest: scrollRequest,
-                    fontSize: scaledFontSize,
-                    lineHeight: lineHeight,
-                    revision: session.manuscriptRevision,
-                    isEditable: editing,
-                    onCursorInteraction: onCursorInteraction,
-                    onSelectionChange: { range in
-                        selection = range
-                    },
-                    onUndoManagerReady: { manager in
-                        guard let manager else { return }
-                        undoState = WriterUndoState(manager: manager)
-                    }
-                )
-                .frame(maxWidth: WriterTypography.bodyMaxWidth(size: scaledFontSize))
-                .frame(maxWidth: .infinity)
+                editorView
 
                 if selection.length > 0 {
                     rewriteBar
@@ -82,23 +57,7 @@ struct ManuscriptReaderSheet: View {
             .pageBackground()
             .navigationTitle("正文")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("关闭") { close() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(editing ? "完成编辑" : "编辑") {
-                        toggleEditing()
-                    }
-                }
-                if editing, let undoState {
-                    // 编辑器的逐字撤销登记在 UITextView 自己的栈上；没有聚焦输入框
-                    // 时摇一摇和 ⌘Z 不一定能触发，所以给一个看得见的入口。
-                    ToolbarItem(placement: .topBarTrailing) {
-                        undoMenu(undoState)
-                    }
-                }
-            }
+            .toolbar { readerToolbar }
             .sheet(isPresented: $showChapters) {
                 WriterChaptersSheet(
                     chapters: session.payload.chapters,
@@ -125,16 +84,9 @@ struct ManuscriptReaderSheet: View {
                 isPresented: $isExportingBody,
                 document: bodyExportDocument,
                 contentType: bodyExportContentType,
-                defaultFilename: bodyExportFilename
-            ) { result in
-                switch result {
-                case .success:
-                    store.toast = "已导出正文"
-                case .failure(let error):
-                    guard !settingsIsUserCancelled(error) else { return }
-                    store.errorMessage = "导出正文失败：\(error.localizedDescription)"
-                }
-            }
+                defaultFilename: bodyExportFilename,
+                onCompletion: handleExportResult
+            )
             .onAppear {
                 session.beginWindowedEditing()
                 let length = session.editorLength
@@ -151,6 +103,61 @@ struct ManuscriptReaderSheet: View {
                 }
             }
             .sensoryFeedback(.selection, trigger: editing)
+        }
+    }
+
+    private var editorView: some View {
+        let scaledFontSize = DynamicTypeFont.bodySize(
+            store.settings.bodyFontSize,
+            dynamicTypeSize: dynamicTypeSize
+        )
+        return ManuscriptTextEditor(
+            text: Binding(
+                get: { session.editorText },
+                set: { session.updateEditorText($0) }
+            ),
+            cursor: editorCursor,
+            scrollRequest: scrollRequest,
+            fontSize: scaledFontSize,
+            lineHeight: lineHeight,
+            revision: session.manuscriptRevision,
+            isEditable: editing,
+            onCursorInteraction: onCursorInteraction,
+            onSelectionChange: { selection = $0 },
+            onUndoManagerReady: { manager in
+                guard let manager else { return }
+                undoState = WriterUndoState(manager: manager)
+            }
+        )
+        .frame(maxWidth: WriterTypography.bodyMaxWidth(size: scaledFontSize))
+        .frame(maxWidth: .infinity)
+    }
+
+    private func handleExportResult(_ result: Result<URL, Error>) {
+        switch result {
+        case .success:
+            store.toast = "已导出正文"
+        case .failure(let error):
+            guard !settingsIsUserCancelled(error) else { return }
+            store.errorMessage = "导出正文失败：\(error.localizedDescription)"
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var readerToolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button("关闭") { close() }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button(editing ? "完成编辑" : "编辑") {
+                toggleEditing()
+            }
+        }
+        if editing, let undoState {
+            // 编辑器的逐字撤销登记在 UITextView 自己的栈上；无聚焦时摇一摇与 ⌘Z 不一定触发。
+            ToolbarItem(placement: .topBarTrailing) {
+                undoMenu(undoState)
+            }
         }
     }
 
@@ -405,21 +412,26 @@ struct ManuscriptReaderSheet: View {
                 store.errorMessage = "读取正文失败：\(error.localizedDescription)"
             case .success(let url):
                 Task { @MainActor in
-                    do {
-                        let text = try await BodyImportReader.read(from: url)
-                        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                            store.errorMessage = "这个文件没有正文内容。"
-                            return
-                        }
-                        pendingBodyImport = PendingBodyImport(
-                            filename: url.lastPathComponent,
-                            text: text
-                        )
-                    } catch {
-                        store.errorMessage = "读取正文失败：\(error.localizedDescription)"
-                    }
+                    await loadImportedBody(from: url)
                 }
             }
+        }
+    }
+
+    @MainActor
+    private func loadImportedBody(from url: URL) async {
+        do {
+            let text = try await BodyImportReader.read(from: url)
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                store.errorMessage = "这个文件没有正文内容。"
+                return
+            }
+            pendingBodyImport = PendingBodyImport(
+                filename: url.lastPathComponent,
+                text: text
+            )
+        } catch {
+            store.errorMessage = "读取正文失败：\(error.localizedDescription)"
         }
     }
 

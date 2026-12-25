@@ -41,35 +41,14 @@ extension MuseRecallTools {
 
         let caseLabel = caseSensitive ? "区分大小写" : "忽略大小写"
         if useRegex {
-            let regex: NSRegularExpression
-            do {
-                let options: NSRegularExpression.Options = caseSensitive ? [] : [.caseInsensitive]
-                regex = try NSRegularExpression(pattern: clean, options: options)
-            } catch {
-                return ToolResult(
-                    output: "正则表达式语法错误（\(error.localizedDescription)）：无法解析「\(clean)」。请检查括号、方括号、量词或转义写法，或设置 regex=false 改用精确字面检索。"
-                )
-            }
-
-            let scoped = scopedChapter?.paragraphs ?? index.paragraphs
-            let hits = regexSearchHits(in: scoped, regex: regex, index: index)
-            let scopeLabel = scopedChapter.map {
-                "第 \($0.chapterNumber) 章 · \($0.displayTitle)"
-            } ?? "全书"
-            guard !hits.isEmpty else {
-                return ToolResult(
-                    output: "在\(scopeLabel)（续写锚点之前）未找到「\(clean)」的正则匹配（\(caseLabel)）。请检查模式，或设置 regex=false 改用精确字面检索。"
-                )
-            }
-            return ToolResult(
-                output: renderExactSearch(
-                    hits: hits,
-                    scopeLabel: scopeLabel,
-                    modeLabel: "正则",
-                    caseLabel: caseLabel,
-                    cap: cap,
-                    delivered: delivered
-                )
+            return executeRegexSearch(
+                pattern: clean,
+                caseSensitive: caseSensitive,
+                caseLabel: caseLabel,
+                scopedChapter: scopedChapter,
+                cap: cap,
+                delivered: delivered,
+                index: index
             )
         }
 
@@ -78,54 +57,16 @@ extension MuseRecallTools {
         let modeLabel = terms.count >= 2 ? "多词共现" : "精确字面"
 
         if let scopedChapter {
-            let localHits = exactSearchHits(
-                in: scopedChapter.paragraphs,
-                terms: terms,
-                caseSensitive: caseSensitive,
-                index: index
-            )
-            if !localHits.isEmpty {
-                return ToolResult(
-                    output: renderExactSearch(
-                        hits: localHits,
-                        scopeLabel: "第 \(scopedChapter.chapterNumber) 章 · \(scopedChapter.displayTitle)",
-                        modeLabel: modeLabel,
-                        caseLabel: caseLabel,
-                        cap: cap,
-                        delivered: delivered
-                    )
-                )
-            }
-
-            let wholeHits = exactSearchHits(
-                in: index.paragraphs,
-                terms: terms,
-                caseSensitive: caseSensitive,
-                index: index
-            )
-            let expandNotice = "第 \(scopedChapter.chapterNumber) 章精确未命中，已自动扩大至全书检索。"
-            if !wholeHits.isEmpty {
-                return ToolResult(
-                    output: renderExactSearch(
-                        hits: wholeHits,
-                        scopeLabel: "全书",
-                        modeLabel: modeLabel,
-                        caseLabel: caseLabel,
-                        cap: cap,
-                        delivered: delivered,
-                        notice: expandNotice
-                    )
-                )
-            }
-            return renderLexicalFallback(
+            return executeScopedLiteralSearch(
                 query: clean,
-                index: index,
+                terms: terms,
+                scopedChapter: scopedChapter,
+                modeLabel: modeLabel,
+                caseSensitive: caseSensitive,
+                caseLabel: caseLabel,
                 cap: cap,
                 delivered: delivered,
-                noticeLines: [
-                    expandNotice,
-                    "精确字面未命中，已自动降级为词法检索。",
-                ]
+                index: index
             )
         }
 
@@ -153,6 +94,106 @@ extension MuseRecallTools {
             cap: cap,
             delivered: delivered,
             noticeLines: ["精确字面未命中，已自动降级为词法检索。"]
+        )
+    }
+
+    private static func executeRegexSearch(
+        pattern: String,
+        caseSensitive: Bool,
+        caseLabel: String,
+        scopedChapter: ChapterChunk?,
+        cap: Int,
+        delivered: Set<Int>,
+        index: ManuscriptRecallIndex
+    ) -> ToolResult {
+        let regex: NSRegularExpression
+        do {
+            let options: NSRegularExpression.Options = caseSensitive ? [] : [.caseInsensitive]
+            regex = try NSRegularExpression(pattern: pattern, options: options)
+        } catch {
+            return ToolResult(
+                output: "正则表达式语法错误（\(error.localizedDescription)）：无法解析「\(pattern)」。请检查括号、方括号、量词或转义写法，或设置 regex=false 改用精确字面检索。"
+            )
+        }
+
+        let scoped = scopedChapter?.paragraphs ?? index.paragraphs
+        let hits = regexSearchHits(in: scoped, regex: regex, index: index)
+        let scopeLabel = scopedChapter.map {
+            "第 \($0.chapterNumber) 章 · \($0.displayTitle)"
+        } ?? "全书"
+        guard !hits.isEmpty else {
+            return ToolResult(
+                output: "在\(scopeLabel)（续写锚点之前）未找到「\(pattern)」的正则匹配（\(caseLabel)）。请检查模式，或设置 regex=false 改用精确字面检索。"
+            )
+        }
+        return ToolResult(
+            output: renderExactSearch(
+                hits: hits,
+                scopeLabel: scopeLabel,
+                modeLabel: "正则",
+                caseLabel: caseLabel,
+                cap: cap,
+                delivered: delivered
+            )
+        )
+    }
+
+    private static func executeScopedLiteralSearch(
+        query: String,
+        terms: [String],
+        scopedChapter: ChapterChunk,
+        modeLabel: String,
+        caseSensitive: Bool,
+        caseLabel: String,
+        cap: Int,
+        delivered: Set<Int>,
+        index: ManuscriptRecallIndex
+    ) -> ToolResult {
+        let localHits = exactSearchHits(
+            in: scopedChapter.paragraphs,
+            terms: terms,
+            caseSensitive: caseSensitive,
+            index: index
+        )
+        if !localHits.isEmpty {
+            return ToolResult(
+                output: renderExactSearch(
+                    hits: localHits,
+                    scopeLabel: "第 \(scopedChapter.chapterNumber) 章 · \(scopedChapter.displayTitle)",
+                    modeLabel: modeLabel,
+                    caseLabel: caseLabel,
+                    cap: cap,
+                    delivered: delivered
+                )
+            )
+        }
+
+        let wholeHits = exactSearchHits(
+            in: index.paragraphs,
+            terms: terms,
+            caseSensitive: caseSensitive,
+            index: index
+        )
+        let expandNotice = "第 \(scopedChapter.chapterNumber) 章精确未命中，已自动扩大至全书检索。"
+        if !wholeHits.isEmpty {
+            return ToolResult(
+                output: renderExactSearch(
+                    hits: wholeHits,
+                    scopeLabel: "全书",
+                    modeLabel: modeLabel,
+                    caseLabel: caseLabel,
+                    cap: cap,
+                    delivered: delivered,
+                    notice: expandNotice
+                )
+            )
+        }
+        return renderLexicalFallback(
+            query: query,
+            index: index,
+            cap: cap,
+            delivered: delivered,
+            noticeLines: [expandNotice, "精确字面未命中，已自动降级为词法检索。"]
         )
     }
 

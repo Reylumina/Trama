@@ -13,3 +13,16 @@ enum ReaderStorageKey {
         "reader.position.\(projectID)"
     }
 }
+
+/// 跨页面共用的 `UserDefaults` 键，集中管理以避免各处硬编码字面量。
+enum AppStorageKey {
+    static let activeProjectID = "root.activeProjectID"
+
+    static func providerSessionID(_ providerID: String) -> String {
+        "opencode.session.\(providerID)"
+    }
+
+    static func dismissedAuditFindings(_ projectID: String) -> String {
+        "narrative.auditDismissed.\(projectID)"
+    }
+}

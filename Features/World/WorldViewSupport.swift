@@ -16,17 +16,17 @@ enum WorldViewSupport {
 
     static func authorityLabel(_ authority: AuthorityRank) -> String {
         switch authority {
-        case .authorDirective: return "手动设定"
-        case .canonProseQuote: return "正文记录"
-        case .inferredByAI: return "自动提取"
+        case .authorDirective: "手动设定"
+        case .canonProseQuote: "正文记录"
+        case .inferredByAI: "自动提取"
         }
     }
 
     static func authorityTone(_ authority: AuthorityRank) -> AppTone {
         switch authority {
-        case .authorDirective: return .accent
-        case .canonProseQuote: return .success
-        case .inferredByAI: return .warning
+        case .authorDirective: .accent
+        case .canonProseQuote: .success
+        case .inferredByAI: .warning
         }
     }
 
@@ -40,10 +40,8 @@ enum WorldViewSupport {
 
         var errorDescription: String? {
             switch self {
-            case .emptyManuscript:
-                return "当前正文为空，暂无可用于提取档案的内容。"
-            case .emptyInput:
-                return "当前文本为空，暂无可用于提取档案的内容。"
+            case .emptyManuscript: "当前正文为空，暂无可用于提取档案的内容。"
+            case .emptyInput: "当前文本为空，暂无可用于提取档案的内容。"
             }
         }
     }
@@ -97,19 +95,13 @@ enum WorldViewSupport {
         }
         let client = try store.clientForNarrativeSync()
         return try await CommitCoordinator.withProjectSyncLock(projectID: session.project.id) {
-            let workspace = session.ensureNarrativeState()
-            let currentState = workspace.currentState()
-            let existingPages = Array(currentState.entityPages.values)
-            let existingFactsByEntity = Dictionary(
-                grouping: currentState.activeFacts.values.filter { !$0.isRetracted },
-                by: \.entityID
-            )
+            let snapshot = session.ensureNarrativeState().extractionSnapshot()
             let excerpt = PromptComposer.codePointTail(trimmed, limit: 6_000)
 
             let extractionPayload = EntityExtractor.buildExtractionPayload(
                 manuscriptTail: excerpt,
-                existingPages: existingPages,
-                existingFactsByEntity: existingFactsByEntity,
+                existingPages: snapshot.knownEntities,
+                existingFactsByEntity: snapshot.factsByEntity,
                 targetKind: targetKind
             )
             let request = LLMRequest(
@@ -149,23 +141,21 @@ enum WorldViewSupport {
 
     // MARK: - 核查与规则同步辅助
 
-    private static let dismissedAuditPrefix = "narrative.auditDismissed."
-
     static func dismissedAuditFindingIDs(for projectID: String) -> Set<String> {
-        let key = dismissedAuditPrefix + projectID
+        let key = AppStorageKey.dismissedAuditFindings(projectID)
         let list = UserDefaults.standard.stringArray(forKey: key) ?? []
         return Set(list)
     }
 
     static func dismissAuditFinding(_ findingID: String, projectID: String) {
-        let key = dismissedAuditPrefix + projectID
+        let key = AppStorageKey.dismissedAuditFindings(projectID)
         var set = dismissedAuditFindingIDs(for: projectID)
         guard set.insert(findingID).inserted else { return }
         UserDefaults.standard.set(Array(set).sorted(), forKey: key)
     }
 
     static func clearDismissedAuditFindings(for projectID: String) {
-        UserDefaults.standard.removeObject(forKey: dismissedAuditPrefix + projectID)
+        UserDefaults.standard.removeObject(forKey: AppStorageKey.dismissedAuditFindings(projectID))
     }
 
     /// 精确匹配会被 `MemoryAuditor.applyCleanup` 安全修改且不触碰角色认知的条目。

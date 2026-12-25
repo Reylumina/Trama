@@ -309,19 +309,22 @@ enum DeltaExtractor {
 
         let entityLookup = EntityResolver.EntityLookupIndex(pages: knownEntities)
         let shouldResolveEntities = !knownEntities.isEmpty || !(idMapping?.isEmpty ?? true)
-
-        var epistemicBeliefs = parseBeliefItems(
-            dto.beliefs,
+        let parsingContext = DeltaParsingContext(
             excerpt: excerpt,
             nodeID: nodeID,
             pageIndex: pageIndex,
             baseUTF16Offset: baseUTF16Offset,
             entityLookup: entityLookup,
-            existingBeliefsByCharacter: existingBeliefsByCharacter,
             idMapping: idMapping,
             newEntityRefs: [:],
             shouldResolveEntities: shouldResolveEntities,
-            now: now,
+            now: now
+        )
+
+        var epistemicBeliefs = parseBeliefItems(
+            dto.beliefs,
+            existingBeliefsByCharacter: existingBeliefsByCharacter,
+            context: parsingContext,
             droppedSpeculativeCount: &droppedSpeculativeCount
         )
         epistemicBeliefs.append(
@@ -335,28 +338,13 @@ enum DeltaExtractor {
         )
         let threadEvents = parseThreadItems(
             dto.threads,
-            excerpt: excerpt,
-            nodeID: nodeID,
-            pageIndex: pageIndex,
-            baseUTF16Offset: baseUTF16Offset,
-            entityLookup: entityLookup,
-            idMapping: idMapping,
-            newEntityRefs: [:],
-            shouldResolveEntities: shouldResolveEntities,
-            now: now,
+            context: parsingContext,
             droppedSpeculativeCount: &droppedSpeculativeCount
         )
         let episodicEvents = parseEventItems(
             dto.events,
-            excerpt: excerpt,
-            nodeID: nodeID,
-            pageIndex: pageIndex,
-            baseUTF16Offset: baseUTF16Offset,
-            entityLookup: entityLookup,
-            idMapping: idMapping,
-            newEntityRefs: [:],
             activeEvents: activeEvents,
-            now: now,
+            context: parsingContext,
             droppedSpeculativeCount: &droppedSpeculativeCount
         )
 
@@ -404,99 +392,51 @@ enum DeltaExtractor {
             throw DeltaParseError.invalidStructure("缺少 facts / beliefs / threads / scene_card 字段")
         }
 
-        let entityExtraction = parseNewEntityItems(
-            dto.newEntities,
+        let context = parseDeltaEntityContext(
+            dto: dto,
             excerpt: excerpt,
             pageIndex: pageIndex,
             baseUTF16Offset: baseUTF16Offset,
             knownEntities: knownEntities,
             idMapping: idMapping,
-            now: now
-        )
-        let newEntityPages = entityExtraction.upserts
-        let newEntityRefs = entityExtraction.newEntityRefs
-        droppedSpeculativeCount += entityExtraction.droppedCount
-
-        var mergedEntityCatalog = Dictionary(uniqueKeysWithValues: knownEntities.map { ($0.id, $0) })
-        for upsert in newEntityPages {
-            mergedEntityCatalog[upsert.id] = upsert
-        }
-        let allEntities = Array(mergedEntityCatalog.values)
-        let entityLookup = EntityResolver.EntityLookupIndex(pages: allEntities)
-        let shouldResolveEntities = !knownEntities.isEmpty
-            || !newEntityPages.isEmpty
-            || !(idMapping?.isEmpty ?? true)
-
-        var ungroundedCount = 0
-        var factEvents = parseFactItems(
-            dto.facts,
-            excerpt: excerpt,
-            nodeID: nodeID,
-            pageIndex: pageIndex,
-            baseUTF16Offset: baseUTF16Offset,
-            entityLookup: entityLookup,
-            idMapping: idMapping,
-            newEntityRefs: newEntityRefs,
-            shouldResolveEntities: shouldResolveEntities,
-            now: now,
-            ungroundedCount: &ungroundedCount
-        )
-        let negatedFacts = EntityExtractor.parseNegatedFactIDs(
-            dto.negatedFactIDs,
-            nodeID: nodeID,
-            existingFactsByEntity: existingFactsByEntity,
-            idMapping: idMapping,
-            now: now
-        )
-        factEvents.append(contentsOf: negatedFacts)
-
-        var epistemicBeliefs = parseBeliefItems(
-            dto.beliefs,
-            excerpt: excerpt,
-            nodeID: nodeID,
-            pageIndex: pageIndex,
-            baseUTF16Offset: baseUTF16Offset,
-            entityLookup: entityLookup,
-            existingBeliefsByCharacter: existingBeliefsByCharacter,
-            idMapping: idMapping,
-            newEntityRefs: newEntityRefs,
-            shouldResolveEntities: shouldResolveEntities,
             now: now,
             droppedSpeculativeCount: &droppedSpeculativeCount
         )
-        epistemicBeliefs.append(
-            contentsOf: parseNegatedBeliefIDs(
-                dto.negatedBeliefIDs,
-                nodeID: nodeID,
-                existingBeliefsByCharacter: existingBeliefsByCharacter,
-                idMapping: idMapping,
-                now: now
-            )
-        )
-        let threadEvents = parseThreadItems(
-            dto.threads,
+
+        let parsingContext = DeltaParsingContext(
             excerpt: excerpt,
             nodeID: nodeID,
             pageIndex: pageIndex,
             baseUTF16Offset: baseUTF16Offset,
-            entityLookup: entityLookup,
+            entityLookup: context.entityLookup,
             idMapping: idMapping,
-            newEntityRefs: newEntityRefs,
-            shouldResolveEntities: shouldResolveEntities,
-            now: now,
+            newEntityRefs: context.newEntityRefs,
+            shouldResolveEntities: context.shouldResolveEntities,
+            now: now
+        )
+
+        var ungroundedCount = 0
+        let factEvents = parseFactStage(
+            dto: dto,
+            existingFactsByEntity: existingFactsByEntity,
+            parsingContext: parsingContext,
+            ungroundedCount: &ungroundedCount
+        )
+        let epistemicBeliefs = parseBeliefStage(
+            dto: dto,
+            existingBeliefsByCharacter: existingBeliefsByCharacter,
+            parsingContext: parsingContext,
+            droppedSpeculativeCount: &droppedSpeculativeCount
+        )
+        let threadEvents = parseThreadItems(
+            dto.threads,
+            context: parsingContext,
             droppedSpeculativeCount: &droppedSpeculativeCount
         )
         let episodicEvents = parseEventItems(
             dto.events,
-            excerpt: excerpt,
-            nodeID: nodeID,
-            pageIndex: pageIndex,
-            baseUTF16Offset: baseUTF16Offset,
-            entityLookup: entityLookup,
-            idMapping: idMapping,
-            newEntityRefs: newEntityRefs,
             activeEvents: activeEvents,
-            now: now,
+            context: parsingContext,
             droppedSpeculativeCount: &droppedSpeculativeCount
         )
 
@@ -505,23 +445,109 @@ enum DeltaExtractor {
             : NarrativePyramidPatch(addedRecentSceneCards: [dto.sceneCard])
         let transition = parseSceneTransition(from: dto.sceneTransition)
         let isSubjective = transition?.previousLayer == .subjectiveInsert
-        let effectiveFacts = isSubjective ? [] : factEvents
-        let effectiveEvents = isSubjective ? [] : episodicEvents
 
-        let delta = PlotNodeDelta(
-            entityPageUpserts: newEntityPages,
-            factEvents: effectiveFacts,
-            epistemicBeliefs: epistemicBeliefs,
-            threadEvents: threadEvents,
-            episodicEvents: effectiveEvents,
-            pyramidPatch: patch
-        )
         return DeltaExtractionResult(
-            delta: delta,
+            delta: PlotNodeDelta(
+                entityPageUpserts: context.newEntityPages,
+                factEvents: isSubjective ? [] : factEvents,
+                epistemicBeliefs: epistemicBeliefs,
+                threadEvents: threadEvents,
+                episodicEvents: isSubjective ? [] : episodicEvents,
+                pyramidPatch: patch
+            ),
             droppedSpeculativeCount: droppedSpeculativeCount,
             ungroundedFactCount: ungroundedCount,
             sceneTransition: transition
         )
+    }
+
+    private struct DeltaEntityContext {
+        let newEntityPages: [EntityPage]
+        let newEntityRefs: [String: EntityPage]
+        let entityLookup: EntityResolver.EntityLookupIndex
+        let shouldResolveEntities: Bool
+    }
+
+    private static func parseDeltaEntityContext(
+        dto: ExtractionSchema.DeltaResponseDTO,
+        excerpt: String,
+        pageIndex: Int,
+        baseUTF16Offset: Int,
+        knownEntities: [EntityPage],
+        idMapping: EntityResolver.ExtractionIDMapping?,
+        now: Date,
+        droppedSpeculativeCount: inout Int
+    ) -> DeltaEntityContext {
+        let extraction = parseNewEntityItems(
+            dto.newEntities,
+            excerpt: excerpt,
+            pageIndex: pageIndex,
+            baseUTF16Offset: baseUTF16Offset,
+            knownEntities: knownEntities,
+            idMapping: idMapping,
+            now: now
+        )
+        droppedSpeculativeCount += extraction.droppedCount
+
+        var mergedCatalog = Dictionary(uniqueKeysWithValues: knownEntities.map { ($0.id, $0) })
+        for upsert in extraction.upserts {
+            mergedCatalog[upsert.id] = upsert
+        }
+        return DeltaEntityContext(
+            newEntityPages: extraction.upserts,
+            newEntityRefs: extraction.newEntityRefs,
+            entityLookup: EntityResolver.EntityLookupIndex(pages: Array(mergedCatalog.values)),
+            shouldResolveEntities: !knownEntities.isEmpty
+                || !extraction.upserts.isEmpty
+                || !(idMapping?.isEmpty ?? true)
+        )
+    }
+
+    private static func parseFactStage(
+        dto: ExtractionSchema.DeltaResponseDTO,
+        existingFactsByEntity: [String: [WorldFactEvent]],
+        parsingContext: DeltaParsingContext,
+        ungroundedCount: inout Int
+    ) -> [WorldFactEvent] {
+        var facts = parseFactItems(
+            dto.facts,
+            context: parsingContext,
+            ungroundedCount: &ungroundedCount
+        )
+        facts.append(
+            contentsOf: EntityExtractor.parseNegatedFactIDs(
+                dto.negatedFactIDs,
+                nodeID: parsingContext.nodeID,
+                existingFactsByEntity: existingFactsByEntity,
+                idMapping: parsingContext.idMapping,
+                now: parsingContext.now
+            )
+        )
+        return facts
+    }
+
+    private static func parseBeliefStage(
+        dto: ExtractionSchema.DeltaResponseDTO,
+        existingBeliefsByCharacter: [String: [EpistemicBelief]],
+        parsingContext: DeltaParsingContext,
+        droppedSpeculativeCount: inout Int
+    ) -> [EpistemicBelief] {
+        var beliefs = parseBeliefItems(
+            dto.beliefs,
+            existingBeliefsByCharacter: existingBeliefsByCharacter,
+            context: parsingContext,
+            droppedSpeculativeCount: &droppedSpeculativeCount
+        )
+        beliefs.append(
+            contentsOf: parseNegatedBeliefIDs(
+                dto.negatedBeliefIDs,
+                nodeID: parsingContext.nodeID,
+                existingBeliefsByCharacter: existingBeliefsByCharacter,
+                idMapping: parsingContext.idMapping,
+                now: parsingContext.now
+            )
+        )
+        return beliefs
     }
 
     // MARK: - 提示词行格式化复用

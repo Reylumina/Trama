@@ -71,63 +71,57 @@ struct MemoryAuditView: View {
     private var actionSection: some View {
         let safeItems = safeCleanableFindings
         return Section {
-            Button {
+            AsyncActionRow(
+                title: "重新核查",
+                busyTitle: "正在核查档案与伏笔…",
+                isBusy: isAuditing,
+                isDisabled: isAuditing || isFlushingPending
+            ) {
                 auditTrigger &+= 1
-            } label: {
-                HStack(spacing: Theme.Spacing.s) {
-                    Text(isAuditing ? "正在核查档案与伏笔…" : "重新核查")
-                    if isAuditing {
-                        Spacer(minLength: 0)
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                }
             }
-            .disabled(isAuditing || isFlushingPending)
 
             if pendingSyncCount > 0 {
-                Button {
-                    Task { await flushPendingSyncs() }
-                } label: {
-                    HStack(spacing: Theme.Spacing.s) {
-                        Text(isFlushingPending ? "正在补抽待更新正文…" : "补抽待更新正文（\(pendingSyncCount) 幕）")
-                        if isFlushingPending {
-                            Spacer(minLength: 0)
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                    }
-                }
-                .disabled(isAuditing || isFlushingPending)
+                AsyncActionRow(
+                    title: "补抽待更新正文（\(pendingSyncCount) 幕）",
+                    busyTitle: "正在补抽待更新正文…",
+                    isBusy: isFlushingPending,
+                    isDisabled: isAuditing || isFlushingPending,
+                    action: startPendingSyncFlush
+                )
             }
 
             if report != nil {
-                Text(summaryText)
-                    .font(Theme.labelSmall)
-                    .foregroundStyle(.secondary)
-
-                if !safeItems.isEmpty {
-                    VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                        Button("一键安全整理（\(safeItems.count) 项）") {
-                            applyCleanup(findings: safeItems, toastMessage: nil)
-                        }
-                        .disabled(isAuditing)
-
-                        Text("仅自动整理过长档案与推进待触发伏笔，不会修改角色认知。")
-                            .font(Theme.metadata)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                if hiddenDismissedCount > 0 {
-                    Button("恢复已忽略项（\(hiddenDismissedCount) 条）") {
-                        restoreDismissed()
-                    }
-                    .font(Theme.labelSmall)
-                }
+                reportSummaryRows(safeItems: safeItems)
             }
         } header: {
             AppSectionHeader(title: "核查与整理")
+        }
+    }
+
+    @ViewBuilder
+    private func reportSummaryRows(safeItems: [MemoryFinding]) -> some View {
+        Text(summaryText)
+            .font(Theme.labelSmall)
+            .foregroundStyle(.secondary)
+
+        if !safeItems.isEmpty {
+            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                Button("一键安全整理（\(safeItems.count) 项）") {
+                    applyCleanup(findings: safeItems, toastMessage: nil)
+                }
+                .disabled(isAuditing)
+
+                Text("仅自动整理过长档案与推进待触发伏笔，不会修改角色认知。")
+                    .font(Theme.metadata)
+                    .foregroundStyle(.secondary)
+            }
+        }
+
+        if hiddenDismissedCount > 0 {
+            Button("恢复已忽略项（\(hiddenDismissedCount) 条）") {
+                restoreDismissed()
+            }
+            .font(Theme.labelSmall)
         }
     }
 
@@ -151,7 +145,7 @@ struct MemoryAuditView: View {
                 )
             } else {
                 ForEach(visible) { finding in
-                    findingRow(finding)
+                    findingCard(finding)
                 }
             }
         } header: {
@@ -159,111 +153,26 @@ struct MemoryAuditView: View {
         }
     }
 
-    private func findingRow(_ finding: MemoryFinding) -> some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.s) {
-            HStack(spacing: Theme.Spacing.s) {
-                StatusPill(
-                    text: severityLabel(finding.severity),
-                    tone: severityTone(finding.severity)
-                )
-                StatusPill(text: kindLabel(finding.kind), tone: .neutral)
-                Spacer(minLength: 0)
-            }
-
-            Text(finding.title)
-                .font(Theme.labelEmphasis)
-                .foregroundStyle(.primary)
-
-            Text(finding.detail)
-                .font(Theme.labelSmall)
-                .foregroundStyle(.secondary)
-
-            if let quote = finding.anchor?.quote, !quote.isEmpty {
-                Text("依据：「\(quote)」")
-                    .font(Theme.metadata)
-                    .foregroundStyle(.secondary)
-            }
-
-            findingActions(for: finding)
-        }
-        .padding(.vertical, Theme.Spacing.xs)
-    }
-
-    @ViewBuilder
-    private func findingActions(for finding: MemoryFinding) -> some View {
+    private func findingCard(_ finding: MemoryFinding) -> some View {
         let workspace = session.narrativeState
-        let entityID = resolvedEntityID(for: finding)
+        let canSync = finding.kind == .staleBelief
+            && workspace.map { WorldViewSupport.canSyncLatestFact(for: finding, workspace: $0) } == true
+        let canCleanBloat = finding.kind == .entityPageBloat
+            && liveState.map { WorldViewSupport.isAutoSafeCleanable(finding, in: $0) } == true
+        let canMarkReady = finding.kind == .overdueThread
+            && liveState?.threads[finding.targetID]?.state == .pending
 
-        HStack(spacing: Theme.Spacing.m) {
-            switch finding.kind {
-            case .staleBelief:
-                if let workspace, WorldViewSupport.canSyncLatestFact(for: finding, workspace: workspace) {
-                    Button("同步事实") {
-                        applyCleanup(findings: [finding], toastMessage: "已同步角色认知")
-                    }
-                    .tint(palette.accent)
-
-                    Button("保留信息差") {
-                        dismissFinding(finding, toast: "已保留角色信息差")
-                    }
-                } else {
-                    Button("确认现状") {
-                        dismissFinding(finding, toast: "已忽略此提示")
-                    }
-                }
-
-                if let entityID {
-                    Spacer(minLength: 0)
-                    Button("查看档案") {
-                        selectedEntityID = entityID
-                    }
-                }
-
-            case .entityPageBloat:
-                if let liveState, WorldViewSupport.isAutoSafeCleanable(finding, in: liveState) {
-                    Button("精简档案") {
-                        applyCleanup(findings: [finding], toastMessage: "已精简档案")
-                    }
-                    .tint(palette.accent)
-                }
-                Button("忽略") {
-                    dismissFinding(finding, toast: "已忽略此提示")
-                }
-                Spacer(minLength: 0)
-                Button("查看档案") {
-                    selectedEntityID = finding.targetID
-                }
-
-            case .overdueThread:
-                if liveState?.threads[finding.targetID]?.state == .pending {
-                    Button("标为可回收") {
-                        applyCleanup(findings: [finding], toastMessage: "已标为可回收")
-                    }
-                    .tint(palette.accent)
-                }
-                Button("忽略") {
-                    dismissFinding(finding, toast: "已忽略此提示")
-                }
-                Spacer(minLength: 0)
-                Button("查看伏笔") {
-                    showingThreads = true
-                }
-
-            case .ungroundedFact:
-                Button("确认保留") {
-                    dismissFinding(finding, toast: "已保留该记录")
-                }
-                if let entityID {
-                    Spacer(minLength: 0)
-                    Button("查看档案") {
-                        selectedEntityID = entityID
-                    }
-                }
-            }
-        }
-        .font(Theme.labelSmall)
-        .buttonStyle(.borderless)
-        .padding(.top, Theme.Spacing.xs)
+        return MemoryFindingCardView(
+            finding: finding,
+            canSyncLatestFact: canSync,
+            canCleanEntityBloat: canCleanBloat,
+            canMarkThreadReady: canMarkReady,
+            entityDetailID: resolvedEntityID(for: finding),
+            onCleanup: { toast in applyCleanup(findings: [finding], toastMessage: toast) },
+            onDismiss: { toast in dismissFinding(finding, toast: toast) },
+            onViewEntity: { id in selectedEntityID = id },
+            onViewThreads: { showingThreads = true }
+        )
     }
 
     private func resolvedEntityID(for finding: MemoryFinding) -> String? {
@@ -296,6 +205,10 @@ struct MemoryAuditView: View {
             guard !Task.isCancelled, !error.isLLMCancellation else { return }
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func startPendingSyncFlush() {
+        Task { await flushPendingSyncs() }
     }
 
     private func flushPendingSyncs() async {
@@ -340,6 +253,136 @@ struct MemoryAuditView: View {
         WorldViewSupport.clearDismissedAuditFindings(for: session.project.id)
         dismissedIDs.removeAll()
         store.toast = "已恢复全部核查项"
+    }
+}
+
+private struct AsyncActionRow: View {
+    let title: String
+    let busyTitle: String
+    let isBusy: Bool
+    let isDisabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Theme.Spacing.s) {
+                Text(isBusy ? busyTitle : title)
+                if isBusy {
+                    Spacer(minLength: 0)
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+        }
+        .disabled(isDisabled)
+    }
+}
+
+private struct MemoryFindingCardView: View {
+    @Environment(\.editorialPalette) private var palette
+
+    let finding: MemoryFinding
+    let canSyncLatestFact: Bool
+    let canCleanEntityBloat: Bool
+    let canMarkThreadReady: Bool
+    let entityDetailID: String?
+    let onCleanup: (String) -> Void
+    let onDismiss: (String) -> Void
+    let onViewEntity: (String) -> Void
+    let onViewThreads: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.s) {
+            HStack(spacing: Theme.Spacing.s) {
+                StatusPill(
+                    text: severityLabel(finding.severity),
+                    tone: severityTone(finding.severity)
+                )
+                StatusPill(text: kindLabel(finding.kind), tone: .neutral)
+                Spacer(minLength: 0)
+            }
+
+            Text(finding.title)
+                .font(Theme.labelEmphasis)
+                .foregroundStyle(.primary)
+
+            Text(finding.detail)
+                .font(Theme.labelSmall)
+                .foregroundStyle(.secondary)
+
+            if let quote = finding.anchor?.quote, !quote.isEmpty {
+                Text("依据：「\(quote)」")
+                    .font(Theme.metadata)
+                    .foregroundStyle(.secondary)
+            }
+
+            actionButtons
+        }
+        .padding(.vertical, Theme.Spacing.xs)
+    }
+
+    private var actionButtons: some View {
+        HStack(spacing: Theme.Spacing.m) {
+            switch finding.kind {
+            case .staleBelief:
+                staleBeliefActions
+            case .entityPageBloat:
+                entityBloatActions
+            case .overdueThread:
+                overdueThreadActions
+            case .ungroundedFact:
+                ungroundedFactActions
+            }
+        }
+        .font(Theme.labelSmall)
+        .buttonStyle(.borderless)
+        .padding(.top, Theme.Spacing.xs)
+    }
+
+    @ViewBuilder
+    private var staleBeliefActions: some View {
+        if canSyncLatestFact {
+            Button("同步事实") { onCleanup("已同步角色认知") }
+                .tint(palette.accent)
+            Button("保留信息差") { onDismiss("已保留角色信息差") }
+        } else {
+            Button("确认现状") { onDismiss("已忽略此提示") }
+        }
+        if let entityDetailID {
+            Spacer(minLength: 0)
+            Button("查看档案") { onViewEntity(entityDetailID) }
+        }
+    }
+
+    @ViewBuilder
+    private var entityBloatActions: some View {
+        if canCleanEntityBloat {
+            Button("精简档案") { onCleanup("已精简档案") }
+                .tint(palette.accent)
+        }
+        Button("忽略") { onDismiss("已忽略此提示") }
+        Spacer(minLength: 0)
+        Button("查看档案") { onViewEntity(finding.targetID) }
+    }
+
+    @ViewBuilder
+    private var overdueThreadActions: some View {
+        if canMarkThreadReady {
+            Button("标为可回收") { onCleanup("已标为可回收") }
+                .tint(palette.accent)
+        }
+        Button("忽略") { onDismiss("已忽略此提示") }
+        Spacer(minLength: 0)
+        Button("查看伏笔") { onViewThreads() }
+    }
+
+    @ViewBuilder
+    private var ungroundedFactActions: some View {
+        Button("确认保留") { onDismiss("已保留该记录") }
+        if let entityDetailID {
+            Spacer(minLength: 0)
+            Button("查看档案") { onViewEntity(entityDetailID) }
+        }
     }
 
     private func severityLabel(_ severity: MemoryIssueSeverity) -> String {

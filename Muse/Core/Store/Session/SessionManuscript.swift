@@ -35,11 +35,8 @@ extension ProjectSession {
         while prefix < minLen, oldUTF16[prefix] == newUTF16[prefix] {
             prefix += 1
         }
-        if prefix > 0, prefix < minLen {
-            let unit = oldUTF16[prefix]
-            if unit >= 0xDC00 && unit <= 0xDFFF {
-                prefix -= 1
-            }
+        if prefix < minLen {
+            prefix = UTF16Boundary.alignBackward(prefix, in: oldUTF16)
         }
 
         var oldEnd = oldLen
@@ -328,4 +325,22 @@ extension ProjectSession {
         scheduleSave()
     }
 
+    // MARK: - 选区改写钩子
+
+    func buildRewritePromptMessages(
+        range: NSRange,
+        selectedText: String,
+        instruction: String,
+        settings: AppSettings
+    ) -> [LLMMessage] {
+        MusePromptBuilder.buildRewritePrompt(
+            manuscript: manuscript,
+            range: range,
+            selection: selectedText,
+            instruction: instruction,
+            settings: settings
+        )
+    }
+
+    func didApplyManuscriptRewrite(range: NSRange, replacement: String) {}
 }

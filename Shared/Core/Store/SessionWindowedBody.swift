@@ -367,11 +367,7 @@ extension ProjectSession {
     private static func utf16Suffix(_ text: String, maxUTF16: Int) -> String {
         let ns = text as NSString
         guard ns.length > maxUTF16 else { return text }
-        var start = ns.length - maxUTF16
-        let unit = ns.character(at: start)
-        if unit >= 0xDC00, unit <= 0xDFFF, start + 1 < ns.length {
-            start += 1
-        }
+        let start = UTF16Boundary.alignForward(ns.length - maxUTF16, in: ns)
         return ns.substring(from: start)
     }
 

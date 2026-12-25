@@ -23,18 +23,26 @@ struct ChapterChunk: Identifiable, Equatable {
 
     var chapterNumber: Int { id }
 
+    private static let chineseChapterPrefixRegex = try! NSRegularExpression(
+        pattern: #"^\s*第\s*[0-9０-９零〇一二三四五六七八九十百千万两]+\s*[章节回幕集话折卷部篇辑]\s*[·•・:：\-—－]?\s*"#
+    )
+    private static let latinChapterPrefixRegex = try! NSRegularExpression(
+        pattern: #"^\s*(?:Chapter|Part|Act|Book|Volume|Episode|Section)\s+[0-9IVXLCDMivxlcdm\-]+\s*[:：\-—]?\s*"#,
+        options: [.caseInsensitive]
+    )
+
     /// 去掉「第十二章」「Chapter 12」等结构前缀后的场景标题，用于位置标注。
     var displayTitle: String {
         var clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        clean = clean.replacingOccurrences(
-            of: #"^\s*第\s*[0-9０-９零〇一二三四五六七八九十百千万两]+\s*[章节回幕集话折卷部篇辑]\s*[·•・:：\-—－]?\s*"#,
-            with: "",
-            options: .regularExpression
+        clean = Self.chineseChapterPrefixRegex.stringByReplacingMatches(
+            in: clean,
+            range: NSRange(clean.startIndex..<clean.endIndex, in: clean),
+            withTemplate: ""
         )
-        clean = clean.replacingOccurrences(
-            of: #"^\s*(?:Chapter|Part|Act|Book|Volume|Episode|Section)\s+[0-9IVXLCDMivxlcdm\-]+\s*[:：\-—]?\s*"#,
-            with: "",
-            options: [.regularExpression, .caseInsensitive]
+        clean = Self.latinChapterPrefixRegex.stringByReplacingMatches(
+            in: clean,
+            range: NSRange(clean.startIndex..<clean.endIndex, in: clean),
+            withTemplate: ""
         )
         clean = clean.trimmingCharacters(in: .whitespacesAndNewlines)
         if clean.isEmpty {
@@ -311,13 +319,7 @@ struct ManuscriptRecallIndex: @unchecked Sendable {
         let clamped = max(0, min(limitUTF16, ns.length))
         guard clamped > 0 else { return "" }
         guard clamped < ns.length else { return manuscript }
-        var safeEnd = clamped
-        if safeEnd < ns.length {
-            let unit = ns.character(at: safeEnd)
-            if unit >= 0xDC00 && unit <= 0xDFFF, safeEnd > 0 {
-                safeEnd -= 1
-            }
-        }
+        let safeEnd = UTF16Boundary.alignBackward(clamped, in: ns)
         return ns.substring(to: safeEnd)
     }
 

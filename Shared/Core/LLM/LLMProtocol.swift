@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// 发送给 LLM 的消息结构。与 `ChatMessage` 区分：`ChatMessage` 为 UI 层
 /// 编辑实体（包含多分支），此处仅包含实际发送所需的 role 与 content。
@@ -392,12 +393,7 @@ enum LLMTokenUsage {
         }
     }
 
-    private final class CacheStatsBox: @unchecked Sendable {
-        let lock = NSLock()
-        var stats = CacheStats()
-    }
-
-    private static let cacheBox = CacheStatsBox()
+    private static let cacheStats = OSAllocatedUnfairLock(initialState: CacheStats())
 
     static func recordCacheObservation(
         provider: String,
@@ -407,20 +403,18 @@ enum LLMTokenUsage {
         guard promptTokens > 0 || cachedTokens > 0 else { return }
         let safePrompt = max(0, promptTokens)
         let safeCached = safePrompt > 0 ? min(safePrompt, max(0, cachedTokens)) : max(0, cachedTokens)
-        cacheBox.lock.lock()
-        cacheBox.stats.requestsWithUsage += 1
-        cacheBox.stats.totalPromptTokens += safePrompt
-        cacheBox.stats.totalCachedPromptTokens += safeCached
-        cacheBox.stats.lastProvider = provider
-        cacheBox.stats.lastPromptTokens = safePrompt
-        cacheBox.stats.lastCachedTokens = safeCached
-        cacheBox.lock.unlock()
+        cacheStats.withLock { stats in
+            stats.requestsWithUsage += 1
+            stats.totalPromptTokens += safePrompt
+            stats.totalCachedPromptTokens += safeCached
+            stats.lastProvider = provider
+            stats.lastPromptTokens = safePrompt
+            stats.lastCachedTokens = safeCached
+        }
     }
 
     static func currentCacheStats() -> CacheStats {
-        cacheBox.lock.lock()
-        defer { cacheBox.lock.unlock() }
-        return cacheBox.stats
+        cacheStats.withLock { $0 }
     }
     /// 优先采用服务端返回的 `usage` 拆分量；若仅返回一侧或未返回（如部分流式网关或中途停止），
     /// 则在已产生有效输出时按 `TokenEstimator` 补齐缺失侧，返回结构化 `LLMUsageRecord`。

@@ -1,0 +1,183 @@
+import Foundation
+import NaturalLanguage
+
+/// 共享中文分词内核：统一 CJK 判定、基础停用词、单字碎片 Bigram 与回退切分。
+enum CJKTokenizerCore {
+
+    /// 高频单字虚词与常见小说双字泛连接词，供 Trama 与 Muse 检索共用。
+    static let baseStopTokens: Set<String> = [
+        "的", "了", "在", "是", "我", "你", "他", "她", "它", "们", "这", "那", "有", "和", "与", "就",
+        "都", "也", "很", "吗", "呢", "吧", "啊", "呀", "哦", "嗯", "着", "过", "把", "被", "从", "到",
+        "对", "为", "不", "没", "说", "道", "看", "去", "来", "要", "会", "能", "可", "以", "个", "一",
+        "一个", "没有", "自己", "他们", "她们", "我们", "你们", "什么", "已经", "突然", "时候", "知道",
+        "怎么", "说道", "微微", "不禁", "顿时", "这样", "那样", "还是", "只是", "可是", "但是", "因为",
+        "所以", "如果", "虽然", "然后", "现在", "觉得", "看着", "听到", "一下", "一点", "一些", "这里",
+        "那里", "这个", "那个", "起来", "下去", "出来", "进来", "回去", "过去", "过来", "似乎", "仿佛",
+    ]
+
+    /// 中文友好分词：`NLTokenizer(.word)` 简体锁定 + 相邻碎片单字 Bigram + 中英/中数混排保留。
+    static func tokenize(
+        _ text: String,
+        stopTokens: Set<String> = baseStopTokens,
+        leadingTokens: [String] = []
+    ) -> [String] {
+        guard !text.isEmpty else { return [] }
+        var tokens = leadingTokens
+
+        let tokenizer = NLTokenizer(unit: .word)
+        if containsCJK(text) {
+            tokenizer.setLanguage(.simplifiedChinese)
+        }
+        tokenizer.string = text
+
+        var singleCJKRun: [Character] = []
+        var lastSingleEnd: String.Index?
+
+        func flushSingleCJKRun() {
+            appendBigrams(from: singleCJKRun, stopTokens: stopTokens, into: &tokens)
+            singleCJKRun.removeAll(keepingCapacity: true)
+            lastSingleEnd = nil
+        }
+
+        tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
+            let raw = String(text[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty else { return true }
+            let chars = Array(raw.lowercased())
+            let cjkChars = chars.filter(isCJK)
+            let asciiChars = chars.filter(isASCIIWordChar)
+
+            if !cjkChars.isEmpty && !asciiChars.isEmpty {
+                flushSingleCJKRun()
+                appendMixedToken(chars: chars, cjkChars: cjkChars, asciiChars: asciiChars, stopTokens: stopTokens, into: &tokens)
+            } else if !cjkChars.isEmpty {
+                if cjkChars.count >= 2 {
+                    flushSingleCJKRun()
+                    appendIfAllowed(String(cjkChars), stopTokens: stopTokens, into: &tokens)
+                } else {
+                    let ch = cjkChars[0]
+                    if lastSingleEnd == range.lowerBound {
+                        singleCJKRun.append(ch)
+                    } else {
+                        flushSingleCJKRun()
+                        singleCJKRun = [ch]
+                    }
+                    lastSingleEnd = range.upperBound
+                    appendIfAllowed(String(ch), stopTokens: stopTokens, into: &tokens)
+                }
+            } else if !asciiChars.isEmpty {
+                flushSingleCJKRun()
+                appendASCIIIfSignificant(asciiChars, into: &tokens)
+            } else {
+                flushSingleCJKRun()
+            }
+            return true
+        }
+        flushSingleCJKRun()
+
+        return tokens.isEmpty ? fallbackBigramTokens(text, stopTokens: stopTokens) : tokens
+    }
+
+    static func fallbackBigramTokens(
+        _ text: String,
+        stopTokens: Set<String> = baseStopTokens
+    ) -> [String] {
+        var tokens: [String] = []
+        var asciiChars: [Character] = []
+        var cjkRun: [Character] = []
+
+        func flushASCII() {
+            appendASCIIIfSignificant(asciiChars, lowercased: true, into: &tokens)
+            asciiChars.removeAll(keepingCapacity: true)
+        }
+
+        func flushCJK() {
+            if cjkRun.count == 1 {
+                appendIfAllowed(String(cjkRun[0]), stopTokens: stopTokens, into: &tokens)
+            } else {
+                appendBigrams(from: cjkRun, stopTokens: stopTokens, into: &tokens)
+            }
+            cjkRun.removeAll(keepingCapacity: true)
+        }
+
+        for ch in text {
+            if isASCIIWordChar(ch) {
+                flushCJK()
+                asciiChars.append(ch)
+            } else if isCJK(ch) {
+                flushASCII()
+                cjkRun.append(ch)
+            } else {
+                flushASCII()
+                flushCJK()
+            }
+        }
+        flushASCII()
+        flushCJK()
+        return tokens
+    }
+
+    static func containsCJK(_ text: String) -> Bool {
+        text.contains(where: isCJK)
+    }
+
+    static func isCJK(_ ch: Character) -> Bool {
+        guard let value = ch.unicodeScalars.first?.value else { return false }
+        return (0x4E00...0x9FFF).contains(value) || (0x3400...0x4DBF).contains(value)
+    }
+
+    // MARK: - 内部切分辅助
+
+    private static func isASCIIWordChar(_ ch: Character) -> Bool {
+        ch.isASCII && (ch.isLetter || ch.isNumber)
+    }
+
+    private static func appendIfAllowed(
+        _ token: String,
+        stopTokens: Set<String>,
+        into tokens: inout [String]
+    ) {
+        if !stopTokens.contains(token) {
+            tokens.append(token)
+        }
+    }
+
+    private static func appendASCIIIfSignificant(
+        _ chars: [Character],
+        lowercased: Bool = false,
+        into tokens: inout [String]
+    ) {
+        guard !chars.isEmpty else { return }
+        if chars.count >= 2 || chars.contains(where: \.isNumber) {
+            let word = String(chars)
+            tokens.append(lowercased ? word.lowercased() : word)
+        }
+    }
+
+    private static func appendBigrams(
+        from run: [Character],
+        stopTokens: Set<String>,
+        into tokens: inout [String]
+    ) {
+        guard run.count >= 2 else { return }
+        for index in 0..<(run.count - 1) {
+            let pair = String([run[index], run[index + 1]])
+            appendIfAllowed(pair, stopTokens: stopTokens, into: &tokens)
+        }
+    }
+
+    private static func appendMixedToken(
+        chars: [Character],
+        cjkChars: [Character],
+        asciiChars: [Character],
+        stopTokens: Set<String>,
+        into tokens: inout [String]
+    ) {
+        // 中英/中数混排（如“第3章”“A区”“S级”）：保留完整混排词、ASCII 与 CJK 片段。
+        let compact = String(chars.filter { isCJK($0) || isASCIIWordChar($0) })
+        if compact.count >= 2 {
+            tokens.append(compact)
+        }
+        appendASCIIIfSignificant(asciiChars, into: &tokens)
+        appendIfAllowed(String(cjkChars), stopTokens: stopTokens, into: &tokens)
+    }
+}

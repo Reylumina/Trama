@@ -194,119 +194,33 @@ final class OpenAICompatibleClient: LLMClient {
             && fields.contains { lower.contains($0) }
     }
 
-    private func consumeStream(
-        _ bytes: URLSession.AsyncBytes,
-        request: LLMRequest,
-        startsInsideThink: Bool,
-        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
-    ) async throws {
-        var finishReason: String?
-        var emittedAnything = false
-        var sawDone = false
-        var undecodableLines = 0
-        var reportedPromptTokens = 0
-        var reportedCachedTokens = 0
-        var reportedCompletionTokens = 0
-        var reportedTotalTokens = 0
-        var accumulatedOutput = ""
-        var accumulatedReasoning = ""
-        var emittedToolCalls: [LLMToolCall] = []
-        defer {
-            if reportedPromptTokens > 0 || reportedCachedTokens > 0 {
-                LLMTokenUsage.recordCacheObservation(
-                    provider: provider.kind.rawValue,
-                    promptTokens: reportedPromptTokens,
-                    cachedTokens: reportedCachedTokens
-                )
-            }
-            let record = LLMTokenUsage.resolveRecord(
-                reportedPrompt: reportedPromptTokens,
-                reportedCompletion: reportedCompletionTokens,
-                reportedTotal: reportedTotalTokens,
-                reportedCached: reportedCachedTokens,
-                request: request,
-                outputText: accumulatedOutput,
-                reasoningText: accumulatedReasoning,
-                toolCalls: emittedToolCalls,
-                emittedAnything: emittedAnything
-                    || reportedTotalTokens > 0
-                    || reportedPromptTokens > 0
-                    || reportedCompletionTokens > 0
-            )
-            if record.totalTokens > 0 {
-                onUsage?(record)
+    private struct ToolCallAccumulator {
+        private var pending: [Int: (id: String, name: String, arguments: String)] = [:]
+        private var maxIndex = -1
+
+        mutating func append(_ deltas: [StreamChunk.Choice.Delta.ToolCallDelta]) {
+            for tc in deltas {
+                let isArgumentsOnly = (tc.id?.isEmpty ?? true) && (tc.function?.name?.isEmpty ?? true)
+                let idx: Int
+                if let explicit = tc.index {
+                    idx = explicit
+                } else if isArgumentsOnly, maxIndex >= 0 {
+                    idx = maxIndex
+                } else {
+                    idx = maxIndex + 1
+                }
+                maxIndex = max(maxIndex, idx)
+                var current = pending[idx] ?? (id: "", name: "", arguments: "")
+                if let id = tc.id, !id.isEmpty { current.id = id }
+                if let name = tc.function?.name, !name.isEmpty { current.name = name }
+                if let args = tc.function?.arguments, !args.isEmpty { current.arguments += args }
+                pending[idx] = current
             }
         }
-        // 记录接收到的原始 SSE 行数据。在判定「空响应」时附带输出，
-        // 便于区分鉴权失效、参数错误或模型名称不匹配等问题。
-        var rawLog: [String] = []
-        // 单条数据流复用同一个解码器实例，避免为每个 chunk 重复创建 JSONDecoder。
-        let chunkDecoder = JSONDecoder()
-        var splitter = ThinkTagStreamSplitter(startsInsideThink: startsInsideThink)
-        var pendingToolCalls: [Int: (id: String, name: String, arguments: String)] = [:]
-        var maxToolIndex = -1
 
-        for try await line in bytes.lines {
-            if Task.isCancelled {
-                continuation.finish(throwing: LLMError.cancelled)
-                return
-            }
-            if rawLog.count < 40, !line.isEmpty {
-                rawLog.append(line)
-            }
-            guard line.hasPrefix("data:") else { continue }
-            let payload = line
-                .dropFirst("data:".count)
-                .trimmingCharacters(in: .whitespaces)
-
-            if payload == "[DONE]" {
-                sawDone = true
-                break
-            }
-            if payload.isEmpty { continue }
-
-            guard let data = payload.data(using: .utf8) else { continue }
-            // 在长时间流式处理中限制临时对象的作用域，利用 autoreleasepool
-            // 及时释放单行内存，防止大量行数据累积导致内存峰值过高。
-            guard let chunk = autoreleasepool(invoking: {
-                try? chunkDecoder.decode(StreamChunk.self, from: data)
-            }) else {
-                undecodableLines += 1
-                continue
-            }
-            try handleChunk(
-                chunk,
-                splitter: &splitter,
-                continuation: continuation,
-                finishReason: &finishReason,
-                emittedAnything: &emittedAnything,
-                pendingToolCalls: &pendingToolCalls,
-                maxToolIndex: &maxToolIndex,
-                reportedPromptTokens: &reportedPromptTokens,
-                reportedCachedTokens: &reportedCachedTokens,
-                reportedCompletionTokens: &reportedCompletionTokens,
-                reportedTotalTokens: &reportedTotalTokens,
-                accumulatedOutput: &accumulatedOutput,
-                accumulatedReasoning: &accumulatedReasoning
-            )
-        }
-
-        for event in splitter.finish() {
-            emittedAnything = true
-            switch event {
-            case .delta(let delta):
-                accumulatedOutput += delta
-            case .reasoning(let delta):
-                accumulatedReasoning += delta
-            case .toolCalls, .finished:
-                break
-            }
-            continuation.yield(event)
-        }
-
-        if !pendingToolCalls.isEmpty {
-            let calls: [LLMToolCall] = pendingToolCalls.keys.sorted().compactMap { idx in
-                guard let builder = pendingToolCalls[idx] else { return nil }
+        func finalizedCalls() -> [LLMToolCall] {
+            pending.keys.sorted().compactMap { idx in
+                guard let builder = pending[idx] else { return nil }
                 let cleanName = builder.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !cleanName.isEmpty else { return nil }
                 let callID = builder.id.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -317,138 +231,111 @@ final class OpenAICompatibleClient: LLMClient {
                     arguments: rawArgs.isEmpty ? "{}" : builder.arguments
                 )
             }
-            if !calls.isEmpty {
-                emittedAnything = true
-                emittedToolCalls = calls
-                continuation.yield(.toolCalls(calls))
+        }
+    }
+
+    private func consumeStream(
+        _ bytes: URLSession.AsyncBytes,
+        request: LLMRequest,
+        startsInsideThink: Bool,
+        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
+    ) async throws {
+        var collector = LLMStreamCollector(startsInsideThink: startsInsideThink)
+        var toolCalls = ToolCallAccumulator()
+        defer {
+            collector.reportUsageIfNeeded(
+                providerKind: provider.kind.rawValue,
+                request: request,
+                onUsage: onUsage
+            )
+        }
+        // 单条数据流复用同一个解码器实例，避免为每个 chunk 重复创建 JSONDecoder。
+        let chunkDecoder = JSONDecoder()
+
+        for try await line in bytes.lines {
+            if Task.isCancelled {
+                continuation.finish(throwing: LLMError.cancelled)
+                return
             }
-        }
-
-        if emittedAnything, undecodableLines > 0, finishReason == nil, !sawDone {
-            throw LLMError.streamError(
-                detail: "流中有 \(undecodableLines) 行无法解析，且未收到结束标记；本次回复可能不完整。"
-            )
-        }
-
-        if !emittedAnything {
-            let detail = rawLog.joined(separator: " / ")
-            continuation.finish(
-                throwing: LLMError.emptyResponse(
-                    detail: detail.isEmpty ? "（连接建立但没有收到任何 SSE 行）" : detail
+            collector.recordRawLine(line)
+            switch LLMHTTPTransport.parseSSELine(line) {
+            case .ignore:
+                continue
+            case .done:
+                collector.sawDone = true
+                break
+            case .payload(let payload):
+                guard let data = payload.data(using: .utf8) else { continue }
+                // 在长时间流式处理中限制临时对象的作用域，及时释放单行内存。
+                guard let chunk = autoreleasepool(invoking: {
+                    try? chunkDecoder.decode(StreamChunk.self, from: data)
+                }) else {
+                    collector.noteUndecodableLine()
+                    continue
+                }
+                try handleChunk(
+                    chunk,
+                    collector: &collector,
+                    toolCalls: &toolCalls,
+                    continuation: continuation
                 )
-            )
-            return
+            }
+            if collector.sawDone { break }
         }
-        continuation.yield(.finished(reason: finishReason))
-        continuation.finish()
+
+        try collector.finishStream(
+            continuation: continuation,
+            pendingToolCalls: toolCalls.finalizedCalls()
+        )
     }
 
     private func handleChunk(
         _ chunk: StreamChunk,
-        splitter: inout ThinkTagStreamSplitter,
-        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation,
-        finishReason: inout String?,
-        emittedAnything: inout Bool,
-        pendingToolCalls: inout [Int: (id: String, name: String, arguments: String)],
-        maxToolIndex: inout Int,
-        reportedPromptTokens: inout Int,
-        reportedCachedTokens: inout Int,
-        reportedCompletionTokens: inout Int,
-        reportedTotalTokens: inout Int,
-        accumulatedOutput: inout String,
-        accumulatedReasoning: inout String
+        collector: inout LLMStreamCollector,
+        toolCalls: inout ToolCallAccumulator,
+        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) throws {
-        // 状态码 200 的流式响应中亦可能下发错误信息（如限流、内容审核、上下文溢出），
-        // 必须捕获处理，防止不完整正文被误判为正常结束。
+        // 状态码 200 的流式响应中亦可能下发错误信息，须捕获防止不完整正文被误判为正常结束。
         if let streamError = chunk.error {
             throw LLMError.streamError(detail: streamError.detail)
         }
 
         if let usage = chunk.usage ?? chunk.response?.usage {
-            if let p = usage.resolvedPromptTokens, p > 0 {
-                reportedPromptTokens = p
-            }
-            if let cached = usage.resolvedCachedTokens, cached > 0 {
-                reportedCachedTokens = max(reportedCachedTokens, cached)
-            }
-            if let c = usage.resolvedCompletionTokens, c > 0 {
-                reportedCompletionTokens = c
-            }
-            if let t = usage.resolvedTotalTokens, t > 0 {
-                reportedTotalTokens = t
-            }
+            collector.noteUsage(
+                prompt: usage.resolvedPromptTokens,
+                completion: usage.resolvedCompletionTokens,
+                total: usage.resolvedTotalTokens,
+                cached: usage.resolvedCachedTokens
+            )
         }
 
         if let choice = chunk.choices?.first {
-            if finishReason == nil,
+            if collector.finishReason == nil,
                let rawReason = choice.finish_reason ?? choice.delta?.stop_reason ?? chunk.stop_reason,
                !rawReason.isEmpty {
-                finishReason = rawReason
+                collector.finishReason = rawReason
             }
             let delta = choice.delta
-            let content = delta?.contentText ?? chunk.contentText
-            let reasoning = delta?.reasoningText ?? chunk.reasoningText
-
-            if let reasoning, !reasoning.isEmpty {
-                emittedAnything = true
-                accumulatedReasoning += reasoning
-                continuation.yield(.reasoning(reasoning))
+            if let reasoning = delta?.reasoningText ?? chunk.reasoningText {
+                collector.emitReasoning(reasoning, continuation: continuation)
             }
             if let toolDeltas = delta?.tool_calls, !toolDeltas.isEmpty {
-                emittedAnything = true
-                for tc in toolDeltas {
-                    let isArgumentsOnly = (tc.id?.isEmpty ?? true) && (tc.function?.name?.isEmpty ?? true)
-                    let idx: Int
-                    if let explicit = tc.index {
-                        idx = explicit
-                    } else if isArgumentsOnly, maxToolIndex >= 0 {
-                        idx = maxToolIndex
-                    } else {
-                        idx = maxToolIndex + 1
-                    }
-                    maxToolIndex = max(maxToolIndex, idx)
-                    var current = pendingToolCalls[idx] ?? (id: "", name: "", arguments: "")
-                    if let id = tc.id, !id.isEmpty { current.id = id }
-                    if let name = tc.function?.name, !name.isEmpty { current.name = name }
-                    if let args = tc.function?.arguments, !args.isEmpty { current.arguments += args }
-                    pendingToolCalls[idx] = current
-                }
+                collector.noteEmitted()
+                toolCalls.append(toolDeltas)
             }
-            if let content, !content.isEmpty {
-                emittedAnything = true
-                for event in splitter.push(content) {
-                    switch event {
-                    case .delta(let deltaText):
-                        accumulatedOutput += deltaText
-                    case .reasoning(let deltaReasoning):
-                        accumulatedReasoning += deltaReasoning
-                    case .toolCalls, .finished:
-                        break
-                    }
-                    continuation.yield(event)
-                }
+            if let content = delta?.contentText ?? chunk.contentText {
+                collector.emitProse(content, continuation: continuation)
             }
             return
         }
 
-        if finishReason == nil { finishReason = chunk.stop_reason }
+        if collector.finishReason == nil {
+            collector.finishReason = chunk.stop_reason
+        }
         if let content = chunk.contentText, !content.isEmpty {
-            emittedAnything = true
-            for event in splitter.push(content) {
-                switch event {
-                case .delta(let deltaText):
-                    accumulatedOutput += deltaText
-                case .reasoning(let deltaReasoning):
-                    accumulatedReasoning += deltaReasoning
-                case .toolCalls, .finished:
-                    break
-                }
-                continuation.yield(event)
-            }
-        } else if let reasoning = chunk.reasoningText, !reasoning.isEmpty {
-            emittedAnything = true
-            accumulatedReasoning += reasoning
-            continuation.yield(.reasoning(reasoning))
+            collector.emitProse(content, continuation: continuation)
+        } else if let reasoning = chunk.reasoningText {
+            collector.emitReasoning(reasoning, continuation: continuation)
         }
     }
 

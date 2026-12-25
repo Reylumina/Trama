@@ -63,20 +63,6 @@ enum MusePromptBuilder {
     private static let toolRecallCapTokens = 3_200
     private static let fallbackRecallCapTokens = 12_000
 
-    private static let toolInstruction = """
-    【只读工具使用说明｜最多 \(MuseRecallTools.maxStepsPerTurn) 轮】
-    正文工具只读取续写锚点之前的正文；对话恢复工具用于核对已被折叠的早期步骤：
-    1. 定位用 \(MuseRecallTools.searchManuscriptName)(query, regex?, case_sensitive?, chapter?, expand?)：精确优先，默认精确字面匹配，空格分隔多词要求同段共现；精确零命中会自动从限定章扩大到全书，再降级为 BM25F 与短语词法检索。默认最多 8 条，expand=true 展开至 16 条。
-    2. 精读用 \(MuseRecallTools.readManuscriptName)(paragraph?, before?, after?, chapter?, start_paragraph?, max_paragraphs?)：用 paragraph 围绕命中段连续读取，或用 chapter 从章首/指定段号整章读取；只按整段边界截断，已展示段落自动折叠不重复输出。
-    3. 回看用 \(MuseRecallTools.restoreTurnName)(step_range)：仅当需要核对已被 ReFold 折叠的早期对话步骤时，按步骤编号或闭区间无损复原原文，结果直接追加于上下文末尾。
-    4. 命中后必须用 \(MuseRecallTools.readManuscriptName) 拉取连续原文，不得仅凭检索摘要猜测情节、人物与细节。可在同一轮并行发起多个互不依赖的调用，最多 \(MuseRecallTools.maxStepsPerTurn) 轮；无需检索时直接写作，完成后不要复述工具原始输出。
-    """
-
-    private static let fallbackInstruction = """
-    【长文保底召回说明】
-    本轮未启用原生工具。以上章节目录、完整段落召回与当前正文尾段已按预算装配；若未命中需要的前情，依靠已有召回与尾段保持连贯，不得编造未提供的事实。
-    """
-
     // MARK: - 入口
 
     static func prepare(_ snapshot: MusePromptSnapshot) -> MusePreparedPrompt {
@@ -89,65 +75,36 @@ enum MusePromptBuilder {
         }
     }
 
+    private struct ActionContext {
+        let history: [LLMMessage]
+        let userInstruction: String?
+        let continuationFragment: String?
+    }
+
+    private struct WorkspaceAssembly {
+        let text: String
+        let sourceIds: [String]
+        let tools: [LLMToolDefinition]
+        let toolIndex: ManuscriptRecallIndex?
+        let recallBudgetTokens: Int
+        let recallPassageCount: Int
+        let deliveredParagraphNumbers: Set<Int>
+    }
+
     private static func build(
         _ snapshot: MusePromptSnapshot,
         checkpoint: () throws -> Void
     ) rethrows -> MusePreparedPrompt {
         try checkpoint()
         let budget = max(1, snapshot.inputBudget)
-        let reasoningPolicy = snapshot.settings.reasoningContextPolicy
-
-        var historyMessages: [LLMMessage]
-        let userInstruction: String?
-        var continuationFragment: String?
-
-        switch snapshot.action {
-        case .send(let instruction):
-            historyMessages = PromptComposer.llmMessages(
-                from: snapshot.messages,
-                reasoningPolicy: reasoningPolicy
-            )
-            userInstruction = instruction
-        case .continueWriting:
-            if let last = snapshot.messages.last,
-               last.role == .assistant,
-               last.contextMode == .normal {
-                historyMessages = PromptComposer.llmMessages(
-                    from: Array(snapshot.messages.dropLast()),
-                    reasoningPolicy: reasoningPolicy
-                )
-                continuationFragment = last.content
-                userInstruction = nil
-            } else {
-                historyMessages = PromptComposer.llmMessages(
-                    from: snapshot.messages,
-                    reasoningPolicy: reasoningPolicy
-                )
-                userInstruction = PromptLibrary.continueLatestBubbleInstruction
-            }
-        case .regenerate(let index):
-            let prefix = index > 0
-                ? Array(snapshot.messages[..<min(index, snapshot.messages.count)])
-                : []
-            var regenHistory = PromptComposer.llmMessages(
-                from: prefix,
-                reasoningPolicy: reasoningPolicy
-            )
-            var extractedInstruction: String?
-            if let last = regenHistory.last, last.role == "assistant" {
-                regenHistory.removeLast()
-                continuationFragment = last.content
-            } else if let last = regenHistory.last, last.role == "user" {
-                regenHistory.removeLast()
-                extractedInstruction = last.content
-            }
-            historyMessages = regenHistory
-            userInstruction = extractedInstruction
-        }
+        let actionContext = extractActionContext(
+            from: snapshot,
+            reasoningPolicy: snapshot.settings.reasoningContextPolicy
+        )
         try checkpoint()
 
         let staticPrefix = staticSystemPrefix(settings: snapshot.settings)
-        let cleanInstruction = userInstruction?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanInstruction = actionContext.userInstruction?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let usesResponsesAPI = snapshot.settings.activeProvider?.kind == .openAICompatible
             && snapshot.settings.activeProvider?.effectiveWireProtocol == .responses
         let tailAnchorRaw = tailPresetAnchor(settings: snapshot.settings)
@@ -161,189 +118,49 @@ enum MusePromptBuilder {
         )
         let rawTailLimit = max(256, snapshot.bodyPromptTailCodePoints)
         let rawTail = PromptComposer.codePointTail(causalPrefix, limit: rawTailLimit)
-
-        let explicitTail: String?
-        if case .tail(let count) = snapshot.explicitBodyRange {
-            explicitTail = PromptComposer.codePointTail(causalPrefix, limit: max(1, count))
-        } else if case .anchorPrefix(let count) = snapshot.explicitBodyRange {
-            explicitTail = PromptComposer.codePointTail(causalPrefix, limit: max(1, count))
-        } else {
-            explicitTail = nil
-        }
-
+        let explicitTail = resolveExplicitTail(
+            for: snapshot.explicitBodyRange,
+            causalPrefix: causalPrefix
+        )
         let providerSupportsTools = MuseRecallTools.supportsNativeTools(
             provider: snapshot.settings.activeProvider
         )
         let toolsRequested = snapshot.enableReadOnlyTools ?? snapshot.settings.enableRecallTools
         let enableTools = toolsRequested && providerSupportsTools && snapshot.streamingEnabled
-        let isWholeMode = explicitTail != nil
-            || snapshot.bodyPromptSendWhole
-            || causalPrefix.unicodeScalars.count <= rawTailLimit
-
-        let mode: MusePromptMode
-        if isWholeMode {
-            mode = .wholeManuscript
-        } else if enableTools {
-            mode = .longTool
-        } else {
-            mode = .longFallback
-        }
+        let mode = resolvePromptMode(
+            snapshot: snapshot,
+            causalPrefix: causalPrefix,
+            rawTailLimit: rawTailLimit,
+            explicitTail: explicitTail,
+            enableTools: enableTools
+        )
         try checkpoint()
 
-        var tailWorkspace = ""
-        var tools: [LLMToolDefinition] = []
-        var sourceIds: [String] = []
-        var recallBudgetTokens = 0
-        var recallPassageCount = 0
-        var toolIndex: ManuscriptRecallIndex? = nil
-        var deliveredParagraphNumbers = Set<Int>()
-
+        let workspace: WorkspaceAssembly
         if mode == .wholeManuscript {
-            let bodyText = explicitTail ?? causalPrefix
-            let rangeLabel: String
-            if let explicitTail {
-                rangeLabel = "末尾 \(explicitTail.unicodeScalars.count) 字（截至续写锚点）"
-                sourceIds.append("body:trimmed")
-            } else if snapshot.continuationAnchor != nil {
-                rangeLabel = "全文（截至续写锚点）"
-            } else {
-                rangeLabel = "全文"
-            }
-            var sections: [String] = []
-            if !bodyText.isEmpty {
-                sections.append(PromptLibrary.render(PromptLibrary.authoritativeBodyTemplate, [
-                    "范围": rangeLabel,
-                    "正文": bodyText,
-                ]))
-            }
-            if let inlineTailAnchor {
-                sections.append(inlineTailAnchor)
-            }
-            tailWorkspace = sections.joined(separator: "\n\n")
-            sourceIds.insert("body:authoritative", at: 0)
+            workspace = buildWholeManuscriptWorkspace(
+                causalPrefix: causalPrefix,
+                explicitTail: explicitTail,
+                continuationAnchor: snapshot.continuationAnchor,
+                inlineTailAnchor: inlineTailAnchor
+            )
         } else {
-            let index: ManuscriptRecallIndex
-            if let recallIndexCache = snapshot.recallIndexCache {
-                index = recallIndexCache.index(
-                    manuscript: snapshot.manuscript,
-                    continuationAnchor: snapshot.continuationAnchor
-                )
-            } else {
-                index = ManuscriptRecallIndex(causalPrefix: causalPrefix)
-            }
-            let reservedBeforeWorkspace = estimateStatic(
-                prefix: staticPrefix,
-                instruction: cleanInstruction,
-                continuationFragment: continuationFragment
-            ) + (ephemeralTailInstruction.map { TokenEstimator.estimate($0) } ?? 0)
-            let historyReserve = min(max(600, budget * 20 / 100), 8_000)
-            let baseAvailable = max(0, budget - reservedBeforeWorkspace - historyReserve)
-
-            let tocRaw = index.tableOfContents(maxChapters: 160)
-            let tocBudget = min(
-                TokenEstimator.estimate(tocRaw),
-                max(120, min(budget * 8 / 100, max(120, baseAvailable / 4)))
+            workspace = buildRecallWorkspace(
+                snapshot: snapshot,
+                causalPrefix: causalPrefix,
+                rawTail: rawTail,
+                staticPrefix: staticPrefix,
+                cleanInstruction: cleanInstruction,
+                continuationFragment: actionContext.continuationFragment,
+                inlineTailAnchor: inlineTailAnchor,
+                ephemeralTailInstruction: ephemeralTailInstruction,
+                enableTools: enableTools,
+                budget: budget
             )
-            let toc = trimLines(tocRaw, maxTokens: tocBudget)
-            let tocTokens = TokenEstimator.estimate(toc)
-            let inlineAnchorTokens = inlineTailAnchor.map { TokenEstimator.estimate($0) } ?? 0
-            let instructionText = enableTools ? toolInstruction : fallbackInstruction
-            let instructionTokens = TokenEstimator.estimate(instructionText)
-            let dynamicAvailable = max(0, baseAvailable - tocTokens - inlineAnchorTokens - instructionTokens)
-            let rawTailTokens = TokenEstimator.estimate(rawTail)
-            let tailTarget = min(rawTailTokens, dynamicAvailable)
-            let recallCap = enableTools ? Self.toolRecallCapTokens : Self.fallbackRecallCapTokens
-            let recallTarget = min(recallCap, max(0, dynamicAvailable - tailTarget))
-            if enableTools {
-                tools = MuseRecallTools.definitions
-                toolIndex = index
-            }
-            recallBudgetTokens = recallTarget
-
-            let recallQuery = buildRecallQuery(
-                instruction: cleanInstruction,
-                continuationFragment: continuationFragment,
-                tailText: rawTail
-            )
-            var tailText = tailTarget > 0
-                ? TokenEstimator.trimTail(rawTail, toTokens: tailTarget)
-                : ""
-            let passages: [RecalledPassage]
-            if recallTarget > 0, !recallQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                passages = index.recallCompletePassages(
-                    query: recallQuery,
-                    tailText: tailText,
-                    causalLimit: nil,
-                    tokenBudget: recallTarget,
-                    highConfidenceOnly: enableTools
-                )
-            } else {
-                passages = []
-            }
-            recallPassageCount = passages.count
-
-            let formattedPassages = formatRecalledPassages(passages, enableTools: enableTools)
-            let recallSection: String
-            if enableTools {
-                if passages.isEmpty {
-                    recallSection = ""
-                } else {
-                    recallSection = "【首轮高关联完整段落预检｜按需继续精读】\n\n" + formattedPassages
-                }
-            } else if passages.isEmpty {
-                recallSection = "【高预算段落级完整召回｜连续原文块】\n\n未命中明显的完整召回段落；请以章节目录与当前正文尾段为准。"
-            } else {
-                recallSection = "【高预算段落级完整召回｜连续原文块】\n\n" + formattedPassages
-            }
-            if !passages.isEmpty {
-                for passage in passages {
-                    deliveredParagraphNumbers.formUnion(
-                        passage.startParagraph...passage.endParagraph
-                    )
-                }
-            }
-
-            func composeWorkspace(tailText: String) -> String {
-                var sections: [String] = []
-                if !toc.isEmpty { sections.append(toc) }
-                if !recallSection.isEmpty { sections.append(recallSection) }
-                if !tailText.isEmpty {
-                    sections.append("【当前正文尾段｜用于直接衔接】\n\(tailText)")
-                }
-                if let inlineTailAnchor { sections.append(inlineTailAnchor) }
-                sections.append(instructionText)
-                return sections.joined(separator: "\n\n")
-            }
-
-            tailWorkspace = composeWorkspace(tailText: tailText)
-            if TokenEstimator.estimate(tailWorkspace) > baseAvailable, !tailText.isEmpty {
-                let excess = TokenEstimator.estimate(tailWorkspace) - baseAvailable
-                let reducedTailTokens = max(0, TokenEstimator.estimate(tailText) - excess)
-                tailText = reducedTailTokens > 0
-                    ? TokenEstimator.trimTail(tailText, toTokens: reducedTailTokens)
-                    : ""
-                tailWorkspace = composeWorkspace(tailText: tailText)
-            }
-            if !tailText.isEmpty {
-                deliveredParagraphNumbers.formUnion(
-                    index.paragraphNumbersCovered(by: tailText)
-                )
-            }
-
-            sourceIds.append("recall:toc")
-            if enableTools {
-                if !passages.isEmpty { sourceIds.append("recall:preflight") }
-            } else {
-                sourceIds.append("recall:complete")
-            }
-            if !tailText.isEmpty { sourceIds.append("body:tail") }
-            if !passages.isEmpty {
-                sourceIds.append(contentsOf: passages.map { "recall:passage:\($0.id)" })
-            }
         }
         try checkpoint()
 
-        let trimmedFragment = continuationFragment.map {
+        let trimmedFragment = actionContext.continuationFragment.map {
             PromptComposer.codePointTail($0, limit: 2_000)
         }
         let fragmentMessages: [LLMMessage] = (trimmedFragment?.isEmpty ?? true)
@@ -355,7 +172,7 @@ enum MusePromptBuilder {
 
         var fixedMessages: [LLMMessage] = []
         if !staticPrefix.isEmpty { fixedMessages.append(.system(staticPrefix)) }
-        if !tailWorkspace.isEmpty { fixedMessages.append(.user(tailWorkspace)) }
+        if !workspace.text.isEmpty { fixedMessages.append(.user(workspace.text)) }
         if !cleanInstruction.isEmpty { fixedMessages.append(.user(cleanInstruction)) }
         fixedMessages.append(contentsOf: fragmentMessages)
         let fixedTokens = TokenEstimator.estimate(messages: fixedMessages)
@@ -368,153 +185,339 @@ enum MusePromptBuilder {
                 for: snapshot.settings.activeProvider?.resolvedModel ?? ""
             )
         let reFoldPlan = ReFoldManager.apply(
-            history: historyMessages,
+            history: actionContext.history,
             boundary: snapshot.reFoldBoundary,
             modelContextWindow: modelContextWindow,
             effectiveInputBudget: remainingForHistory,
-            allowRestoreTool: !tools.isEmpty
+            allowRestoreTool: !workspace.tools.isEmpty
         )
-        let keptHistory = reFoldPlan.messages
-        let omitted = reFoldPlan.foldedTurnCount
         try checkpoint()
 
         var assembled: [LLMMessage] = []
         if !staticPrefix.isEmpty { assembled.append(.system(staticPrefix)) }
-        assembled.append(contentsOf: keptHistory)
-        if !tailWorkspace.isEmpty { assembled.append(.user(tailWorkspace)) }
+        assembled.append(contentsOf: reFoldPlan.messages)
+        if !workspace.text.isEmpty { assembled.append(.user(workspace.text)) }
         if !cleanInstruction.isEmpty { assembled.append(.user(cleanInstruction)) }
         assembled.append(contentsOf: fragmentMessages)
 
-        let finalMessages = tools.isEmpty
+        let finalMessages = workspace.tools.isEmpty
             ? mergeConsecutiveNonSystemRoles(assembled)
             : assembled
         let estimated = TokenEstimator.estimate(messages: finalMessages)
             + (ephemeralTailInstruction.map { TokenEstimator.estimate($0) } ?? 0)
 
-        if !snapshot.settings.globalPreset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            sourceIds.append("preset:global")
-        }
-        for skill in snapshot.settings.skills where skill.enabled
-            && !skill.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            sourceIds.append("skill:\(skill.id)")
-        }
-        if !snapshot.settings.aiFlavorRules.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            sourceIds.append("rules:ai-flavor")
-        }
-        if let inlineTailAnchor, !inlineTailAnchor.isEmpty {
-            sourceIds.append("preset:tail-anchor")
-        }
-        if ephemeralTailInstruction?.isEmpty == false {
-            sourceIds.append("preset:tail-anchor")
-        }
+        var sourceIds = workspace.sourceIds
+        sourceIds.append(contentsOf: collectMetadataSourceIDs(
+            settings: snapshot.settings,
+            inlineTailAnchor: inlineTailAnchor,
+            ephemeralTailInstruction: ephemeralTailInstruction
+        ))
 
         let promptCacheKey = "muse-\(snapshot.projectID)-\(PromptComposer.shortHash(staticPrefix))"
         return MusePreparedPrompt(
             messages: finalMessages,
             sourceIds: sourceIds,
-            omittedHistoryMessages: omitted,
+            omittedHistoryMessages: reFoldPlan.foldedTurnCount,
             estimatedInputTokens: estimated,
-            tools: tools,
+            tools: workspace.tools,
             updatedReFoldBoundary: reFoldPlan.updatedBoundary,
-            toolHistory: tools.isEmpty ? [] : historyMessages,
+            toolHistory: workspace.tools.isEmpty ? [] : actionContext.history,
             ephemeralTailInstruction: ephemeralTailInstruction,
             promptCacheKey: promptCacheKey,
             mode: mode,
-            toolManuscript: tools.isEmpty ? "" : snapshot.manuscript,
-            toolCausalLimit: tools.isEmpty ? nil : snapshot.continuationAnchor,
-            toolIndex: toolIndex,
+            toolManuscript: workspace.tools.isEmpty ? "" : snapshot.manuscript,
+            toolCausalLimit: workspace.tools.isEmpty ? nil : snapshot.continuationAnchor,
+            toolIndex: workspace.toolIndex,
             frozenSystemPrefix: staticPrefix,
-            recallBudgetTokens: recallBudgetTokens,
-            recallPassageCount: recallPassageCount,
+            recallBudgetTokens: workspace.recallBudgetTokens,
+            recallPassageCount: workspace.recallPassageCount,
+            deliveredParagraphNumbers: workspace.deliveredParagraphNumbers
+        )
+    }
+
+    // MARK: - 组装阶段
+
+    private static func extractActionContext(
+        from snapshot: MusePromptSnapshot,
+        reasoningPolicy: ReasoningContextPolicy
+    ) -> ActionContext {
+        switch snapshot.action {
+        case .send(let instruction):
+            return ActionContext(
+                history: PromptComposer.llmMessages(
+                    from: snapshot.messages,
+                    reasoningPolicy: reasoningPolicy
+                ),
+                userInstruction: instruction,
+                continuationFragment: nil
+            )
+        case .continueWriting:
+            if let last = snapshot.messages.last,
+               last.role == .assistant,
+               last.contextMode == .normal {
+                return ActionContext(
+                    history: PromptComposer.llmMessages(
+                        from: Array(snapshot.messages.dropLast()),
+                        reasoningPolicy: reasoningPolicy
+                    ),
+                    userInstruction: nil,
+                    continuationFragment: last.content
+                )
+            }
+            return ActionContext(
+                history: PromptComposer.llmMessages(
+                    from: snapshot.messages,
+                    reasoningPolicy: reasoningPolicy
+                ),
+                userInstruction: PromptLibrary.continueLatestBubbleInstruction,
+                continuationFragment: nil
+            )
+        case .regenerate(let index):
+            let prefix = index > 0
+                ? Array(snapshot.messages[..<min(index, snapshot.messages.count)])
+                : []
+            var regenHistory = PromptComposer.llmMessages(
+                from: prefix,
+                reasoningPolicy: reasoningPolicy
+            )
+            var extractedInstruction: String?
+            var continuationFragment: String?
+            if let last = regenHistory.last, last.role == "assistant" {
+                regenHistory.removeLast()
+                continuationFragment = last.content
+            } else if let last = regenHistory.last, last.role == "user" {
+                regenHistory.removeLast()
+                extractedInstruction = last.content
+            }
+            return ActionContext(
+                history: regenHistory,
+                userInstruction: extractedInstruction,
+                continuationFragment: continuationFragment
+            )
+        }
+    }
+
+    private static func resolveExplicitTail(
+        for bodyRange: PromptLibrary.BodyRange,
+        causalPrefix: String
+    ) -> String? {
+        switch bodyRange {
+        case .tail(let count), .anchorPrefix(let count):
+            return PromptComposer.codePointTail(causalPrefix, limit: max(1, count))
+        case .full:
+            return nil
+        }
+    }
+
+    private static func resolvePromptMode(
+        snapshot: MusePromptSnapshot,
+        causalPrefix: String,
+        rawTailLimit: Int,
+        explicitTail: String?,
+        enableTools: Bool
+    ) -> MusePromptMode {
+        let isWholeMode = explicitTail != nil
+            || snapshot.bodyPromptSendWhole
+            || causalPrefix.unicodeScalars.count <= rawTailLimit
+        if isWholeMode { return .wholeManuscript }
+        return enableTools ? .longTool : .longFallback
+    }
+
+    private static func buildWholeManuscriptWorkspace(
+        causalPrefix: String,
+        explicitTail: String?,
+        continuationAnchor: Int?,
+        inlineTailAnchor: String?
+    ) -> WorkspaceAssembly {
+        let bodyText = explicitTail ?? causalPrefix
+        var sourceIds: [String] = ["body:authoritative"]
+        let rangeLabel: String
+        if let explicitTail {
+            rangeLabel = "末尾 \(explicitTail.unicodeScalars.count) 字（截至续写锚点）"
+            sourceIds.append("body:trimmed")
+        } else if continuationAnchor != nil {
+            rangeLabel = "全文（截至续写锚点）"
+        } else {
+            rangeLabel = "全文"
+        }
+        var sections: [String] = []
+        if !bodyText.isEmpty {
+            sections.append(PromptLibrary.render(PromptLibrary.authoritativeBodyTemplate, [
+                "范围": rangeLabel,
+                "正文": bodyText,
+            ]))
+        }
+        if let inlineTailAnchor {
+            sections.append(inlineTailAnchor)
+        }
+        return WorkspaceAssembly(
+            text: sections.joined(separator: "\n\n"),
+            sourceIds: sourceIds,
+            tools: [],
+            toolIndex: nil,
+            recallBudgetTokens: 0,
+            recallPassageCount: 0,
+            deliveredParagraphNumbers: []
+        )
+    }
+
+    private static func buildRecallWorkspace(
+        snapshot: MusePromptSnapshot,
+        causalPrefix: String,
+        rawTail: String,
+        staticPrefix: String,
+        cleanInstruction: String,
+        continuationFragment: String?,
+        inlineTailAnchor: String?,
+        ephemeralTailInstruction: String?,
+        enableTools: Bool,
+        budget: Int
+    ) -> WorkspaceAssembly {
+        let index: ManuscriptRecallIndex
+        if let recallIndexCache = snapshot.recallIndexCache {
+            index = recallIndexCache.index(
+                manuscript: snapshot.manuscript,
+                continuationAnchor: snapshot.continuationAnchor
+            )
+        } else {
+            index = ManuscriptRecallIndex(causalPrefix: causalPrefix)
+        }
+        let reservedBeforeWorkspace = estimateStatic(
+            prefix: staticPrefix,
+            instruction: cleanInstruction,
+            continuationFragment: continuationFragment
+        ) + (ephemeralTailInstruction.map { TokenEstimator.estimate($0) } ?? 0)
+        let historyReserve = min(max(600, budget * 20 / 100), 8_000)
+        let baseAvailable = max(0, budget - reservedBeforeWorkspace - historyReserve)
+
+        let tocRaw = index.tableOfContents(maxChapters: 160)
+        let tocBudget = min(
+            TokenEstimator.estimate(tocRaw),
+            max(120, min(budget * 8 / 100, max(120, baseAvailable / 4)))
+        )
+        let toc = trimLines(tocRaw, maxTokens: tocBudget)
+        let tocTokens = TokenEstimator.estimate(toc)
+        let inlineAnchorTokens = inlineTailAnchor.map { TokenEstimator.estimate($0) } ?? 0
+        let instructionText = enableTools ? toolInstruction : fallbackInstruction
+        let instructionTokens = TokenEstimator.estimate(instructionText)
+        let dynamicAvailable = max(0, baseAvailable - tocTokens - inlineAnchorTokens - instructionTokens)
+        let tailTarget = min(TokenEstimator.estimate(rawTail), dynamicAvailable)
+        let recallCap = enableTools ? Self.toolRecallCapTokens : Self.fallbackRecallCapTokens
+        let recallTarget = min(recallCap, max(0, dynamicAvailable - tailTarget))
+
+        let recallQuery = buildRecallQuery(
+            instruction: cleanInstruction,
+            continuationFragment: continuationFragment,
+            tailText: rawTail
+        )
+        var tailText = tailTarget > 0 ? TokenEstimator.trimTail(rawTail, toTokens: tailTarget) : ""
+        let passages: [RecalledPassage]
+        if recallTarget > 0, !recallQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            passages = index.recallCompletePassages(
+                query: recallQuery,
+                tailText: tailText,
+                causalLimit: nil,
+                tokenBudget: recallTarget,
+                highConfidenceOnly: enableTools
+            )
+        } else {
+            passages = []
+        }
+
+        let recallSection = formatRecallSection(passages: passages, enableTools: enableTools)
+        var deliveredParagraphNumbers = Set<Int>()
+        for passage in passages {
+            deliveredParagraphNumbers.formUnion(passage.startParagraph...passage.endParagraph)
+        }
+
+        var workspaceText = composeRecallWorkspaceText(
+            toc: toc,
+            recallSection: recallSection,
+            tailText: tailText,
+            inlineTailAnchor: inlineTailAnchor,
+            instructionText: instructionText
+        )
+        if TokenEstimator.estimate(workspaceText) > baseAvailable, !tailText.isEmpty {
+            let excess = TokenEstimator.estimate(workspaceText) - baseAvailable
+            let reducedTailTokens = max(0, TokenEstimator.estimate(tailText) - excess)
+            tailText = reducedTailTokens > 0
+                ? TokenEstimator.trimTail(tailText, toTokens: reducedTailTokens)
+                : ""
+            workspaceText = composeRecallWorkspaceText(
+                toc: toc,
+                recallSection: recallSection,
+                tailText: tailText,
+                inlineTailAnchor: inlineTailAnchor,
+                instructionText: instructionText
+            )
+        }
+        if !tailText.isEmpty {
+            deliveredParagraphNumbers.formUnion(index.paragraphNumbersCovered(by: tailText))
+        }
+
+        var sourceIds: [String] = ["recall:toc"]
+        if enableTools {
+            if !passages.isEmpty { sourceIds.append("recall:preflight") }
+        } else {
+            sourceIds.append("recall:complete")
+        }
+        if !tailText.isEmpty { sourceIds.append("body:tail") }
+        if !passages.isEmpty {
+            sourceIds.append(contentsOf: passages.map { "recall:passage:\($0.id)" })
+        }
+
+        return WorkspaceAssembly(
+            text: workspaceText,
+            sourceIds: sourceIds,
+            tools: enableTools ? MuseRecallTools.definitions : [],
+            toolIndex: enableTools ? index : nil,
+            recallBudgetTokens: recallTarget,
+            recallPassageCount: passages.count,
             deliveredParagraphNumbers: deliveredParagraphNumbers
         )
     }
 
-    // MARK: - 静态前缀
-
-    static func staticSystemPrefix(
-        settings: AppSettings,
-        leading: String? = nil
+    private static func composeRecallWorkspaceText(
+        toc: String,
+        recallSection: String,
+        tailText: String,
+        inlineTailAnchor: String?,
+        instructionText: String
     ) -> String {
-        var parts: [String] = []
-        if let leading = leading?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !leading.isEmpty {
-            parts.append(leading)
+        var sections: [String] = []
+        if !toc.isEmpty { sections.append(toc) }
+        if !recallSection.isEmpty { sections.append(recallSection) }
+        if !tailText.isEmpty {
+            sections.append("【当前正文尾段｜用于直接衔接】\n\(tailText)")
         }
-        let preset = settings.globalPreset.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !preset.isEmpty {
-            parts.append(settings.globalPreset)
+        if let inlineTailAnchor { sections.append(inlineTailAnchor) }
+        sections.append(instructionText)
+        return sections.joined(separator: "\n\n")
+    }
+
+    private static func collectMetadataSourceIDs(
+        settings: AppSettings,
+        inlineTailAnchor: String?,
+        ephemeralTailInstruction: String?
+    ) -> [String] {
+        var ids: [String] = []
+        if !settings.globalPreset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            ids.append("preset:global")
         }
         for skill in settings.skills where skill.enabled
             && !skill.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            parts.append(PromptLibrary.render(PromptLibrary.skillBlockTemplate, [
-                "技能名": skill.name,
-                "技能内容": skill.content,
-            ]))
+            ids.append("skill:\(skill.id)")
         }
-        let flavor = settings.aiFlavorRules.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !flavor.isEmpty {
-            parts.append(PromptLibrary.render(PromptLibrary.stylePreferenceTemplate, [
-                "aiFlavorRules": settings.aiFlavorRules,
-            ]))
+        if !settings.aiFlavorRules.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            ids.append("rules:ai-flavor")
         }
-        return parts.joined(separator: "\n\n")
-    }
-
-    private static func tailPresetAnchor(settings: AppSettings) -> String? {
-        guard settings.reinforceStyleAtTail else { return nil }
-        let preset = settings.globalPreset.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !preset.isEmpty else { return nil }
-        return "【本轮执行预设（尾部锚定）】\n\(preset)"
-    }
-
-    // MARK: - 选区改写
-
-    /// 构建选区改写提示词：注入前后文衔接、全局预设、技能与去 AI 味规范。
-    static func buildRewritePrompt(
-        manuscript: String,
-        range: NSRange,
-        selection: String,
-        instruction: String,
-        settings: AppSettings
-    ) -> [LLMMessage] {
-        let system = staticSystemPrefix(
-            settings: settings,
-            leading: PromptLibrary.rewriteBaseInstruction
-        )
-        let nsManuscript = manuscript as NSString
-        let rawStart = max(0, min(range.location, nsManuscript.length))
-        let safeStart = rawStart < nsManuscript.length
-            ? nsManuscript.rangeOfComposedCharacterSequence(at: rawStart).location
-            : rawStart
-        let rawEnd = safeStart + min(nsManuscript.length - safeStart, max(0, range.length))
-        let safeEnd = rawEnd < nsManuscript.length
-            ? nsManuscript.rangeOfComposedCharacterSequence(at: rawEnd).location
-            : rawEnd
-        let beforeContext = PromptComposer.codePointTail(
-            nsManuscript.substring(to: safeStart),
-            limit: 500
-        )
-        let afterContext = String(nsManuscript.substring(from: safeEnd).prefix(300))
-        let cleanInstruction = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        var userSections: [String] = []
-        if !beforeContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            userSections.append("【上文衔接（仅供衔接，勿重复输出）】\n\(beforeContext)")
+        if let inlineTailAnchor, !inlineTailAnchor.isEmpty {
+            ids.append("preset:tail-anchor")
         }
-        userSections.append("【待改写片段】\n\(selection)")
-        if !afterContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            userSections.append("【下文衔接（仅供衔接，勿重复输出）】\n\(afterContext)")
+        if ephemeralTailInstruction?.isEmpty == false {
+            ids.append("preset:tail-anchor")
         }
-        let finalRequirement = cleanInstruction.isEmpty
-            ? "保留原意和人物视角，让文字更自然、更有画面感。"
-            : cleanInstruction
-        userSections.append("【改写要求】\n\(finalRequirement)")
-
-        return [
-            .system(system),
-            .user(userSections.joined(separator: "\n\n")),
-        ]
+        return ids
     }
 
     // MARK: - 预算重试
@@ -583,118 +586,6 @@ enum MusePromptBuilder {
         return .stillTooLarge(characters: trimmed.count)
     }
 
-    // MARK: - 内部工具
-
-    static func formatRecalledPassages(
-        _ passages: [RecalledPassage],
-        enableTools: Bool
-    ) -> String {
-        guard !passages.isEmpty else { return "" }
-        var blocks: [String] = []
-        blocks.reserveCapacity(passages.count * 2)
-        for (offset, passage) in passages.enumerated() {
-            if offset > 0 {
-                let previous = passages[offset - 1]
-                if previous.chapterNumber == passage.chapterNumber {
-                    let omittedStart = previous.endParagraph + 1
-                    let omittedEnd = passage.startParagraph - 1
-                    if omittedStart <= omittedEnd {
-                        blocks.append(omissionMarker(
-                            startParagraph: omittedStart,
-                            endParagraph: omittedEnd,
-                            enableTools: enableTools
-                        ))
-                    }
-                }
-            }
-            blocks.append(passage.formatted)
-        }
-        return blocks.joined(separator: "\n\n")
-    }
-
-    private static func omissionMarker(
-        startParagraph: Int,
-        endParagraph: Int,
-        enableTools: Bool
-    ) -> String {
-        let count = endParagraph - startParagraph + 1
-        let rangeLabel = count == 1
-            ? "第 \(startParagraph) 段"
-            : "第 \(startParagraph)–\(endParagraph) 段（共 \(count) 段）"
-        if enableTools {
-            return "[此处省略\(rangeLabel)；涉及中间情节请调用 \(MuseRecallTools.readManuscriptName) 读取]"
-        }
-        return "[此处省略\(rangeLabel)，未提供中间原文，不得脑补]"
-    }
-
-    private static func estimateStatic(
-        prefix: String,
-        instruction: String,
-        continuationFragment: String?
-    ) -> Int {
-        var messages: [LLMMessage] = []
-        if !prefix.isEmpty { messages.append(.system(prefix)) }
-        if !instruction.isEmpty { messages.append(.user(instruction)) }
-        if let fragment = continuationFragment, !fragment.isEmpty {
-            messages.append(.assistant(PromptComposer.codePointTail(fragment, limit: 2_000)))
-            messages.append(.user(PromptLibrary.continueLastFragmentInstruction))
-        }
-        return TokenEstimator.estimate(messages: messages)
-    }
-
-    private static func buildRecallQuery(
-        instruction: String,
-        continuationFragment: String?,
-        tailText: String
-    ) -> String {
-        let cleanInstruction = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanInstruction.isEmpty { return cleanInstruction }
-        if let fragment = continuationFragment?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !fragment.isEmpty {
-            return PromptComposer.codePointTail(fragment, limit: 1_000)
-        }
-        return PromptComposer.codePointTail(tailText, limit: 1_000)
-    }
-
-    private static func trimLines(_ text: String, maxTokens: Int) -> String {
-        let safeBudget = max(1, maxTokens)
-        guard TokenEstimator.estimate(text) > safeBudget else { return text }
-        let lines = text.components(separatedBy: "\n")
-        guard let first = lines.first else { return "" }
-        if TokenEstimator.estimate(first) > safeBudget {
-            return TokenEstimator.trimTail(first, toTokens: safeBudget)
-        }
-        var kept: [String] = [first]
-        for line in lines.dropFirst() {
-            let candidate = (kept + [line]).joined(separator: "\n")
-            if TokenEstimator.estimate(candidate) <= safeBudget {
-                kept.append(line)
-            } else {
-                kept.append("…（章节目录已按上下文预算截断）")
-                break
-            }
-        }
-        return kept.joined(separator: "\n")
-    }
-
-    private static func mergeConsecutiveNonSystemRoles(_ messages: [LLMMessage]) -> [LLMMessage] {
-        var result: [LLMMessage] = []
-        for message in messages {
-            if message.role != "system",
-               var last = result.last,
-               last.role == message.role,
-               message.toolCalls == nil,
-               last.toolCalls == nil {
-                last.content = last.content.isEmpty
-                    ? message.content
-                    : (message.content.isEmpty ? last.content : last.content + "\n\n" + message.content)
-                result[result.count - 1] = last
-            } else {
-                result.append(message)
-            }
-        }
-        return result
-    }
 }
 
 /// 把正文裁到 token 预算内，保留末尾。

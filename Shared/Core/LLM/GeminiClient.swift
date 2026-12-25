@@ -225,44 +225,16 @@ final class GeminiClient: LLMClient {
         request: LLMRequest,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) async throws {
-        var finishReason: String?
-        var emittedAnything = false
-        var undecodableLines = 0
-        var reportedPromptTokens = 0
-        var reportedCachedTokens = 0
-        var reportedCompletionTokens = 0
-        var reportedTotalTokens = 0
-        var accumulatedOutput = ""
-        var accumulatedReasoning = ""
-        var rawLog: [String] = []
-        let decoder = JSONDecoder()
-        var splitter = ThinkTagStreamSplitter(startsInsideThink: false)
+        var collector = LLMStreamCollector(startsInsideThink: false)
         var collectedToolCalls: [LLMToolCall] = []
+        let decoder = JSONDecoder()
         defer {
-            if reportedPromptTokens > 0 || reportedCachedTokens > 0 {
-                LLMTokenUsage.recordCacheObservation(
-                    provider: provider.kind.rawValue,
-                    promptTokens: reportedPromptTokens,
-                    cachedTokens: reportedCachedTokens
-                )
-            }
-            let record = LLMTokenUsage.resolveRecord(
-                reportedPrompt: reportedPromptTokens,
-                reportedCompletion: reportedCompletionTokens,
-                reportedTotal: reportedTotalTokens,
-                reportedCached: reportedCachedTokens,
+            collector.reportUsageIfNeeded(
+                providerKind: provider.kind.rawValue,
                 request: request,
-                outputText: accumulatedOutput,
-                reasoningText: accumulatedReasoning,
-                toolCalls: collectedToolCalls,
-                emittedAnything: emittedAnything
-                    || reportedTotalTokens > 0
-                    || reportedPromptTokens > 0
-                    || reportedCompletionTokens > 0
+                pendingToolCalls: collectedToolCalls,
+                onUsage: onUsage
             )
-            if record.totalTokens > 0 {
-                onUsage?(record)
-            }
         }
 
         for try await line in bytes.lines {
@@ -270,103 +242,78 @@ final class GeminiClient: LLMClient {
                 continuation.finish(throwing: LLMError.cancelled)
                 return
             }
-            if rawLog.count < 40, !line.isEmpty {
-                rawLog.append(line)
-            }
-            guard line.hasPrefix("data:") else { continue }
-            let payload = line.dropFirst("data:".count).trimmingCharacters(in: .whitespaces)
-            if payload.isEmpty { continue }
-            if payload == "[DONE]" { break }
-            guard let data = payload.data(using: .utf8),
-                  let chunk = autoreleasepool(invoking: { try? decoder.decode(GenerateResponse.self, from: data) }) else {
-                undecodableLines += 1
+            collector.recordRawLine(line)
+            switch LLMHTTPTransport.parseSSELine(line) {
+            case .ignore:
                 continue
-            }
-
-            if let error = chunk.error {
-                throw LLMError.streamError(detail: error.detail)
-            }
-            if let usage = chunk.usageMetadata {
-                if let p = usage.promptTokenCount, p > 0 {
-                    reportedPromptTokens = p
+            case .done:
+                collector.sawDone = true
+                break
+            case .payload(let payload):
+                guard let data = payload.data(using: .utf8),
+                      let chunk = autoreleasepool(invoking: { try? decoder.decode(GenerateResponse.self, from: data) }) else {
+                    collector.noteUndecodableLine()
+                    continue
                 }
-                if let ct = usage.cachedContentTokenCount, ct > 0 {
-                    reportedCachedTokens = max(reportedCachedTokens, ct)
-                }
-                let c = (usage.candidatesTokenCount ?? 0) + (usage.thoughtsTokenCount ?? 0)
-                if c > 0 {
-                    reportedCompletionTokens = c
-                }
-                if let t = usage.totalTokenCount, t > 0 {
-                    reportedTotalTokens = t
-                }
-            }
-            if let candidate = chunk.candidates?.first {
-                if let rawReason = candidate.finishReason, !rawReason.isEmpty {
-                    finishReason = rawReason == "MAX_TOKENS" ? "length" : rawReason.lowercased()
-                }
-                for part in candidate.content?.parts ?? [] {
-                    if let fc = part.functionCall {
-                        let argsData = (try? JSONSerialization.data(withJSONObject: fc.argsObject ?? [:])) ?? Data()
-                        let args = String(data: argsData, encoding: .utf8) ?? "{}"
-                        collectedToolCalls.append(
-                            LLMToolCall(
-                                id: UUID().uuidString,
-                                functionName: fc.name,
-                                arguments: args
-                            )
-                        )
-                        emittedAnything = true
-                    }
-                    guard let text = part.text, !text.isEmpty else { continue }
-                    emittedAnything = true
-                    if part.thought == true {
-                        accumulatedReasoning += text
-                        continuation.yield(.reasoning(text))
-                    } else {
-                        LLMHTTPTransport.emitSplitEvents(
-                            splitter.push(text),
-                            output: &accumulatedOutput,
-                            reasoning: &accumulatedReasoning,
-                            emitted: &emittedAnything,
-                            continuation: continuation
-                        )
-                    }
-                }
-            }
-        }
-
-        LLMHTTPTransport.emitSplitEvents(
-            splitter.finish(),
-            output: &accumulatedOutput,
-            reasoning: &accumulatedReasoning,
-            emitted: &emittedAnything,
-            continuation: continuation
-        )
-
-        if !collectedToolCalls.isEmpty {
-            emittedAnything = true
-            continuation.yield(.toolCalls(collectedToolCalls))
-        }
-
-        if emittedAnything, undecodableLines > 0, finishReason == nil {
-            throw LLMError.streamError(
-                detail: "流中有 \(undecodableLines) 行无法解析，且未收到结束标记；本次回复可能不完整。"
-            )
-        }
-
-        if !emittedAnything {
-            let detail = rawLog.joined(separator: " / ")
-            continuation.finish(
-                throwing: LLMError.emptyResponse(
-                    detail: detail.isEmpty ? "（连接建立但没有收到任何 SSE 行）" : detail
+                try handleStreamChunk(
+                    chunk,
+                    collector: &collector,
+                    collectedToolCalls: &collectedToolCalls,
+                    continuation: continuation
                 )
-            )
-            return
+            }
+            if collector.sawDone { break }
         }
 
-        continuation.yield(.finished(reason: finishReason))
-        continuation.finish()
+        try collector.finishStream(
+            continuation: continuation,
+            pendingToolCalls: collectedToolCalls,
+            requireDoneOrReasonOnUndecodable: false
+        )
+    }
+
+    private func handleStreamChunk(
+        _ chunk: GenerateResponse,
+        collector: inout LLMStreamCollector,
+        collectedToolCalls: inout [LLMToolCall],
+        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
+    ) throws {
+        if let error = chunk.error {
+            throw LLMError.streamError(detail: error.detail)
+        }
+        if let usage = chunk.usageMetadata {
+            let completion = (usage.candidatesTokenCount ?? 0) + (usage.thoughtsTokenCount ?? 0)
+            collector.noteUsage(
+                prompt: usage.promptTokenCount,
+                completion: completion > 0 ? completion : nil,
+                total: usage.totalTokenCount,
+                cached: usage.cachedContentTokenCount
+            )
+        }
+        guard let candidate = chunk.candidates?.first else { return }
+        if let rawReason = candidate.finishReason, !rawReason.isEmpty {
+            collector.finishReason = rawReason == "MAX_TOKENS" ? "length" : rawReason.lowercased()
+        }
+        for part in candidate.content?.parts ?? [] {
+            if let fc = part.functionCall {
+                let argsData = (try? JSONSerialization.data(withJSONObject: fc.argsObject ?? [:])) ?? Data()
+                let args = String(data: argsData, encoding: .utf8) ?? "{}"
+                collectedToolCalls.append(
+                    LLMToolCall(
+                        id: UUID().uuidString,
+                        functionName: fc.name,
+                        arguments: args
+                    )
+                )
+                collector.noteEmitted()
+            }
+            guard let text = part.text, !text.isEmpty else { continue }
+            if part.thought == true {
+                collector.emitReasoning(text, continuation: continuation)
+            } else {
+                collector.emitProse(text, continuation: continuation)
+            }
+        }
     }
 
     // MARK: - 非流式

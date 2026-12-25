@@ -55,45 +55,56 @@ struct ProviderEditorView: View {
             .task(id: "\(draft.id)|\(draft.wireBaseURL)") {
                 await prefetchModelMetadata()
             }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    SheetCloseButton {
-                        if hasChanges {
-                            pendingConfirmation = .discard
-                        } else {
-                            dismiss()
-                        }
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    SheetConfirmButton(title: "保存") { save() }
-                        .disabled(isBusy)
-                }
-            }
+            .toolbar { toolbarContent }
             .sheet(isPresented: $showingModelPicker) {
-                ModelPickerSheet(
-                    models: models,
-                    currentModel: draft.resolvedModel
-                ) { picked in
-                    draft.model = picked
-                    draft.thinkingLevel = draft.effectiveThinkingLevel
-                }
+                modelPickerSheet
             }
-            .alert(
-                confirmationTitle,
-                isPresented: confirmationBinding
-            ) {
-                switch pendingConfirmation {
-                case .discard:
-                    Button("放弃修改", role: .destructive) { dismiss() }
-                    Button("继续编辑", role: .cancel) {}
-                case .clearKey:
-                    Button("清除 Key", role: .destructive) { clearKey() }
-                    Button("取消", role: .cancel) {}
-                case nil:
-                    Button("取消", role: .cancel) {}
-                }
+            .alert(confirmationTitle, isPresented: confirmationBinding) {
+                confirmationAlertActions
             }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            SheetCloseButton { requestClose() }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+            SheetConfirmButton(title: "保存") { save() }
+                .disabled(isBusy)
+        }
+    }
+
+    private func requestClose() {
+        if hasChanges {
+            pendingConfirmation = .discard
+        } else {
+            dismiss()
+        }
+    }
+
+    private var modelPickerSheet: some View {
+        ModelPickerSheet(
+            models: models,
+            currentModel: draft.resolvedModel
+        ) { picked in
+            draft.model = picked
+            draft.thinkingLevel = draft.effectiveThinkingLevel
+        }
+    }
+
+    @ViewBuilder
+    private var confirmationAlertActions: some View {
+        switch pendingConfirmation {
+        case .discard:
+            Button("放弃修改", role: .destructive) { dismiss() }
+            Button("继续编辑", role: .cancel) {}
+        case .clearKey:
+            Button("清除 Key", role: .destructive) { clearKey() }
+            Button("取消", role: .cancel) {}
+        case nil:
+            Button("取消", role: .cancel) {}
         }
     }
 
@@ -117,29 +128,31 @@ struct ProviderEditorView: View {
     private var presetBinding: Binding<OpenAICompatiblePreset> {
         Binding(
             get: { draft.resolvedPreset ?? .custom },
-            set: { preset in
-                let previous = draft.resolvedPreset ?? .custom
-                draft.preset = preset
-                if let proto = draft.wireProtocol, !preset.supportedWireProtocols.contains(proto) {
-                    draft.wireProtocol = .chatCompletions
-                }
-                if preset == .custom {
-                    // 从内置预设切回「自定义」时清空预设地址与模型，避免残留干扰。
-                    if previous != .custom {
-                        draft.baseURL = ""
-                        draft.model = ""
-                    }
-                } else {
-                    draft.baseURL = preset.baseURL(for: draft.effectiveWireProtocol)
-                    if !preset.defaultModel.isEmpty {
-                        draft.model = preset.defaultModel
-                    }
-                }
-                models = []
-                keyInput = ""
-                draft.thinkingLevel = draft.effectiveThinkingLevel
-            }
+            set: { applyPreset($0) }
         )
+    }
+
+    private func applyPreset(_ preset: OpenAICompatiblePreset) {
+        let previous = draft.resolvedPreset ?? .custom
+        draft.preset = preset
+        if let proto = draft.wireProtocol, !preset.supportedWireProtocols.contains(proto) {
+            draft.wireProtocol = .chatCompletions
+        }
+        if preset == .custom {
+            // 从内置预设切回「自定义」时清空预设地址与模型，避免残留干扰。
+            if previous != .custom {
+                draft.baseURL = ""
+                draft.model = ""
+            }
+        } else {
+            draft.baseURL = preset.baseURL(for: draft.effectiveWireProtocol)
+            if !preset.defaultModel.isEmpty {
+                draft.model = preset.defaultModel
+            }
+        }
+        models = []
+        keyInput = ""
+        draft.thinkingLevel = draft.effectiveThinkingLevel
     }
 
     private var wireProtocolBinding: Binding<OpenAIWireProtocol> {
@@ -154,35 +167,18 @@ struct ProviderEditorView: View {
 
     private var connectionSection: some View {
         Section {
-            HStack(spacing: Theme.Spacing.m) {
-                ProviderIcon(
-                    kind: draft.kind,
-                    baseURL: draft.baseURL,
-                    preset: draft.resolvedPreset
-                )
-                Text("类型")
-                Spacer(minLength: Theme.Spacing.s)
-                Text(draft.kind.displayName)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(minHeight: Theme.Layout.rowContentHeight)
+            ProviderTypeRow(
+                kind: draft.kind,
+                baseURL: draft.baseURL,
+                preset: draft.resolvedPreset
+            )
 
             if draft.kind == .openAICompatible {
-                Picker("服务端点", selection: presetBinding) {
-                    ForEach(OpenAICompatiblePreset.allCases) { preset in
-                        Text(preset.title).tag(preset)
-                    }
-                }
-                .pickerStyle(.menu)
+                presetPicker
             }
 
             if draft.supportedWireProtocols.count > 1 {
-                Picker("接口协议", selection: wireProtocolBinding) {
-                    ForEach(draft.supportedWireProtocols) { proto in
-                        Text(proto.title).tag(proto)
-                    }
-                }
-                .pickerStyle(.menu)
+                wireProtocolPicker
             }
 
             AppTextField(
@@ -200,25 +196,34 @@ struct ProviderEditorView: View {
                 placeholder: "模型名"
             )
 
-            Button {
-                loadModels()
-            } label: {
-                HStack(spacing: Theme.Spacing.s) {
-                    if isBusy && !isTesting {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "arrow.down.circle")
-                    }
-                    Text(models.isEmpty ? "从服务端读取模型列表" : "重新读取模型列表")
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
-                .frame(minHeight: Theme.Layout.rowContentHeight)
-            }
-            .disabled(isBusy)
+            EditorActionRow(
+                title: models.isEmpty ? "从服务端读取模型列表" : "重新读取模型列表",
+                systemImage: "arrow.down.circle",
+                isLoading: isBusy && !isTesting,
+                isDisabled: isBusy,
+                action: loadModels
+            )
         } header: {
             AppSectionHeader(title: "连接")
         }
+    }
+
+    private var presetPicker: some View {
+        Picker("服务端点", selection: presetBinding) {
+            ForEach(OpenAICompatiblePreset.allCases) { preset in
+                Text(preset.title).tag(preset)
+            }
+        }
+        .pickerStyle(.menu)
+    }
+
+    private var wireProtocolPicker: some View {
+        Picker("接口协议", selection: wireProtocolBinding) {
+            ForEach(draft.supportedWireProtocols) { proto in
+                Text(proto.title).tag(proto)
+            }
+        }
+        .pickerStyle(.menu)
     }
 
     // MARK: - 生成
@@ -236,23 +241,13 @@ struct ProviderEditorView: View {
                 hapticsEnabled: store.settings.hapticsEnabled
             )
 
-            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                HStack {
-                    Text("温度")
-                    Spacer(minLength: 0)
-                    Text(String(format: "%.2f", draft.temperature))
-                        .font(Theme.numeric)
-                        .foregroundStyle(.secondary)
-                        .contentTransition(.numericText())
-                }
-                TactileSlider(
-                    value: $draft.temperature,
-                    in: 0...2,
-                    step: 0.05,
-                    showTicks: false
-                )
-            }
-            .padding(.vertical, Theme.Spacing.xs)
+            ProviderSliderRow(
+                title: "温度",
+                valueText: String(format: "%.2f", draft.temperature),
+                value: $draft.temperature,
+                range: 0...2,
+                step: 0.05
+            )
         } header: {
             AppSectionHeader(title: "生成")
         }
@@ -285,40 +280,26 @@ struct ProviderEditorView: View {
 
     private var actionSection: some View {
         Section {
-            Button {
-                testConnection()
-            } label: {
-                HStack(spacing: Theme.Spacing.s) {
-                    if isTesting {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "bolt.horizontal")
-                    }
-                    Text(isTesting ? "正在测试…" : "测试连接")
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
-                .frame(minHeight: Theme.Layout.rowContentHeight)
-            }
-            .disabled(isBusy)
+            EditorActionRow(
+                title: isTesting ? "正在测试…" : "测试连接",
+                systemImage: "bolt.horizontal",
+                isLoading: isTesting,
+                isDisabled: isBusy,
+                action: testConnection
+            )
 
             if let statusText {
                 AppStatusLine(kind: statusKind, text: statusText)
                     .listRowSeparator(.hidden)
             }
 
-            Button {
-                activate()
-            } label: {
-                HStack(spacing: Theme.Spacing.s) {
-                    Image(systemName: "checkmark.circle")
-                    Text(isActive ? "已设为当前AI服务商" : "保存并设为当前AI服务商")
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
-                .frame(minHeight: Theme.Layout.rowContentHeight)
-            }
-            .disabled(isActive || isBusy)
+            EditorActionRow(
+                title: isActive ? "已设为当前AI服务商" : "保存并设为当前AI服务商",
+                systemImage: "checkmark.circle",
+                isLoading: false,
+                isDisabled: isActive || isBusy,
+                action: activate
+            )
         } header: {
             AppSectionHeader(title: "状态")
         }
@@ -433,27 +414,32 @@ struct ProviderEditorView: View {
             do {
                 let client = try makeClient()
                 let list = try await client.listModels()
-                metadataRevision += 1
-                models = list
-                if list.isEmpty {
-                    statusText = "服务端没有返回任何模型"
-                    statusKind = .failure
-                } else {
-                    if draft.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                       let first = list.first {
-                        draft.model = first
-                    }
-                    draft.thinkingLevel = draft.effectiveThinkingLevel
-                    statusText = "读取到 \(list.count) 个模型"
-                    statusKind = .success
-                    showingModelPicker = true
-                }
+                applyLoadedModels(list)
             } catch {
                 statusText = "读取失败：\(error.localizedDescription)"
                 statusKind = .failure
             }
             isBusy = false
         }
+    }
+
+    @MainActor
+    private func applyLoadedModels(_ list: [String]) {
+        metadataRevision += 1
+        models = list
+        if list.isEmpty {
+            statusText = "服务端没有返回任何模型"
+            statusKind = .failure
+            return
+        }
+        if draft.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let first = list.first {
+            draft.model = first
+        }
+        draft.thinkingLevel = draft.effectiveThinkingLevel
+        statusText = "读取到 \(list.count) 个模型"
+        statusKind = .success
+        showingModelPicker = true
     }
 
     // MARK: - 保存
@@ -518,6 +504,80 @@ struct ProviderEditorView: View {
     }
 }
 
+private struct ProviderTypeRow: View {
+    let kind: ProviderKind
+    let baseURL: String
+    let preset: OpenAICompatiblePreset?
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.m) {
+            ProviderIcon(
+                kind: kind,
+                baseURL: baseURL,
+                preset: preset
+            )
+            Text("类型")
+            Spacer(minLength: Theme.Spacing.s)
+            Text(kind.displayName)
+                .foregroundStyle(.secondary)
+        }
+        .frame(minHeight: Theme.Layout.rowContentHeight)
+    }
+}
+
+private struct ProviderSliderRow: View {
+    let title: String
+    let valueText: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+            HStack {
+                Text(title)
+                Spacer(minLength: 0)
+                Text(valueText)
+                    .font(Theme.numeric)
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.numericText())
+            }
+            TactileSlider(
+                value: $value,
+                in: range,
+                step: step,
+                showTicks: false
+            )
+        }
+        .padding(.vertical, Theme.Spacing.xs)
+    }
+}
+
+private struct EditorActionRow: View {
+    let title: String
+    let systemImage: String
+    let isLoading: Bool
+    let isDisabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Theme.Spacing.s) {
+                if isLoading {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: systemImage)
+                }
+                Text(title)
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+            .frame(minHeight: Theme.Layout.rowContentHeight)
+        }
+        .disabled(isDisabled)
+    }
+}
+
 /// 服务端模型列表选择器，包含搜索过滤功能。
 struct ModelPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -547,11 +607,14 @@ struct ModelPickerSheet: View {
             }
             .navigationTitle("选择模型")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    SheetCloseButton(title: "关闭") { dismiss() }
-                }
-            }
+            .toolbar { toolbarContent }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            SheetCloseButton(title: "关闭") { dismiss() }
         }
     }
 

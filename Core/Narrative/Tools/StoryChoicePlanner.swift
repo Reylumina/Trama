@@ -141,23 +141,47 @@ enum StoryChoicePlanner {
     ) -> [LLMMessage] {
         let count = min(max(desiredCount, 2), 3)
         let tail = manuscriptTail.trimmingCharacters(in: .whitespacesAndNewlines)
-        let selectedAxes: [StoryDirectionAxis] = {
-            var unique: [StoryDirectionAxis] = []
-            for axis in context.preferredAxes where !unique.contains(axis) {
-                unique.append(axis)
-                if unique.count >= count { break }
-            }
-            if unique.count < count {
-                unique.append(contentsOf: sampleAxes(count: count - unique.count, excluding: Set(unique)))
-            }
-            return Array(unique.prefix(count))
-        }()
+        let selectedAxes = selectPlanningAxes(preferred: context.preferredAxes, count: count)
+        let systemPrompt = buildSystemPrompt(axes: selectedAxes, count: count)
 
-        let slotInstructions = selectedAxes.enumerated().map { idx, axis in
+        var userSections: [String] = []
+        if let baseline = buildCreativeBaselineSection(state: state, context: context) {
+            userSections.append(baseline)
+        }
+        userSections.append(contentsOf: buildExcludedAndIntentSections(context: context))
+        userSections.append(contentsOf: buildNarrativeStateSections(state: state, tail: tail, context: context))
+        userSections.append("【当前正文末尾】\n" + (tail.isEmpty ? "（暂无正文）" : tail))
+
+        return [
+            .system(systemPrompt),
+            .user(userSections.joined(separator: "\n\n")),
+        ]
+    }
+
+    private static func selectPlanningAxes(
+        preferred: [StoryDirectionAxis],
+        count: Int
+    ) -> [StoryDirectionAxis] {
+        var unique: [StoryDirectionAxis] = []
+        for axis in preferred where !unique.contains(axis) {
+            unique.append(axis)
+            if unique.count >= count { break }
+        }
+        if unique.count < count {
+            unique.append(contentsOf: sampleAxes(count: count - unique.count, excluding: Set(unique)))
+        }
+        return Array(unique.prefix(count))
+    }
+
+    private static func buildSystemPrompt(
+        axes: [StoryDirectionAxis],
+        count: Int
+    ) -> String {
+        let slotInstructions = axes.enumerated().map { idx, axis in
             "- 选项 \(idx + 1)（\(axis.label)）：\(axis.directive)"
         }.joined(separator: "\n")
 
-        let systemPrompt = """
+        return """
         【任务】
         紧接「当前正文末尾」的处境，严格遵守全局基调、写作规则、在场角色底线与视角盲区，按下方指定的 \(count) 个推进维度，各构思 1 个结构迥异、可直接用于续写的场景节拍。
 
@@ -175,24 +199,22 @@ enum StoryChoicePlanner {
         4. `title` 用 4 至 10 字概括动作或转折焦点；`tone_note` 用 10 至 24 字说明本幕节奏与描写重心（如「蓄势铺垫，以动作和环境细节为主，减少对白」「借旧线索引发立场分歧」「自然转场，切入新地点」）。
         5. 若提供了「本批避开的已展示方向」，必须给出不同的切入动作或场景变化。
         """
+    }
 
-        var userSections: [String] = []
-
-        var creativeBaselineLines: [String] = []
+    private static func buildCreativeBaselineSection(
+        state: NarrativeSnapshot,
+        context: StoryPlanningContext
+    ) -> String? {
+        var lines: [String] = []
         let cleanPreset = context.globalPreset.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanPreset.isEmpty {
-            creativeBaselineLines.append(cleanPreset)
-        }
-        for skill in context.skills where skill.enabled {
-            if let block = skill.promptBlock {
-                creativeBaselineLines.append(block)
-            }
-        }
+        if !cleanPreset.isEmpty { lines.append(cleanPreset) }
+        lines.append(contentsOf: context.skills.filter(\.enabled).compactMap(\.promptBlock))
+
         for universe in context.universes where universe.enabled {
             let cleanTitle = universe.title.trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanBody = universe.body.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleanTitle.isEmpty || !cleanBody.isEmpty else { continue }
-            creativeBaselineLines.append(
+            lines.append(
                 PromptLibrary.render(PromptLibrary.universeBlockTemplate, [
                     "宇宙名": cleanTitle.isEmpty ? "共享世界书" : cleanTitle,
                     "内容": cleanBody,
@@ -209,35 +231,44 @@ enum StoryChoicePlanner {
                     : page.identity.trimmingCharacters(in: .whitespacesAndNewlines)
                 return detail.isEmpty ? "- \(page.name)" : "- \(page.name)：\(detail)"
             }.joined(separator: "\n")
-            creativeBaselineLines.append("【常驻世界观】\n\(loreText)")
+            lines.append("【常驻世界观】\n\(loreText)")
         }
-        if !creativeBaselineLines.isEmpty {
-            userSections.append("【作者创作基准（必须优先遵守）】\n" + creativeBaselineLines.joined(separator: "\n\n"))
-        }
+        guard !lines.isEmpty else { return nil }
+        return "【作者创作基准（必须优先遵守）】\n" + lines.joined(separator: "\n\n")
+    }
 
+    private static func buildExcludedAndIntentSections(
+        context: StoryPlanningContext
+    ) -> [String] {
+        var sections: [String] = []
         let cleanExcluded = context.excludedTitles
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         if !cleanExcluded.isEmpty {
-            userSections.append(
+            sections.append(
                 "【本批避开的已展示方向（避免重复相近思路）】\n"
                     + cleanExcluded.suffix(9).map { "- \($0)" }.joined(separator: "\n")
             )
         }
-
-        let recentIntents = context.recentUserIntents
-            .suffix(2)
-            .compactMap { raw -> String? in
-                let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                    .replacingOccurrences(of: "\n", with: " ")
-                guard !clean.isEmpty else { return nil }
-                let clipped = clean.count > 100 ? String(clean.prefix(100)) + "…" : clean
-                return "- \(clipped)"
-            }
-        if !recentIntents.isEmpty {
-            userSections.append("【近期作者意图】\n" + recentIntents.joined(separator: "\n"))
+        let recentIntents = context.recentUserIntents.suffix(2).compactMap { raw -> String? in
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "\n", with: " ")
+            guard !clean.isEmpty else { return nil }
+            let clipped = clean.count > 100 ? String(clean.prefix(100)) + "…" : clean
+            return "- \(clipped)"
         }
+        if !recentIntents.isEmpty {
+            sections.append("【近期作者意图】\n" + recentIntents.joined(separator: "\n"))
+        }
+        return sections
+    }
 
+    private static func buildNarrativeStateSections(
+        state: NarrativeSnapshot,
+        tail: String,
+        context: StoryPlanningContext
+    ) -> [String] {
+        var sections: [String] = []
         let resolvedPOVID = context.povCharacterID.flatMap {
             state.entityPages[$0]?.enabled == true ? $0 : nil
         }
@@ -245,61 +276,53 @@ enum StoryChoicePlanner {
             state.beliefs(for: $0).filter { !$0.knowsSecret }
         } ?? []
 
-        if let povID = resolvedPOVID,
-           let povPage = state.entityPages[povID] {
+        if let povID = resolvedPOVID, let povPage = state.entityPages[povID] {
             var povLines = [
                 "【当前叙事视角（POV：\(povPage.name)）】",
                 "- 各选项须立足「\(povPage.name)」的限知视角推进，不越过其感知范围交代他人内心或不在场秘密。",
             ]
-            if !povBlindSpots.isEmpty {
-                povLines.append(contentsOf: povBlindSpots.map { belief in
-                    "- 盲区[\(belief.topic)]：\(belief.believedTruth)（禁止选项提前泄密）"
-                })
-            }
-            userSections.append(povLines.joined(separator: "\n"))
+            povLines.append(contentsOf: povBlindSpots.map {
+                "- 盲区[\($0.topic)]：\($0.believedTruth)（禁止选项提前泄密）"
+            })
+            sections.append(povLines.joined(separator: "\n"))
         }
 
+        let lowerTail = tail.lowercased()
         let sceneCandidates = state.entityPages.values
             .filter { $0.enabled && !($0.kind == .lore && $0.activationMode == .always) }
+            .map { (page: $0, matchesTail: matchesSceneTail($0, inLowercased: lowerTail)) }
             .sorted { lhs, rhs in
-                let lhsMentioned = matchesSceneTail(lhs, in: tail)
-                let rhsMentioned = matchesSceneTail(rhs, in: tail)
-                if lhsMentioned != rhsMentioned { return lhsMentioned && !rhsMentioned }
-                let lhsPOV = (lhs.id == resolvedPOVID)
-                let rhsPOV = (rhs.id == resolvedPOVID)
-                if lhsPOV != rhsPOV { return lhsPOV && !rhsPOV }
-                if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
-                return lhs.id < rhs.id
-            }
-            .prefix(10)
-
-        if !sceneCandidates.isEmpty {
-            let entityLines = sceneCandidates.map { page in
-                formatEntityPersonaLine(
-                    page: page,
-                    state: state,
-                    povCharacterID: resolvedPOVID,
-                    povBlindSpots: povBlindSpots
+                (
+                    lhs.matchesTail ? 0 : 1,
+                    lhs.page.id == resolvedPOVID ? 0 : 1,
+                    -lhs.page.updatedAt.timeIntervalSinceReferenceDate,
+                    lhs.page.id
+                ) < (
+                    rhs.matchesTail ? 0 : 1,
+                    rhs.page.id == resolvedPOVID ? 0 : 1,
+                    -rhs.page.updatedAt.timeIntervalSinceReferenceDate,
+                    rhs.page.id
                 )
             }
-            userSections.append("【在场及关联角色/设定人设】\n" + entityLines.joined(separator: "\n"))
+            .prefix(10)
+            .map(\.page)
+        if !sceneCandidates.isEmpty {
+            let entityLines = sceneCandidates.map {
+                formatEntityPersonaLine(page: $0, state: state, povCharacterID: resolvedPOVID, povBlindSpots: povBlindSpots)
+            }
+            sections.append("【在场及关联角色/设定人设】\n" + entityLines.joined(separator: "\n"))
         }
 
-        let ongoingEvents = state.sortedEpisodicEvents()
-            .filter { $0.status == .ongoing }
-            .prefix(5)
+        let ongoingEvents = state.sortedEpisodicEvents().filter { $0.status == .ongoing }.prefix(5)
         if !ongoingEvents.isEmpty {
-            userSections.append(
-                "【进行中关键事件】\n" + ongoingEvents.map { "- \($0.formattedSummaryLine)" }.joined(separator: "\n")
-            )
+            sections.append("【进行中关键事件】\n" + ongoingEvents.map { "- \($0.formattedSummaryLine)" }.joined(separator: "\n"))
         }
 
         let readyOrPendingThreads = state.threads.values
             .filter { $0.state == .ready || $0.state == .pending }
             .sorted { lhs, rhs in
-                if lhs.state != rhs.state { return lhs.state == .ready }
-                if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
-                return lhs.id < rhs.id
+                (lhs.state == .ready ? 0 : 1, -lhs.updatedAt.timeIntervalSinceReferenceDate, lhs.id)
+                    < (rhs.state == .ready ? 0 : 1, -rhs.updatedAt.timeIntervalSinceReferenceDate, rhs.id)
             }
             .prefix(6)
         if !readyOrPendingThreads.isEmpty {
@@ -307,20 +330,14 @@ enum StoryChoicePlanner {
                 let cue = thread.activationCue.isEmpty ? "" : "（触发条件：\(thread.activationCue)）"
                 return "- [\(thread.state.rawValue)/\(thread.id)] \(thread.goal)\(cue)"
             }
-            userSections.append("【可用未决线索（仅在顺理成章时酌情照应）】\n" + lines.joined(separator: "\n"))
+            sections.append("【可用未决线索（仅在顺理成章时酌情照应）】\n" + lines.joined(separator: "\n"))
         }
 
         let recentScenes = state.pyramid.recentSceneCards.suffix(4)
         if !recentScenes.isEmpty {
-            userSections.append("【最近场景卡】\n" + recentScenes.map { "- \($0)" }.joined(separator: "\n"))
+            sections.append("【最近场景卡】\n" + recentScenes.map { "- \($0)" }.joined(separator: "\n"))
         }
-
-        userSections.append("【当前正文末尾】\n" + (tail.isEmpty ? "（暂无正文）" : tail))
-
-        return [
-            .system(systemPrompt),
-            .user(userSections.joined(separator: "\n\n")),
-        ]
+        return sections
     }
 
     static func parseChoices(from raw: String, limit: Int = 3) throws -> [StoryChoice] {
@@ -374,16 +391,16 @@ enum StoryChoicePlanner {
         return parsed
     }
 
-    private static func matchesSceneTail(_ page: EntityPage, in tail: String) -> Bool {
-        guard !tail.isEmpty else { return false }
+    private static func matchesSceneTail(_ page: EntityPage, inLowercased lowerTail: String) -> Bool {
+        guard !lowerTail.isEmpty else { return false }
         let cleanName = page.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanName.isEmpty, tail.localizedCaseInsensitiveContains(cleanName) {
+        if !cleanName.isEmpty, lowerTail.contains(cleanName.lowercased()) {
             return true
         }
-        if page.aliases.contains(where: { !$0.isEmpty && tail.localizedCaseInsensitiveContains($0) }) {
+        if page.aliases.contains(where: { !$0.isEmpty && lowerTail.contains($0.lowercased()) }) {
             return true
         }
-        return page.triggerKeywords.contains { !$0.isEmpty && tail.localizedCaseInsensitiveContains($0) }
+        return page.triggerKeywords.contains { !$0.isEmpty && lowerTail.contains($0.lowercased()) }
     }
 
     private static func formatEntityPersonaLine(

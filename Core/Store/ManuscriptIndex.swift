@@ -168,31 +168,63 @@ enum ManuscriptIndex {
                 return false
             }
 
-            let windows: [SentenceWindow]
-            let windowBodyTokens: [[String]]
-            let pageBodyTokenCount: Int
-
+            let baseData: (windows: [SentenceWindow], windowBodyTokens: [[String]], pageBodyTokenCount: Int)
             if let existing = cachedPages[index], existing.contentHash == hash {
-                windows = existing.windows
-                windowBodyTokens = existing.windowBodyTokens
-                pageBodyTokenCount = existing.pageBodyTokenCount
+                baseData = (existing.windows, existing.windowBodyTokens, existing.pageBodyTokenCount)
             } else {
-                let rawWindows = ManuscriptIndex.buildSentenceWindows(from: text)
-                windows = rawWindows.map {
-                    SentenceWindow(text: $0.text, utf16Start: $0.utf16Start, utf16Length: $0.utf16Length)
-                }
-                var bodies: [[String]] = []
-                bodies.reserveCapacity(windows.count)
-                var bodyCount = 0
-                for window in windows {
-                    let bodyTokens = ManuscriptIndex.tokenize(window.text, includeDomainMatches: false)
-                    bodies.append(bodyTokens)
-                    bodyCount += bodyTokens.count
-                }
-                windowBodyTokens = bodies
-                pageBodyTokenCount = bodyCount
+                baseData = Self.buildPageWindowsAndTokens(from: text)
             }
 
+            let stats = Self.collectPageWindowStats(
+                windows: baseData.windows,
+                windowBodyTokens: baseData.windowBodyTokens,
+                sortedTerms: sortedTerms
+            )
+
+            cachedPages[index] = CachedPage(
+                pageIndex: index,
+                contentHash: hash,
+                domainHash: domainHash,
+                utf16Start: utf16Start,
+                utf16Length: (text as NSString).length,
+                windows: baseData.windows,
+                windowBodyTokens: baseData.windowBodyTokens,
+                windowEntityTokens: stats.windowEntityTokens,
+                pageDF: stats.pageDF,
+                pageBodyTokenCount: baseData.pageBodyTokenCount,
+                pageEntityTokenCount: stats.pageEntityTokenCount,
+                pageNonEmptyEntityWindows: stats.pageNonEmptyEntityWindows
+            )
+            return true
+        }
+
+        private static func buildPageWindowsAndTokens(
+            from text: String
+        ) -> (windows: [SentenceWindow], windowBodyTokens: [[String]], pageBodyTokenCount: Int) {
+            let windows = ManuscriptIndex.buildSentenceWindows(from: text).map {
+                SentenceWindow(text: $0.text, utf16Start: $0.utf16Start, utf16Length: $0.utf16Length)
+            }
+            var bodies: [[String]] = []
+            bodies.reserveCapacity(windows.count)
+            var bodyCount = 0
+            for window in windows {
+                let bodyTokens = ManuscriptIndex.tokenize(window.text, includeDomainMatches: false)
+                bodies.append(bodyTokens)
+                bodyCount += bodyTokens.count
+            }
+            return (windows, bodies, bodyCount)
+        }
+
+        private static func collectPageWindowStats(
+            windows: [SentenceWindow],
+            windowBodyTokens: [[String]],
+            sortedTerms: [String]
+        ) -> (
+            windowEntityTokens: [[String]],
+            pageDF: [String: Int],
+            pageEntityTokenCount: Int,
+            pageNonEmptyEntityWindows: Int
+        ) {
             var windowEntityTokens: [[String]] = []
             windowEntityTokens.reserveCapacity(windows.count)
             var pageDF: [String: Int] = [:]
@@ -206,31 +238,13 @@ enum ManuscriptIndex {
                 )
                 windowEntityTokens.append(entityTokens)
                 pageEntityTokenCount += entityTokens.count
-                if !entityTokens.isEmpty {
-                    pageNonEmptyEntityWindows += 1
-                }
-                var seenInWindow = Set(windowBodyTokens[localIdx])
-                seenInWindow.formUnion(entityTokens)
+                if !entityTokens.isEmpty { pageNonEmptyEntityWindows += 1 }
+                let seenInWindow = Set(windowBodyTokens[localIdx]).union(entityTokens)
                 for token in seenInWindow {
                     pageDF[token, default: 0] += 1
                 }
             }
-
-            cachedPages[index] = CachedPage(
-                pageIndex: index,
-                contentHash: hash,
-                domainHash: domainHash,
-                utf16Start: utf16Start,
-                utf16Length: (text as NSString).length,
-                windows: windows,
-                windowBodyTokens: windowBodyTokens,
-                windowEntityTokens: windowEntityTokens,
-                pageDF: pageDF,
-                pageBodyTokenCount: pageBodyTokenCount,
-                pageEntityTokenCount: pageEntityTokenCount,
-                pageNonEmptyEntityWindows: pageNonEmptyEntityWindows
-            )
-            return true
+            return (windowEntityTokens, pageDF, pageEntityTokenCount, pageNonEmptyEntityWindows)
         }
 
         mutating func removePages(from startIndex: Int) {
@@ -268,12 +282,7 @@ enum ManuscriptIndex {
             guard !weightedQuery.isEmpty else { return [] }
             let queryTokenSet = Set(weightedQuery.map(\.token))
 
-            var matchedCandidates: [(globalIndex: Int, text: String, bodyTokens: [String], entityTokens: [String])] = []
-            var globalDF: [String: Int] = [:]
-            var totalDocCount = 0
-            var totalBodyTokens = 0
-            var totalEntityTokens = 0
-            var nonEmptyEntityDocs = 0
+            var accumulator = BM25ScanAccumulator()
 
             for page in sortedPages {
                 if let limit = effectiveLimit, page.utf16Start >= limit { break }
@@ -283,59 +292,31 @@ enum ManuscriptIndex {
                     && minUTF16Offset <= page.utf16Start
 
                 if fullPageIncluded {
-                    let pageBaseIndex = totalDocCount
-                    totalDocCount += page.windows.count
-                    totalBodyTokens += page.pageBodyTokenCount
-                    totalEntityTokens += page.pageEntityTokenCount
-                    nonEmptyEntityDocs += page.pageNonEmptyEntityWindows
-
-                    var pageHasHit = false
-                    for token in queryTokenSet {
-                        if let count = page.pageDF[token], count > 0 {
-                            globalDF[token, default: 0] += count
-                            pageHasHit = true
-                        }
-                    }
-                    // 页级 DF 剪枝：整页未命中任何查询词时直接跳过窗口扫描。
-                    guard pageHasHit else { continue }
-                    for (localIdx, window) in page.windows.enumerated() {
-                        matchedCandidates.append((
-                            globalIndex: pageBaseIndex + localIdx,
-                            text: window.text,
-                            bodyTokens: page.windowBodyTokens[localIdx],
-                            entityTokens: page.windowEntityTokens[localIdx]
-                        ))
-                    }
+                    accumulator.accumulateFullPage(page, queryTokenSet: queryTokenSet)
                 } else {
-                    collectPartialPageCandidates(
-                        page: page,
+                    accumulator.collectPartialPage(
+                        page,
                         minUTF16Offset: minUTF16Offset,
                         effectiveLimit: effectiveLimit,
-                        queryTokenSet: queryTokenSet,
-                        totalDocCount: &totalDocCount,
-                        totalBodyTokens: &totalBodyTokens,
-                        totalEntityTokens: &totalEntityTokens,
-                        nonEmptyEntityDocs: &nonEmptyEntityDocs,
-                        globalDF: &globalDF,
-                        matchedCandidates: &matchedCandidates
+                        queryTokenSet: queryTokenSet
                     )
                 }
             }
 
-            guard totalDocCount > 0, !matchedCandidates.isEmpty else { return [] }
-            let docCount = Double(totalDocCount)
-            let avgBodyLen = max(1.0, Double(totalBodyTokens) / docCount)
-            let avgEntityLen = max(1.0, Double(totalEntityTokens) / Double(max(1, nonEmptyEntityDocs)))
+            guard accumulator.totalDocCount > 0, !accumulator.matchedCandidates.isEmpty else { return [] }
+            let docCount = Double(accumulator.totalDocCount)
+            let avgBodyLen = max(1.0, Double(accumulator.totalBodyTokens) / docCount)
+            let avgEntityLen = max(1.0, Double(accumulator.totalEntityTokens) / Double(max(1, accumulator.nonEmptyEntityDocs)))
             let entitySpec = ManuscriptIndex.windowFieldSpecs[0]
             let bodySpec = ManuscriptIndex.windowFieldSpecs[1]
 
-            let scored: [Excerpt] = matchedCandidates.compactMap { item in
+            let scored: [Excerpt] = accumulator.matchedCandidates.compactMap { item in
                 scoreCandidateWindow(
                     item: item,
                     queryTokenSet: queryTokenSet,
                     weightedQuery: weightedQuery,
-                    globalDF: globalDF,
-                    totalDocCount: totalDocCount,
+                    globalDF: accumulator.globalDF,
+                    totalDocCount: accumulator.totalDocCount,
                     avgBodyLen: avgBodyLen,
                     avgEntityLen: avgEntityLen,
                     entitySpec: entitySpec,
@@ -354,44 +335,76 @@ enum ManuscriptIndex {
         private static let minScoreThreshold = 0.35
         private static let recencyBiasWeight = 0.05
 
-        private func collectPartialPageCandidates(
-            page: CachedPage,
-            minUTF16Offset: Int,
-            effectiveLimit: Int?,
-            queryTokenSet: Set<String>,
-            totalDocCount: inout Int,
-            totalBodyTokens: inout Int,
-            totalEntityTokens: inout Int,
-            nonEmptyEntityDocs: inout Int,
-            globalDF: inout [String: Int],
-            matchedCandidates: inout [(globalIndex: Int, text: String, bodyTokens: [String], entityTokens: [String])]
-        ) {
-            for (localIdx, window) in page.windows.enumerated() {
-                let globalWindowStart = page.utf16Start + window.utf16Start
-                let globalWindowEnd = globalWindowStart + window.utf16Length
-                if minUTF16Offset > 0, globalWindowStart < minUTF16Offset { continue }
-                if let limit = effectiveLimit, globalWindowEnd > limit { continue }
+        private struct BM25ScanAccumulator {
+            var totalDocCount = 0
+            var totalBodyTokens = 0
+            var totalEntityTokens = 0
+            var nonEmptyEntityDocs = 0
+            var globalDF: [String: Int] = [:]
+            var matchedCandidates: [(globalIndex: Int, text: String, bodyTokens: [String], entityTokens: [String])] = []
 
-                let globalIndex = totalDocCount
-                totalDocCount += 1
-                let bodyTokens = page.windowBodyTokens[localIdx]
-                let entityTokens = page.windowEntityTokens[localIdx]
-                totalBodyTokens += bodyTokens.count
-                totalEntityTokens += entityTokens.count
-                if !entityTokens.isEmpty { nonEmptyEntityDocs += 1 }
+            mutating func accumulateFullPage(
+                _ page: CachedPage,
+                queryTokenSet: Set<String>
+            ) {
+                let pageBaseIndex = totalDocCount
+                totalDocCount += page.windows.count
+                totalBodyTokens += page.pageBodyTokenCount
+                totalEntityTokens += page.pageEntityTokenCount
+                nonEmptyEntityDocs += page.pageNonEmptyEntityWindows
 
-                let matchedTokens = Set(bodyTokens.filter { queryTokenSet.contains($0) })
-                    .union(entityTokens.filter { queryTokenSet.contains($0) })
-                guard !matchedTokens.isEmpty else { continue }
-                for token in matchedTokens {
-                    globalDF[token, default: 0] += 1
+                var pageHasHit = false
+                for token in queryTokenSet {
+                    if let count = page.pageDF[token], count > 0 {
+                        globalDF[token, default: 0] += count
+                        pageHasHit = true
+                    }
                 }
-                matchedCandidates.append((
-                    globalIndex: globalIndex,
-                    text: window.text,
-                    bodyTokens: bodyTokens,
-                    entityTokens: entityTokens
-                ))
+                // 页级 DF 剪枝：整页未命中任何查询词时直接跳过窗口扫描。
+                guard pageHasHit else { return }
+                for (localIdx, window) in page.windows.enumerated() {
+                    matchedCandidates.append((
+                        globalIndex: pageBaseIndex + localIdx,
+                        text: window.text,
+                        bodyTokens: page.windowBodyTokens[localIdx],
+                        entityTokens: page.windowEntityTokens[localIdx]
+                    ))
+                }
+            }
+
+            mutating func collectPartialPage(
+                _ page: CachedPage,
+                minUTF16Offset: Int,
+                effectiveLimit: Int?,
+                queryTokenSet: Set<String>
+            ) {
+                for (localIdx, window) in page.windows.enumerated() {
+                    let globalWindowStart = page.utf16Start + window.utf16Start
+                    let globalWindowEnd = globalWindowStart + window.utf16Length
+                    if minUTF16Offset > 0, globalWindowStart < minUTF16Offset { continue }
+                    if let limit = effectiveLimit, globalWindowEnd > limit { continue }
+
+                    let globalIndex = totalDocCount
+                    totalDocCount += 1
+                    let bodyTokens = page.windowBodyTokens[localIdx]
+                    let entityTokens = page.windowEntityTokens[localIdx]
+                    totalBodyTokens += bodyTokens.count
+                    totalEntityTokens += entityTokens.count
+                    if !entityTokens.isEmpty { nonEmptyEntityDocs += 1 }
+
+                    let matchedTokens = Set(bodyTokens.filter { queryTokenSet.contains($0) })
+                        .union(entityTokens.filter { queryTokenSet.contains($0) })
+                    guard !matchedTokens.isEmpty else { continue }
+                    for token in matchedTokens {
+                        globalDF[token, default: 0] += 1
+                    }
+                    matchedCandidates.append((
+                        globalIndex: globalIndex,
+                        text: window.text,
+                        bodyTokens: bodyTokens,
+                        entityTokens: entityTokens
+                    ))
+                }
             }
         }
 
@@ -561,19 +574,14 @@ enum ManuscriptIndex {
                 while offset < endLimit {
                     var sliceLen = min(280, endLimit - offset)
                     if offset + sliceLen < endLimit, sliceLen > 1 {
-                        let ch = nsText.character(at: offset + sliceLen)
-                        if ch >= 0xDC00, ch <= 0xDFFF { sliceLen -= 1 }
+                        sliceLen = max(1, UTF16Boundary.alignBackward(offset + sliceLen, in: nsText) - offset)
                     }
                     normalizedSpans.append(NSRange(location: offset, length: sliceLen))
                     if offset + sliceLen >= endLimit { break }
-                    var nextOffset = offset + max(1, sliceLen - 40)
-                    if nextOffset < endLimit {
-                        let ch = nsText.character(at: nextOffset)
-                        if ch >= 0xDC00, ch <= 0xDFFF {
-                            nextOffset = max(offset + 1, nextOffset - 1)
-                        }
-                    }
-                    offset = nextOffset
+                    let rawNext = offset + max(1, sliceLen - 40)
+                    offset = rawNext < endLimit
+                        ? max(offset + 1, UTF16Boundary.alignBackward(rawNext, in: nsText))
+                        : rawNext
                 }
             }
         }

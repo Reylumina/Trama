@@ -87,60 +87,25 @@ struct UniversePane: View {
     private var list: some View {
         List {
             ForEach(sections) { section in
-                Section {
-                    ForEach(section.entries) { entry in
-                        row(entry)
-                    }
-                } header: {
-                    AppSectionHeader(title: section.kind.displayName)
-                }
+                sectionView(for: section)
             }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
     }
 
-    private func row(_ entry: UniverseEntry) -> some View {
-        HStack(alignment: .center, spacing: Theme.Spacing.m) {
-            Toggle("", isOn: Binding(
-                get: { entry.enabled && isEnabled(entry) },
-                set: { on in toggle(entry, on: on) }
-            ))
-            .labelsHidden()
-            .controlSize(.small)
-            .disabled(!entry.enabled)
-            .accessibilityLabel("本书启用「\(entry.title)」")
-
-            NavigationLink(value: entry) {
-                entryLabel(entry)
+    private func sectionView(for section: UniverseSectionGroup) -> some View {
+        Section {
+            ForEach(section.entries) { entry in
+                UniverseEntryRow(
+                    entry: entry,
+                    isBookEnabled: isEnabled(entry),
+                    onToggle: { on in toggle(entry, on: on) },
+                    onDelete: { pendingDelete = entry }
+                )
             }
-        }
-        .frame(minHeight: Theme.Layout.rowContentHeight)
-        .themeAnimation(Theme.motionSelection, value: entry.enabled)
-        .swipeActions(edge: .trailing) {
-            Button(role: .destructive) {
-                pendingDelete = entry
-            } label: {
-                Label("删除", systemImage: "trash")
-            }
-        }
-    }
-
-    private func entryLabel(_ entry: UniverseEntry) -> some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-            HStack(spacing: Theme.Spacing.xs) {
-                Text(entry.title)
-                    .font(Theme.label)
-                if !entry.enabled {
-                    StatusPill(text: "已停用", tone: .warning)
-                }
-            }
-            if !entry.body.isEmpty {
-                Text(entry.body)
-                    .font(Theme.labelSmall)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
+        } header: {
+            AppSectionHeader(title: section.kind.displayName)
         }
     }
 
@@ -171,31 +136,39 @@ struct UniversePane: View {
             .keyboardDismissOnScroll()
             .navigationTitle("新建宇宙资料")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    SheetCloseButton {
-                        if hasDraftChanges {
-                            confirmingDiscardDraft = true
-                        } else {
-                            isCreating = false
-                        }
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    SheetConfirmButton(
-                        title: "保存",
-                        isEnabled: !trimmedDraftTitle.isEmpty
-                    ) {
-                        guard !trimmedDraftTitle.isEmpty else { return }
-                        upsert(UniverseEntry(title: trimmedDraftTitle, body: draftBody, kind: draftKind))
-                        isCreating = false
-                    }
-                }
-            }
+            .toolbar { creationToolbar }
             .discardChangesDialog(isPresented: $confirmingDiscardDraft, hasChanges: hasDraftChanges) {
                 isCreating = false
             }
         }
+    }
+
+    @ToolbarContentBuilder
+    private var creationToolbar: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            SheetCloseButton(action: handleCreationCancel)
+        }
+        ToolbarItem(placement: .confirmationAction) {
+            SheetConfirmButton(
+                title: "保存",
+                isEnabled: !trimmedDraftTitle.isEmpty,
+                action: saveDraftEntry
+            )
+        }
+    }
+
+    private func handleCreationCancel() {
+        if hasDraftChanges {
+            confirmingDiscardDraft = true
+        } else {
+            isCreating = false
+        }
+    }
+
+    private func saveDraftEntry() {
+        guard !trimmedDraftTitle.isEmpty else { return }
+        upsert(UniverseEntry(title: trimmedDraftTitle, body: draftBody, kind: draftKind))
+        isCreating = false
     }
 
     // MARK: - 动作
@@ -351,6 +324,55 @@ private struct UniverseEntryEditor: View {
     }
 }
 
+private struct UniverseEntryRow: View {
+    let entry: UniverseEntry
+    let isBookEnabled: Bool
+    let onToggle: (Bool) -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: Theme.Spacing.m) {
+            Toggle("", isOn: Binding(
+                get: { entry.enabled && isBookEnabled },
+                set: onToggle
+            ))
+            .labelsHidden()
+            .controlSize(.small)
+            .disabled(!entry.enabled)
+            .accessibilityLabel("本书启用「\(entry.title)」")
+
+            NavigationLink(value: entry) {
+                entryLabel
+            }
+        }
+        .frame(minHeight: Theme.Layout.rowContentHeight)
+        .themeAnimation(Theme.motionSelection, value: entry.enabled)
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive, action: onDelete) {
+                Label("删除", systemImage: "trash")
+            }
+        }
+    }
+
+    private var entryLabel: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+            HStack(spacing: Theme.Spacing.xs) {
+                Text(entry.title)
+                    .font(Theme.label)
+                if !entry.enabled {
+                    StatusPill(text: "已停用", tone: .warning)
+                }
+            }
+            if !entry.body.isEmpty {
+                Text(entry.body)
+                    .font(Theme.labelSmall)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+    }
+}
+
 private struct UniverseSectionGroup: Identifiable {
     let kind: UniverseEntry.Kind
     let entries: [UniverseEntry]
@@ -366,15 +388,7 @@ private struct UniverseEntryFields: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.l) {
-            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                AppSectionHeader(title: "类型")
-                Picker("类型", selection: $kind) {
-                    ForEach(UniverseEntry.Kind.allCases) { kind in
-                        Text(kind.displayName).tag(kind)
-                    }
-                }
-                .pickerStyle(.menu)
-            }
+            kindPickerSection
 
             AppTextField(
                 title: "标题",
@@ -389,6 +403,18 @@ private struct UniverseEntryFields: View {
                 minLines: 6,
                 maxLines: 12
             )
+        }
+    }
+
+    private var kindPickerSection: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+            AppSectionHeader(title: "类型")
+            Picker("类型", selection: $kind) {
+                ForEach(UniverseEntry.Kind.allCases) { kind in
+                    Text(kind.displayName).tag(kind)
+                }
+            }
+            .pickerStyle(.menu)
         }
     }
 }

@@ -73,10 +73,11 @@ enum BodyBlockIndex {
             if isBreak(ns.character(at: probe - 1)) { break }
             probe -= 1
         }
-        var cut = probe > floor ? probe : limit
-        if cut > start + 1, isHighSurrogate(ns.character(at: cut - 1)) {
-            cut -= 1
-        }
+        let cut = UTF16Boundary.alignEndExcludingDanglingLead(
+            probe > floor ? probe : limit,
+            in: ns,
+            minEnd: start + 1
+        )
         return max(cut, start + 1)
     }
 
@@ -91,9 +92,5 @@ enum BodyBlockIndex {
         default:
             return false
         }
-    }
-
-    private static func isHighSurrogate(_ ch: unichar) -> Bool {
-        ch >= 0xD800 && ch <= 0xDBFF
     }
 }

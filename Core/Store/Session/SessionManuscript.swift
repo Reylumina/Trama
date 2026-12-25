@@ -34,11 +34,8 @@ extension ProjectSession {
         while prefix < minLen, oldUTF16[prefix] == newUTF16[prefix] {
             prefix += 1
         }
-        if prefix > 0, prefix < minLen {
-            let unit = oldUTF16[prefix]
-            if unit >= 0xDC00 && unit <= 0xDFFF {
-                prefix -= 1
-            }
+        if prefix < minLen {
+            prefix = UTF16Boundary.alignBackward(prefix, in: oldUTF16)
         }
 
         var oldEnd = oldLen
@@ -384,5 +381,38 @@ extension ProjectSession {
             payload.sceneBoundaryOffset = nil
         }
         scheduleSave()
+    }
+
+    // MARK: - 选区改写钩子
+
+    func buildRewritePromptMessages(
+        range: NSRange,
+        selectedText: String,
+        instruction: String,
+        settings: AppSettings
+    ) -> [LLMMessage] {
+        ContextOrchestrator.buildRewritePrompt(
+            workspace: narrativeState,
+            manuscript: manuscript,
+            range: range,
+            selection: selectedText,
+            instruction: instruction,
+            settings: settings
+        )
+    }
+
+    func didApplyManuscriptRewrite(range: NSRange, replacement: String) {
+        guard var workspace = narrativeState else { return }
+        workspace.latestStyleLint = nil
+        let knownEntities = workspace.currentState().entityPages.values.sorted { $0.id < $1.id }
+        let pageIndex = max(0, range.location / max(1, FileStore.bodyPageSize))
+        AnchorExtractor.appendPage(
+            replacement,
+            pageIndex: pageIndex,
+            baseUTF16Offset: range.location,
+            knownEntities: knownEntities,
+            to: &workspace.anchorIndex
+        )
+        noteNarrativeStateUpdated(workspace)
     }
 }

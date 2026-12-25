@@ -41,65 +41,73 @@ struct WriterBodyRangeSheet: View {
 
     private var currentLabel: String {
         let size = session.manuscriptCharacterCount
-        if session.payload.bodyPromptSendWhole {
-            return "全文（\(size.formatted()) 字）"
-        }
-        return "末尾 \(formatCompactChars(session.payload.bodyPromptTailCodePoints)) / 正文 \(size.formatted()) 字"
+        return session.payload.bodyPromptSendWhole
+            ? "全文（\(size.formatted()) 字）"
+            : "末尾 \(formatCompactChars(session.payload.bodyPromptTailCodePoints)) / 正文 \(size.formatted()) 字"
     }
 
     private func formatCompactChars(_ count: Int) -> String {
-        if count >= 1_000_000, count % 1_000_000 == 0 {
-            return "\(count / 1_000_000)M 字"
+        if count >= 1_000_000, count.isMultiple(of: 1_000_000) {
+            "\(count / 1_000_000)M 字"
+        } else if count >= 1_000, count.isMultiple(of: 1_000) {
+            "\(count / 1_000)K 字"
+        } else {
+            "\(count.formatted()) 字"
         }
-        if count >= 1_000, count % 1_000 == 0 {
-            return "\(count / 1_000)K 字"
-        }
-        return "\(count.formatted()) 字"
     }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                        HStack {
-                            Text("发送范围")
-                                .font(Theme.label)
-                                .foregroundStyle(.primary)
-                            Spacer(minLength: 0)
-                            Text(currentLabel)
-                                .font(Theme.numeric)
-                                .foregroundStyle(.secondary)
-                                .contentTransition(.numericText())
-                        }
-
-                        TactileSlider(
-                            value: indexBinding,
-                            in: 0...Double(Self.values.count - 1),
-                            step: 1,
-                            hapticsEnabled: store.settings.hapticsEnabled
-                        )
-                        .accessibilityLabel("正文发送范围")
-                        .accessibilityValue(currentLabel)
-
-                        HStack {
-                            Text("发全文")
-                            Spacer(minLength: 0)
-                            Text(formatCompactChars(Self.values.last ?? 1_000_000))
-                        }
-                        .font(Theme.badge)
-                        .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, Theme.Spacing.xs)
-                }
-            }
-            .navigationTitle("正文发送范围")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
+            rangeForm
+                .navigationTitle("正文发送范围")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { toolbarContent }
         }
+    }
+
+    private var rangeForm: some View {
+        Form {
+            Section { rangeSliderContent }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .confirmationAction) {
+            Button("完成") { dismiss() }
+        }
+    }
+
+    private var rangeSliderContent: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+            HStack {
+                Text("发送范围")
+                    .font(Theme.label)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+                Text(currentLabel)
+                    .font(Theme.numeric)
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.numericText())
+            }
+
+            TactileSlider(
+                value: indexBinding,
+                in: 0...Double(Self.values.count - 1),
+                step: 1,
+                hapticsEnabled: store.settings.hapticsEnabled
+            )
+            .accessibilityLabel("正文发送范围")
+            .accessibilityValue(currentLabel)
+
+            HStack {
+                Text("发全文")
+                Spacer(minLength: 0)
+                Text(formatCompactChars(Self.values.last ?? 1_000_000))
+            }
+            .font(Theme.badge)
+            .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, Theme.Spacing.xs)
     }
 }

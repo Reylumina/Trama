@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 
 /// 书稿落盘加密（Keychain 主密钥 + CryptoKit AES-256-GCM）。
 ///
@@ -9,10 +10,9 @@ enum PayloadCipher {
     /// 文件头标识。固定 8 字节；变更该标识将视为格式变更，既有密文将无法解密。
     private static let magic = Data(AppRuntimeIdentity.payloadCipherMagic.utf8)
 
-    private static let lock = NSLock()
     /// 主密钥在进程内单例缓存；Keychain 读写涉及跨进程系统调用，
     /// 缓存可避免高频自动保存任务产生不必要的系统调用开销。
-    private static var cachedKey: SymmetricKey?
+    private static let cachedKey = OSAllocatedUnfairLock<SymmetricKey?>(initialState: nil)
 
     static func isEncrypted(_ data: Data) -> Bool {
         data.starts(with: magic)
@@ -41,10 +41,10 @@ enum PayloadCipher {
     /// 自检/模拟器没有 Keychain 权限时使用进程内密钥。
     /// 只影响带 `-runSelfCheck` 的调试进程，生产保存仍要求 Keychain 写入成功。
     static func useSelfCheckKey() {
-        lock.lock()
-        defer { lock.unlock() }
-        if cachedKey == nil {
-            cachedKey = SymmetricKey(size: .bits256)
+        cachedKey.withLock { key in
+            if key == nil {
+                key = SymmetricKey(size: .bits256)
+            }
         }
     }
     #endif
@@ -54,30 +54,30 @@ enum PayloadCipher {
     /// 写入后执行回读校验：防止 Keychain 写入失败而仅使用内存临时密钥加密，
     /// 避免应用重启后导致加密数据无法解密。
     private static func masterKey() throws -> SymmetricKey {
-        lock.lock()
-        defer { lock.unlock() }
-        if let cachedKey { return cachedKey }
+        try cachedKey.withLock { cached in
+            if let cached { return cached }
 
-        switch Keychain.readPayloadKey() {
-        case .found(let stored):
-            guard stored.count == SymmetricKeySize.bits256.bitCount / 8 else {
+            switch Keychain.readPayloadKey() {
+            case .found(let stored):
+                guard stored.count == SymmetricKeySize.bits256.bitCount / 8 else {
+                    throw PayloadCipherError.keyUnavailable
+                }
+                let key = SymmetricKey(data: stored)
+                cached = key
+                return key
+            case .notFound:
+                let key = SymmetricKey(size: .bits256)
+                let raw = key.withUnsafeBytes { Data($0) }
+                let status = Keychain.setPayloadKey(raw)
+                guard status == errSecSuccess, Keychain.payloadKey() == raw else {
+                    throw PayloadCipherError.keyUnavailable
+                }
+                cached = key
+                return key
+            case .failed:
+                // 锁屏或受限状态下读不到 Keychain 时返回错误，保留现有主密钥。
                 throw PayloadCipherError.keyUnavailable
             }
-            let key = SymmetricKey(data: stored)
-            cachedKey = key
-            return key
-        case .notFound:
-            let key = SymmetricKey(size: .bits256)
-            let raw = key.withUnsafeBytes { Data($0) }
-            let status = Keychain.setPayloadKey(raw)
-            guard status == errSecSuccess, Keychain.payloadKey() == raw else {
-                throw PayloadCipherError.keyUnavailable
-            }
-            cachedKey = key
-            return key
-        case .failed:
-            // 锁屏或受限状态下读不到 Keychain 时返回错误，保留现有主密钥。
-            throw PayloadCipherError.keyUnavailable
         }
     }
 }

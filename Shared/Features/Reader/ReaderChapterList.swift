@@ -20,35 +20,45 @@ struct ReaderChapterList: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if isLoading {
-                    ProgressView()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if chapters.isEmpty {
-                    EmptyStateView(
-                        symbol: "list.bullet.indent",
-                        title: "还没有章节"
-                    )
-                } else {
-                    List {
-                        ForEach(Array(chapters.enumerated()), id: \.element.id) { index, chapter in
-                            row(index: index, chapter: chapter)
-                        }
-                    }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .pageBackground()
-            .navigationTitle("目录")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    SheetCloseButton(title: "完成") { dismiss() }
-                }
+            contentBody
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .pageBackground()
+                .navigationTitle("目录")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { closeToolbar }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var closeToolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            SheetCloseButton(title: "完成") { dismiss() }
+        }
+    }
+
+    @ViewBuilder
+    private var contentBody: some View {
+        if isLoading {
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if chapters.isEmpty {
+            EmptyStateView(
+                symbol: "list.bullet.indent",
+                title: "还没有章节"
+            )
+        } else {
+            chapterList
+        }
+    }
+
+    private var chapterList: some View {
+        List {
+            ForEach(Array(chapters.enumerated()), id: \.element.id) { index, chapter in
+                row(index: index, chapter: chapter)
             }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
     }
 
     private func row(index: Int, chapter: Chapter) -> some View {

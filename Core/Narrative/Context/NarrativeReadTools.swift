@@ -357,8 +357,9 @@ enum NarrativeReadTools {
             return fullMarkdown
         }
 
+        let lowerSection = cleanSection.lowercased()
         let blocks = fullMarkdown.components(separatedBy: "\n## ")
-        if let hit = blocks.dropFirst().first(where: { $0.localizedCaseInsensitiveContains(cleanSection) }) {
+        if let hit = blocks.dropFirst().first(where: { $0.lowercased().contains(lowerSection) }) {
             return "# \(page.name)\n\n## \(hit)"
         }
         return fullMarkdown
@@ -369,9 +370,10 @@ enum NarrativeReadTools {
         state: NarrativeSnapshot
     ) -> [String] {
         var sections: [String] = []
+        let lowerNeedle = needle.lowercased()
         let eventHits = state.sortedEpisodicEvents().filter { event in
             [event.title, event.arcTitle, event.scene, event.cause, event.development, event.outcome]
-                .contains { !$0.isEmpty && $0.localizedCaseInsensitiveContains(needle) }
+                .contains { !$0.isEmpty && $0.lowercased().contains(lowerNeedle) }
         }
         if !eventHits.isEmpty {
             let lines = eventHits.prefix(4).map { "- \($0.formattedSummaryLine)" }
@@ -381,8 +383,8 @@ enum NarrativeReadTools {
         let threadHits = state.threads.values
             .sorted { $0.updatedAt > $1.updatedAt }
             .filter { thread in
-                thread.goal.localizedCaseInsensitiveContains(needle)
-                    || thread.activationCue.localizedCaseInsensitiveContains(needle)
+                thread.goal.lowercased().contains(lowerNeedle)
+                    || thread.activationCue.lowercased().contains(lowerNeedle)
             }
         if !threadHits.isEmpty {
             let lines = threadHits.prefix(4).map {

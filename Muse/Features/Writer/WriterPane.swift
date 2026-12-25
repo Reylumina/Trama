@@ -81,11 +81,11 @@ struct WriterPane: View {
 
         var id: String {
             switch self {
-            case .manuscript: return "manuscript"
-            case .snapshots: return "snapshots"
-            case .bodyRange: return "bodyRange"
-            case .modelControl: return "modelControl"
-            case .pruneMessage(let message): return "prune-\(message.id)"
+            case .manuscript: "manuscript"
+            case .snapshots: "snapshots"
+            case .bodyRange: "bodyRange"
+            case .modelControl: "modelControl"
+            case .pruneMessage(let message): "prune-\(message.id)"
             }
         }
     }
@@ -107,39 +107,38 @@ struct WriterPane: View {
 
         var id: String {
             switch self {
-            case .append(let message): return "append-\(message.id)"
-            case .rollback(let message): return "rollback-\(message.id)"
-            case .cleanup(let message): return "cleanup-\(message.id)"
-            case .delete(let message): return "delete-\(message.id)"
-            case .deleteMessage(let message): return "delete-message-\(message.id)"
-            case .deleteSelected(let count): return "delete-selected-\(count)"
+            case .append(let message): "append-\(message.id)"
+            case .rollback(let message): "rollback-\(message.id)"
+            case .cleanup(let message): "cleanup-\(message.id)"
+            case .delete(let message): "delete-\(message.id)"
+            case .deleteMessage(let message): "delete-message-\(message.id)"
+            case .deleteSelected(let count): "delete-selected-\(count)"
             }
         }
 
         var title: String {
             switch self {
-            case .append: return "追加到正文？"
-            case .rollback: return "回退到此指令"
-            case .cleanup: return "清理历史版本？"
-            case .delete: return "删除当前版本？"
-            case .deleteMessage: return "删除消息？"
-            case .deleteSelected(let count): return "删除 \(count) 条消息？"
+            case .append: "追加到正文？"
+            case .rollback: "回退到此指令"
+            case .cleanup: "清理历史版本？"
+            case .delete: "删除当前版本？"
+            case .deleteMessage: "删除消息？"
+            case .deleteSelected(let count): "删除 \(count) 条消息？"
             }
         }
 
         var confirmTitle: String {
             switch self {
-            case .append: return "追加"
-            case .rollback: return "回退"
-            case .cleanup, .delete, .deleteMessage, .deleteSelected: return "删除"
+            case .append: "追加"
+            case .rollback: "回退"
+            case .cleanup, .delete, .deleteMessage, .deleteSelected: "删除"
             }
         }
 
         var confirmRole: ButtonRole? {
             switch self {
-            case .append: return nil
-            case .rollback, .cleanup, .delete, .deleteMessage, .deleteSelected:
-                return .destructive
+            case .append: nil
+            case .rollback, .cleanup, .delete, .deleteMessage, .deleteSelected: .destructive
             }
         }
     }
@@ -153,15 +152,7 @@ struct WriterPane: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: Theme.Spacing.xs) {
-                    WriterToolStatusLine(controller: controller)
-                    bottomBar
-                }
-                .onGeometryChange(for: CGFloat.self) { proxy in
-                    proxy.size.height
-                } action: { height in
-                    updateBottomBarHeight(height)
-                }
+                bottomBarInset
             }
             // 撤销提示条以浮层展示于输入条上方，不影响对话内容高度。
             .overlay(alignment: .bottom) {
@@ -187,12 +178,7 @@ struct WriterPane: View {
                 messageAction?.title ?? "确认操作",
                 isPresented: messageActionBinding
             ) {
-                if let action = messageAction {
-                    Button(action.confirmTitle, role: action.confirmRole) {
-                        performMessageAction(action)
-                    }
-                }
-                Button("取消", role: .cancel) { messageAction = nil }
+                messageAlertActions
             }
             .sheet(item: $activeSheet, onDismiss: sheetDidDismiss) { sheet in
                 sheetContent(for: sheet)
@@ -219,6 +205,28 @@ struct WriterPane: View {
             }
             .onAppear(perform: handleAppear)
             .onDisappear(perform: handleDisappear)
+    }
+
+    private var bottomBarInset: some View {
+        VStack(spacing: Theme.Spacing.xs) {
+            WriterToolStatusLine(controller: controller)
+            bottomBar
+        }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { height in
+            updateBottomBarHeight(height)
+        }
+    }
+
+    @ViewBuilder
+    private var messageAlertActions: some View {
+        if let action = messageAction {
+            Button(action.confirmTitle, role: action.confirmRole) {
+                performMessageAction(action)
+            }
+        }
+        Button("取消", role: .cancel) { messageAction = nil }
     }
 
     @ToolbarContentBuilder
@@ -323,58 +331,14 @@ struct WriterPane: View {
     private var chatList: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                // 采用 VStack 承载已按窗口截断的消息列表，确保动态高度计算精确。
-                VStack(alignment: .leading, spacing: Theme.Spacing.l) {
-                    if session.payload.messages.count > visibleMessageCount {
-                        Button("加载更早的对话") {
-                            visibleMessageCount += 30
-                        }
-                        .font(Font.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, Theme.Spacing.s)
-                    }
-
-                    if session.payload.messages.isEmpty {
-                        chatEmptyState
-                    } else {
-                        ForEach(windowedMessages) { message in
-                            messageRow(for: message)
-                        }
-                    }
-
-                    bottomAnchor
-                }
-                // 对话列宽上限 720；正文栏在行内再按「字号 × 36」收窄。
-                .frame(maxWidth: Theme.Layout.chatMaxWidth)
-                .onGeometryChange(for: CGFloat.self) { proxy in
-                    proxy.size.width
-                } action: { width in
-                    updateColumnWidth(width)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, Theme.Layout.readingMargin)
-                .padding(.vertical, Theme.Spacing.m)
-                .onGeometryChange(for: CGFloat.self) { proxy in
-                    proxy.size.height
-                } action: { height in
-                    scrollAnchorMetrics.contentHeight = height
-                    let overflows = height >= scrollAnchorMetrics.viewportHeight
-                    if overflows != contentOverflowsViewport {
-                        contentOverflowsViewport = overflows
-                    }
-                }
+                chatScrollContent
             }
             // 初始通过 defaultScrollAnchor 对齐底部，手动滚动后移除锚点以避免干扰用户浏览。
             .defaultScrollAnchor(scrollAnchor)
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.height
             } action: { height in
-                scrollAnchorMetrics.viewportHeight = height
-                let overflows = scrollAnchorMetrics.contentHeight >= height
-                if overflows != contentOverflowsViewport {
-                    contentOverflowsViewport = overflows
-                }
+                handleViewportHeightChange(height)
             }
             .scrollDismissesKeyboard(.interactively)
             .scrollIndicators(.hidden)
@@ -399,39 +363,10 @@ struct WriterPane: View {
                 )
             }
             .onAppear {
-                // 进页落底：首帧位置由 defaultScrollAnchor(.bottom) 给出，
-                // 这里等一轮布局后再对齐一次，不在布局前按估算行高算偏移。
-                // 动画统一走 motionLayout；减弱动态效果时直接落位。
-                Task { @MainActor in
-                    await Task.yield()
-                    scrollToBottom(
-                        proxy,
-                        animation: Theme.motion(Theme.motionLayout, reduceMotion: reduceMotion)
-                    )
-                }
+                scrollToBottomOnAppear(proxy)
             }
             .onChange(of: session.payload.messages.count) { oldCount, newCount in
-                // 消息列表窗口滚动时裁剪已选择集合，保持与可见行一致。
-                if !selectedMessageIDs.isEmpty {
-                    selectedMessageIDs = WriterSelection.pruning(
-                        selectedMessageIDs,
-                        visible: selectableMessageIDs
-                    )
-                }
-                // 删除/回退会让内容变短，停在原偏移就会露出大片空白；变短时一律回到底部。
-                let shouldFollow = forceScrollToBottom || isAtBottom || newCount < oldCount
-                forceScrollToBottom = false
-                guard shouldFollow else { return }
-                isAtBottom = true
-                // 用户发出消息是直接操作的结果（emphasis）；助手占位、删除等
-                // 属于列表布局变化（layout）。一屏只留一个 emphasis。
-                let sentByUser = newCount > oldCount
-                    && session.payload.messages.last?.role == .user
-                let animation = sentByUser ? Theme.motionEmphasis : Theme.motionLayout
-                scrollToBottom(
-                    proxy,
-                    animation: Theme.motion(animation, reduceMotion: reduceMotion)
-                )
+                handleMessagesCountChange(oldCount: oldCount, newCount: newCount, proxy: proxy)
             }
             .onChange(of: controller.isGenerating) { _, active in
                 guard active else { return }
@@ -442,11 +377,7 @@ struct WriterPane: View {
                 )
             }
             .onChange(of: controller.streamingMessageID) { _, messageID in
-                // 生成结束：流式气泡换成正式气泡，整段按全文重新排版。
-                // 只跟着还在底部的用户落底；已经上滑看历史时保持位置，
-                // 让「回到最新」按钮出现就行。
-                guard messageID == nil else { return }
-                guard isAtBottom else { return }
+                guard messageID == nil, isAtBottom else { return }
                 settleAtBottom(proxy)
             }
             .overlay(alignment: .bottom) {
@@ -455,6 +386,102 @@ struct WriterPane: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var chatScrollContent: some View {
+        // 采用 VStack 承载已按窗口截断的消息列表，确保动态高度计算精确。
+        VStack(alignment: .leading, spacing: Theme.Spacing.l) {
+            if session.payload.messages.count > visibleMessageCount {
+                olderMessagesButton
+            }
+            chatMessagesBody
+            bottomAnchor
+        }
+        // 对话列宽上限 720；正文栏在行内再按「字号 × 36」收窄。
+        .frame(maxWidth: Theme.Layout.chatMaxWidth)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { width in
+            updateColumnWidth(width)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, Theme.Layout.readingMargin)
+        .padding(.vertical, Theme.Spacing.m)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { height in
+            handleContentHeightChange(height)
+        }
+    }
+
+    private var olderMessagesButton: some View {
+        Button("加载更早的对话") {
+            visibleMessageCount += 30
+        }
+        .font(Font.caption)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, Theme.Spacing.s)
+    }
+
+    @ViewBuilder
+    private var chatMessagesBody: some View {
+        if session.payload.messages.isEmpty {
+            chatEmptyState
+        } else {
+            ForEach(windowedMessages) { message in
+                messageRow(for: message)
+            }
+        }
+    }
+
+    private func handleContentHeightChange(_ height: CGFloat) {
+        scrollAnchorMetrics.contentHeight = height
+        let overflows = height >= scrollAnchorMetrics.viewportHeight
+        if overflows != contentOverflowsViewport {
+            contentOverflowsViewport = overflows
+        }
+    }
+
+    private func handleViewportHeightChange(_ height: CGFloat) {
+        scrollAnchorMetrics.viewportHeight = height
+        let overflows = scrollAnchorMetrics.contentHeight >= height
+        if overflows != contentOverflowsViewport {
+            contentOverflowsViewport = overflows
+        }
+    }
+
+    private func scrollToBottomOnAppear(_ proxy: ScrollViewProxy) {
+        // 首帧位置由 defaultScrollAnchor(.bottom) 给出，布局后再对齐一次。
+        Task { @MainActor in
+            await Task.yield()
+            scrollToBottom(
+                proxy,
+                animation: Theme.motion(Theme.motionLayout, reduceMotion: reduceMotion)
+            )
+        }
+    }
+
+    private func handleMessagesCountChange(oldCount: Int, newCount: Int, proxy: ScrollViewProxy) {
+        // 消息列表窗口滚动时裁剪已选择集合，保持与可见行一致。
+        if !selectedMessageIDs.isEmpty {
+            selectedMessageIDs = WriterSelection.pruning(
+                selectedMessageIDs,
+                visible: selectableMessageIDs
+            )
+        }
+        // 删除/回退会让内容变短，停在原偏移就会露出大片空白；变短时一律回到底部。
+        let shouldFollow = forceScrollToBottom || isAtBottom || newCount < oldCount
+        forceScrollToBottom = false
+        guard shouldFollow else { return }
+        isAtBottom = true
+        let sentByUser = newCount > oldCount
+            && session.payload.messages.last?.role == .user
+        let animation = sentByUser ? Theme.motionEmphasis : Theme.motionLayout
+        scrollToBottom(
+            proxy,
+            animation: Theme.motion(animation, reduceMotion: reduceMotion)
+        )
     }
 
     @ViewBuilder

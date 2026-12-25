@@ -371,6 +371,10 @@ final class AppStore {
         }
     }
 
+    private static let branchTitleSuffixRegex = try! NSRegularExpression(
+        pattern: #"(?:\s*·\s*分支\s*\d+)+$"#
+    )
+
     /// 去除标题尾部叠加的「 · 分支 N」，得到稳定的根书名。
     static func normalizedBranchBaseTitle(for project: Project, in projects: [Project]) -> String {
         let root = projects.first { $0.id == project.branchRootId }
@@ -385,10 +389,9 @@ final class AppStore {
         if title.isEmpty {
             title = Project.untitledTitle
         }
-        if let suffix = title.range(
-            of: #"(?:\s*·\s*分支\s*\d+)+$"#,
-            options: .regularExpression
-        ) {
+        let fullRange = NSRange(title.startIndex..<title.endIndex, in: title)
+        if let match = branchTitleSuffixRegex.firstMatch(in: title, range: fullRange),
+           let suffix = Range(match.range, in: title) {
             title.removeSubrange(suffix)
         }
         let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines)

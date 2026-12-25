@@ -21,84 +21,76 @@ struct DisplaySettingsSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                        HStack {
-                            Text("字号")
-                                .font(Theme.label)
-                                .foregroundStyle(.primary)
-                            Spacer(minLength: 0)
-                            Text("\(Int(fontSize)) pt")
-                                .font(Theme.numeric)
-                                .foregroundStyle(.secondary)
-                                .contentTransition(.numericText())
-                        }
-                        IconSliderRow(
-                            value: $fontSize,
-                            range: 13...28,
-                            step: 1,
-                            leadingSymbol: "textformat.size.smaller",
-                            leadingFont: .footnote,
-                            trailingSymbol: "textformat.size.larger",
-                            trailingFont: .title3
-                        )
-                    }
-                    .padding(.vertical, Theme.Spacing.xs)
+            formContent
+                .navigationTitle("阅读显示设置")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { toolbarContent }
+                .alert("恢复默认？", isPresented: $confirmingReset) {
+                    resetAlertActions
                 }
-
-                Section {
-                    VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                        HStack {
-                            Text("行距")
-                                .font(Theme.label)
-                                .foregroundStyle(.primary)
-                            Spacer(minLength: 0)
-                            Text(String(format: "%.1f", lineHeight))
-                                .font(Theme.numeric)
-                                .foregroundStyle(.secondary)
-                                .contentTransition(.numericText())
-                        }
-                        IconSliderRow(
-                            value: $lineHeight,
-                            range: 1.2...2.0,
-                            step: 0.1,
-                            leadingSymbol: "text.alignleft",
-                            leadingFont: .caption,
-                            trailingSymbol: "arrow.up.and.down.text.horizontal",
-                            trailingFont: .footnote
-                        )
-                    }
-                    .padding(.vertical, Theme.Spacing.xs)
-                }
-
-                Section {
-                    previewBlock
-                } header: {
-                    AppSectionHeader(title: "预览")
-                }
-
-                Section {
-                    Button("恢复默认") {
-                        confirmingReset = true
-                    }
-                }
-            }
-            .navigationTitle("阅读显示设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    SheetConfirmButton { dismiss() }
-                }
-            }
-            .alert(
-                "恢复默认？",
-                isPresented: $confirmingReset
-            ) {
-                Button("恢复默认", role: .destructive) { restoreDefaults() }
-                Button("取消", role: .cancel) {}
-            }
         }
+    }
+
+    private var formContent: some View {
+        Form {
+            DisplaySliderSection(
+                title: "字号",
+                valueText: "\(Int(fontSize)) pt",
+                value: $fontSize,
+                range: 13...28,
+                step: 1,
+                leadingSymbol: "textformat.size.smaller",
+                leadingFont: .footnote,
+                trailingSymbol: "textformat.size.larger",
+                trailingFont: .title3
+            )
+
+            DisplaySliderSection(
+                title: "行距",
+                valueText: String(format: "%.1f", lineHeight),
+                value: $lineHeight,
+                range: 1.2...2.0,
+                step: 0.1,
+                leadingSymbol: "text.alignleft",
+                leadingFont: .caption,
+                trailingSymbol: "arrow.up.and.down.text.horizontal",
+                trailingFont: .footnote
+            )
+
+            previewSection
+            resetSection
+        }
+    }
+
+    private var previewSection: some View {
+        Section {
+            previewBlock
+        } header: {
+            AppSectionHeader(title: "预览")
+        }
+    }
+
+    private var resetSection: some View {
+        Section {
+            Button("恢复默认", action: confirmReset)
+        }
+    }
+
+    private func confirmReset() {
+        confirmingReset = true
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .confirmationAction) {
+            SheetConfirmButton { dismiss() }
+        }
+    }
+
+    @ViewBuilder
+    private var resetAlertActions: some View {
+        Button("恢复默认", role: .destructive) { restoreDefaults() }
+        Button("取消", role: .cancel) {}
     }
 
     private var previewBlock: some View {
@@ -115,6 +107,53 @@ struct DisplaySettingsSheet: View {
     private func restoreDefaults() {
         fontSize = 17
         lineHeight = WriterTypography.lineHeight
+    }
+}
+
+private struct DisplaySliderSection: View {
+    let title: String
+    let valueText: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    let leadingSymbol: String
+    let leadingFont: Font
+    let trailingSymbol: String
+    let trailingFont: Font
+
+    var body: some View {
+        Section {
+            sliderContent
+        }
+    }
+
+    private var sliderContent: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+            headerRow
+            IconSliderRow(
+                value: $value,
+                range: range,
+                step: step,
+                leadingSymbol: leadingSymbol,
+                leadingFont: leadingFont,
+                trailingSymbol: trailingSymbol,
+                trailingFont: trailingFont
+            )
+        }
+        .padding(.vertical, Theme.Spacing.xs)
+    }
+
+    private var headerRow: some View {
+        HStack {
+            Text(title)
+                .font(Theme.label)
+                .foregroundStyle(.primary)
+            Spacer(minLength: 0)
+            Text(valueText)
+                .font(Theme.numeric)
+                .foregroundStyle(.secondary)
+                .contentTransition(.numericText())
+        }
     }
 }
 

@@ -55,20 +55,9 @@ struct EntityPagesView: View {
     var body: some View {
         Group {
             if embeddedInWorld {
-                VStack(spacing: 0) {
-                    if hasEntities || !searchText.isEmpty {
-                        InlineSearchField(placeholder: "搜索名称、别名或摘要", text: $searchText)
-                            .padding(.horizontal, Theme.Spacing.l)
-                            .padding(.bottom, Theme.Spacing.xs)
-                    }
-                    entityList
-                }
+                embeddedContent
             } else {
-                entityList
-                    .searchable(text: $searchText, prompt: "搜索名称、别名或摘要")
-                    .navigationTitle("档案")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { standaloneToolbar }
+                standaloneContent
             }
         }
         .groupedPageBackground()
@@ -102,6 +91,25 @@ struct EntityPagesView: View {
             EntityPageDetailView(session: session, entityID: id)
         }
         #endif
+    }
+
+    private var embeddedContent: some View {
+        VStack(spacing: 0) {
+            if hasEntities || !searchText.isEmpty {
+                InlineSearchField(placeholder: "搜索名称、别名或摘要", text: $searchText)
+                    .padding(.horizontal, Theme.Spacing.l)
+                    .padding(.bottom, Theme.Spacing.xs)
+            }
+            entityList
+        }
+    }
+
+    private var standaloneContent: some View {
+        entityList
+            .searchable(text: $searchText, prompt: "搜索名称、别名或摘要")
+            .navigationTitle("档案")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { standaloneToolbar }
     }
 
     private var entityList: some View {
@@ -153,36 +161,43 @@ struct EntityPagesView: View {
     @ToolbarContentBuilder
     private var standaloneToolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            Menu {
-                Picker("按分类筛选", selection: kindSelectionBinding) {
-                    Text("全部").tag(EntityKind?.none)
-                    ForEach(allKinds, id: \.rawValue) { kind in
-                        Text(WorldViewSupport.entityKindLabel(kind))
-                            .tag(EntityKind?.some(kind))
-                    }
-                }
-            } label: {
-                Image(
-                    systemName: activeSelectedKind == nil
-                        ? "line.3.horizontal.decrease.circle"
-                        : "line.3.horizontal.decrease.circle.fill"
-                )
-            }
-            .accessibilityLabel("按分类筛选")
-
-            Menu {
-                Button("新建档案", systemImage: "plus") {
-                    showingCreateSheet = true
-                }
-                Button("从正文提取档案", systemImage: "arrow.clockwise") {
-                    triggerExtractFromManuscript()
-                }
-                .disabled(isExtracting || isExtractingExternal || !hasManuscriptContent)
-            } label: {
-                Image(systemName: "plus")
-            }
-            .accessibilityLabel("添加档案")
+            kindFilterMenu
+            addEntityMenu
         }
+    }
+
+    private var kindFilterMenu: some View {
+        Menu {
+            Picker("按分类筛选", selection: kindSelectionBinding) {
+                Text("全部").tag(EntityKind?.none)
+                ForEach(allKinds, id: \.rawValue) { kind in
+                    Text(WorldViewSupport.entityKindLabel(kind))
+                        .tag(EntityKind?.some(kind))
+                }
+            }
+        } label: {
+            Image(
+                systemName: activeSelectedKind == nil
+                    ? "line.3.horizontal.decrease.circle"
+                    : "line.3.horizontal.decrease.circle.fill"
+            )
+        }
+        .accessibilityLabel("按分类筛选")
+    }
+
+    private var addEntityMenu: some View {
+        Menu {
+            Button("新建档案", systemImage: "plus") {
+                showingCreateSheet = true
+            }
+            Button("从正文提取档案", systemImage: "arrow.clockwise") {
+                triggerExtractFromManuscript()
+            }
+            .disabled(isExtracting || isExtractingExternal || !hasManuscriptContent)
+        } label: {
+            Image(systemName: "plus")
+        }
+        .accessibilityLabel("添加档案")
     }
 
     private var filteredEntities: [EntityPage] {
@@ -208,36 +223,49 @@ struct EntityPagesView: View {
                 emptyStateView
             }
         } else if let selected = activeSelectedKind {
-            Section {
-                entityRows(for: filtered)
-            } header: {
-                HStack {
-                    AppSectionHeader(
-                        title: "\(WorldViewSupport.entityKindLabel(selected))（\(filtered.count)）"
-                    )
-                    Spacer(minLength: 0)
-                    Button("显示全部") {
-                        withAnimation(Theme.motionSelection) {
-                            setSelectedKind(nil)
-                        }
-                    }
-                    .font(Theme.metadata)
-                    .buttonStyle(.borderless)
-                }
-            }
+            selectedKindSection(for: selected, pages: filtered)
         } else {
             ForEach(allKinds, id: \.rawValue) { kind in
-                let group = filtered.filter { $0.kind == kind }
-                if !group.isEmpty {
-                    Section {
-                        entityRows(for: group)
-                    } header: {
-                        AppSectionHeader(
-                            title: "\(WorldViewSupport.entityKindLabel(kind))（\(group.count)）"
-                        )
-                    }
-                }
+                kindGroupSection(for: kind, filtered: filtered)
             }
+        }
+    }
+
+    private func selectedKindSection(for kind: EntityKind, pages: [EntityPage]) -> some View {
+        Section {
+            entityRows(for: pages)
+        } header: {
+            HStack {
+                AppSectionHeader(
+                    title: "\(WorldViewSupport.entityKindLabel(kind))（\(pages.count)）"
+                )
+                Spacer(minLength: 0)
+                Button("显示全部") {
+                    clearKindFilter()
+                }
+                .font(Theme.metadata)
+                .buttonStyle(.borderless)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func kindGroupSection(for kind: EntityKind, filtered: [EntityPage]) -> some View {
+        let group = filtered.filter { $0.kind == kind }
+        if !group.isEmpty {
+            Section {
+                entityRows(for: group)
+            } header: {
+                AppSectionHeader(
+                    title: "\(WorldViewSupport.entityKindLabel(kind))（\(group.count)）"
+                )
+            }
+        }
+    }
+
+    private func clearKindFilter() {
+        withAnimation(Theme.motionSelection) {
+            setSelectedKind(nil)
         }
     }
 
@@ -246,7 +274,11 @@ struct EntityPagesView: View {
             NavigationLink {
                 EntityPageDetailView(session: session, entityID: page.id)
             } label: {
-                entityRow(for: page)
+                EntityPageRowView(
+                    page: page,
+                    factCount: factCountsByEntity[page.id] ?? 0,
+                    beliefCount: beliefCountsByEntity[page.id] ?? 0
+                )
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 Button("删除", role: .destructive) {
@@ -341,69 +373,6 @@ struct EntityPagesView: View {
         }
     }
 
-    private func entityRow(for page: EntityPage) -> some View {
-        let factCount = factCountsByEntity[page.id] ?? 0
-        let beliefCount = beliefCountsByEntity[page.id] ?? 0
-        let cleanSummary = page.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanIdentity = page.identity.trimmingCharacters(in: .whitespacesAndNewlines)
-        let aliasFallback = page.aliases.isEmpty ? "" : "别名：" + page.aliases.joined(separator: "、")
-        let previewText = !cleanSummary.isEmpty
-            ? cleanSummary
-            : (!cleanIdentity.isEmpty ? cleanIdentity : aliasFallback)
-        let countsText = nonZeroCountsSummary(
-            facts: factCount,
-            beliefs: page.kind == .character || beliefCount > 0 ? beliefCount : 0
-        )
-
-        return VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-            HStack(spacing: Theme.Spacing.xs) {
-                Text(page.name)
-                    .font(Theme.labelEmphasis)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                if page.isLocked {
-                    Image(systemName: "lock.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .accessibilityLabel("已锁定基础设定")
-                }
-                if page.kind == .lore, page.activationMode == .always {
-                    StatusPill(text: "常驻", tone: .accent)
-                }
-                if !page.enabled {
-                    StatusPill(text: "已停用", tone: .neutral)
-                }
-                Spacer(minLength: 0)
-                if !page.conflictWarnings.isEmpty {
-                    StatusPill(
-                        text: "\(page.conflictWarnings.count) 条待确认",
-                        tone: .warning
-                    )
-                } else if let countsText {
-                    Text(countsText)
-                        .font(Theme.numericSmall)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
-            }
-
-            if !previewText.isEmpty {
-                Text(previewText)
-                    .font(Theme.labelSmall)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        }
-        .padding(.vertical, Theme.Spacing.xs)
-    }
-
-    private func nonZeroCountsSummary(facts: Int, beliefs: Int) -> String? {
-        var parts: [String] = []
-        if facts > 0 { parts.append("\(facts) 事实") }
-        if beliefs > 0 { parts.append("\(beliefs) 认知") }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
     private func reloadState() {
         do {
             let state = try WorldViewSupport.loadState(session: session, store: store)
@@ -459,4 +428,77 @@ struct EntityPagesView: View {
         }
     }
     #endif
+}
+
+private struct EntityPageRowView: View {
+    let page: EntityPage
+    let factCount: Int
+    let beliefCount: Int
+
+    private var previewText: String {
+        let cleanSummary = page.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanSummary.isEmpty { return cleanSummary }
+        let cleanIdentity = page.identity.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanIdentity.isEmpty { return cleanIdentity }
+        return page.aliases.isEmpty ? "" : "别名：" + page.aliases.joined(separator: "、")
+    }
+
+    private var countsText: String? {
+        let visibleBeliefs = page.kind == .character || beliefCount > 0 ? beliefCount : 0
+        var parts: [String] = []
+        if factCount > 0 { parts.append("\(factCount) 事实") }
+        if visibleBeliefs > 0 { parts.append("\(visibleBeliefs) 认知") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+            headerRow
+            if !previewText.isEmpty {
+                Text(previewText)
+                    .font(Theme.labelSmall)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, Theme.Spacing.xs)
+    }
+
+    private var headerRow: some View {
+        HStack(spacing: Theme.Spacing.xs) {
+            Text(page.name)
+                .font(Theme.labelEmphasis)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            if page.isLocked {
+                Image(systemName: "lock.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityLabel("已锁定基础设定")
+            }
+            if page.kind == .lore, page.activationMode == .always {
+                StatusPill(text: "常驻", tone: .accent)
+            }
+            if !page.enabled {
+                StatusPill(text: "已停用", tone: .neutral)
+            }
+            Spacer(minLength: 0)
+            trailingStatus
+        }
+    }
+
+    @ViewBuilder
+    private var trailingStatus: some View {
+        if !page.conflictWarnings.isEmpty {
+            StatusPill(
+                text: "\(page.conflictWarnings.count) 条待确认",
+                tone: .warning
+            )
+        } else if let countsText {
+            Text(countsText)
+                .font(Theme.numericSmall)
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+        }
+    }
 }

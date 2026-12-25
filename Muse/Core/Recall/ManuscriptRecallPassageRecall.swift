@@ -98,32 +98,63 @@ extension ManuscriptRecallIndex {
         highConfidenceOnly: Bool
     ) -> [RecalledPassage] {
         guard tokenBudget > 0, !paragraphs.isEmpty else { return [] }
+        let effectiveQuery = resolveEffectiveQuery(query: query, tailText: tailText)
+        let exclusionOffset = trailingExclusionOffset(tailText: tailText, explicit: excludeTrailingUTF16)
+        guard let accessibleEnd = paragraphs.last(where: { isEligible($0, exclusionOffset: exclusionOffset) })?.paragraphNumber else {
+            return []
+        }
+
+        let intervals = buildCandidateIntervals(
+            effectiveQuery: effectiveQuery,
+            exclusionOffset: exclusionOffset,
+            tokenBudget: tokenBudget,
+            highConfidenceOnly: highConfidenceOnly
+        )
+        guard !intervals.isEmpty else { return [] }
+
+        var (selected, usedTokens) = selectIntervalsWithinBudget(
+            intervals,
+            accessibleEnd: accessibleEnd,
+            tokenBudget: tokenBudget
+        )
+        guard !selected.isEmpty else { return [] }
+
+        expandMultiHitIntervals(
+            &selected,
+            usedTokens: &usedTokens,
+            accessibleEnd: accessibleEnd,
+            tokenBudget: tokenBudget
+        )
+        return renderPassages(selected)
+    }
+
+    private func isEligible(_ paragraph: ParagraphChunk, exclusionOffset: Int?) -> Bool {
+        guard let exclusionOffset else { return true }
+        return NSMaxRange(paragraph.utf16Range) <= exclusionOffset
+    }
+
+    private func resolveEffectiveQuery(query: String, tailText: String) -> String {
         let cleanQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanTail = tailText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveQuery: String
         if cleanQuery.isEmpty {
-            effectiveQuery = cleanTail
-        } else if ManuscriptTokenizer.weightedQueryTerms(for: cleanQuery).isEmpty {
-            effectiveQuery = cleanQuery + "\n" + PromptComposer.codePointTail(cleanTail, limit: 600)
-        } else {
-            effectiveQuery = cleanQuery
+            return cleanTail
         }
-        let exclusionOffset = trailingExclusionOffset(
-            tailText: tailText,
-            explicit: excludeTrailingUTF16
-        )
-        func isEligible(_ paragraph: ParagraphChunk) -> Bool {
-            guard let exclusionOffset else { return true }
-            return NSMaxRange(paragraph.utf16Range) <= exclusionOffset
+        if ManuscriptTokenizer.weightedQueryTerms(for: cleanQuery).isEmpty {
+            return cleanQuery + "\n" + PromptComposer.codePointTail(cleanTail, limit: 600)
         }
-        let accessible = paragraphs.filter(isEligible)
-        guard let accessibleEnd = accessible.last?.paragraphNumber else { return [] }
+        return cleanQuery
+    }
 
-        let scored = recallScored(query: effectiveQuery, minimumScore: 0.01)
-            .filter {
-                isEligible($0.paragraph)
-                    && sceneByParagraphNumber[$0.paragraph.paragraphNumber] != nil
-            }
+    private func buildCandidateIntervals(
+        effectiveQuery: String,
+        exclusionOffset: Int?,
+        tokenBudget: Int,
+        highConfidenceOnly: Bool
+    ) -> [RecallInterval] {
+        let scored = recallScored(query: effectiveQuery, minimumScore: 0.01).filter {
+            isEligible($0.paragraph, exclusionOffset: exclusionOffset)
+                && sceneByParagraphNumber[$0.paragraph.paragraphNumber] != nil
+        }
         guard let top = scored.first else { return [] }
         if highConfidenceOnly,
            !scored.contains(where: {
@@ -131,51 +162,37 @@ extension ManuscriptRecallIndex {
            }) {
             return []
         }
-        let topScore = top.score
-        let scoreFloor = max(0.01, topScore * Self.relativeCandidateScoreFloor)
+
+        let scoreFloor = max(0.01, top.score * Self.relativeCandidateScoreFloor)
         let candidates = scored.filter { $0.score >= scoreFloor }
         guard !candidates.isEmpty else { return [] }
 
-        var hitsByScene: [String: (scene: SceneChunk, hits: [RecallScore])] = [:]
-        for candidate in candidates {
-            guard let scene = sceneByParagraphNumber[candidate.paragraph.paragraphNumber] else {
-                continue
-            }
-            if var group = hitsByScene[scene.id] {
-                group.hits.append(candidate)
-                hitsByScene[scene.id] = group
-            } else {
-                hitsByScene[scene.id] = (scene: scene, hits: [candidate])
-            }
+        let grouped = Dictionary(grouping: candidates) {
+            sceneByParagraphNumber[$0.paragraph.paragraphNumber]!.id
         }
-
-        var intervals: [RecallInterval] = []
-        for group in hitsByScene.values {
-            let sortedHits = group.hits.sorted {
-                $0.paragraph.paragraphNumber < $1.paragraph.paragraphNumber
+        return grouped.values.flatMap { group -> [RecallInterval] in
+            guard let first = group.first,
+                  let scene = sceneByParagraphNumber[first.paragraph.paragraphNumber] else {
+                return []
             }
-            intervals.append(contentsOf: splitIntervals(
-                scene: group.scene,
-                hits: sortedHits,
-                tokenBudget: tokenBudget
-            ))
+            let sortedHits = group.sorted { $0.paragraph.paragraphNumber < $1.paragraph.paragraphNumber }
+            return splitIntervals(scene: scene, hits: sortedHits, tokenBudget: tokenBudget)
         }
-        guard !intervals.isEmpty else { return [] }
+    }
 
-        let rankedIntervals = intervals.sorted { lhs, rhs in
-            if lhs.relevance != rhs.relevance { return lhs.relevance > rhs.relevance }
-            if lhs.scene.chapterNumber != rhs.scene.chapterNumber {
-                return lhs.scene.chapterNumber < rhs.scene.chapterNumber
-            }
-            if lhs.startParagraph != rhs.startParagraph {
-                return lhs.startParagraph < rhs.startParagraph
-            }
-            return lhs.endParagraph < rhs.endParagraph
+    private func selectIntervalsWithinBudget(
+        _ intervals: [RecallInterval],
+        accessibleEnd: Int,
+        tokenBudget: Int
+    ) -> (selected: [RecallInterval], usedTokens: Int) {
+        let ranked = intervals.sorted {
+            (-$0.relevance, $0.scene.chapterNumber, $0.startParagraph, $0.endParagraph)
+                < (-$1.relevance, $1.scene.chapterNumber, $1.startParagraph, $1.endParagraph)
         }
-
         var selected: [RecallInterval] = []
         var usedTokens = 0
-        for interval in rankedIntervals {
+
+        for interval in ranked {
             let sceneStart = interval.scene.startParagraph
             let sceneEnd = min(interval.scene.endParagraph, accessibleEnd)
             guard sceneStart <= sceneEnd else { continue }
@@ -185,11 +202,7 @@ extension ManuscriptRecallIndex {
             let marginTokens = tokenCost(from: marginStart, to: marginEnd)
             let marginFits = marginTokens <= tokenBudget
                 && usedTokens + marginTokens <= tokenBudget
-                && !overlapsSelected(
-                    startParagraph: marginStart,
-                    endParagraph: marginEnd,
-                    selected: selected
-                )
+                && !overlapsSelected(startParagraph: marginStart, endParagraph: marginEnd, selected: selected)
             if marginFits {
                 selected.append(RecallInterval(
                     scene: interval.scene,
@@ -204,26 +217,26 @@ extension ManuscriptRecallIndex {
             }
 
             let baseFits = usedTokens + interval.estimatedTokens <= tokenBudget
-                && !overlapsSelected(
-                    startParagraph: interval.startParagraph,
-                    endParagraph: interval.endParagraph,
-                    selected: selected
-                )
+                && !overlapsSelected(startParagraph: interval.startParagraph, endParagraph: interval.endParagraph, selected: selected)
             if baseFits {
                 selected.append(interval)
                 usedTokens += interval.estimatedTokens
             }
         }
-        guard !selected.isEmpty else { return [] }
+        return (selected, usedTokens)
+    }
 
-        let expansionOrder = selected.indices.sorted { lhs, rhs in
-            let left = selected[lhs]
-            let right = selected[rhs]
-            if left.relevance != right.relevance { return left.relevance > right.relevance }
-            if left.scene.chapterNumber != right.scene.chapterNumber {
-                return left.scene.chapterNumber < right.scene.chapterNumber
-            }
-            return left.startParagraph < right.startParagraph
+    private func expandMultiHitIntervals(
+        _ selected: inout [RecallInterval],
+        usedTokens: inout Int,
+        accessibleEnd: Int,
+        tokenBudget: Int
+    ) {
+        let expansionOrder = selected.indices.sorted {
+            let left = selected[$0]
+            let right = selected[$1]
+            return (-left.relevance, left.scene.chapterNumber, left.startParagraph)
+                < (-right.relevance, right.scene.chapterNumber, right.startParagraph)
         }
         for index in expansionOrder {
             let interval = selected[index]
@@ -238,9 +251,9 @@ extension ManuscriptRecallIndex {
             let delta = max(0, fullTokens - interval.estimatedTokens)
             guard usedTokens + delta <= tokenBudget else { continue }
             let conflicts = selected.indices.contains { otherIndex in
-                guard otherIndex != index else { return false }
-                let other = selected[otherIndex]
-                return other.startParagraph <= fullEnd && fullStart <= other.endParagraph
+                otherIndex != index
+                    && selected[otherIndex].startParagraph <= fullEnd
+                    && fullStart <= selected[otherIndex].endParagraph
             }
             guard !conflicts else { continue }
             selected[index] = RecallInterval(
@@ -253,17 +266,14 @@ extension ManuscriptRecallIndex {
             )
             usedTokens += delta
         }
+    }
 
-        let ordered = selected.sorted { lhs, rhs in
-            if lhs.scene.chapterNumber != rhs.scene.chapterNumber {
-                return lhs.scene.chapterNumber < rhs.scene.chapterNumber
-            }
-            if lhs.startParagraph != rhs.startParagraph {
-                return lhs.startParagraph < rhs.startParagraph
-            }
-            return lhs.endParagraph < rhs.endParagraph
+    private func renderPassages(_ selected: [RecallInterval]) -> [RecalledPassage] {
+        let ordered = selected.sorted {
+            ($0.scene.chapterNumber, $0.startParagraph, $0.endParagraph)
+                < ($1.scene.chapterNumber, $1.startParagraph, $1.endParagraph)
         }
-        return ordered.compactMap { interval -> RecalledPassage? in
+        return ordered.compactMap { interval in
             let chunks = paragraphs(in: interval.startParagraph...interval.endParagraph)
             guard !chunks.isEmpty else { return nil }
             let text = chunks.map(\.text).joined(separator: "\n\n")

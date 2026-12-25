@@ -8,7 +8,6 @@ import UIKit
 struct SettingsConnectionPage: View {
     let store: AppStore
 
-    @Environment(\.editorialPalette) private var palette
     @State private var editingProvider: ProviderSetting?
     @State private var isTesting = false
     @State private var testMessage: String?
@@ -37,47 +36,17 @@ struct SettingsConnectionPage: View {
 
     private var currentSection: some View {
         Section {
-            HStack(spacing: Theme.Spacing.m) {
-                if let provider = store.settings.activeProvider {
-                    ProviderIcon(
-                        kind: provider.kind,
-                        baseURL: provider.baseURL,
-                        preset: provider.resolvedPreset,
-                        tint: hasActiveKey ? palette.accent : AppTone.warning.color
-                    )
-                    Text(activeProviderName)
-                        .font(Theme.label)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                } else {
-                    Label("尚未选择 AI 服务商", systemImage: "bolt.horizontal.circle")
-                        .font(Theme.label)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: Theme.Spacing.s)
-                StatusPill(
-                    text: hasActiveKey ? "可用" : "缺 Key",
-                    tone: hasActiveKey ? .success : .warning
-                )
-            }
-            .contentShape(Rectangle())
-            .frame(minHeight: Theme.Layout.rowContentHeight)
+            CurrentProviderStatusRow(
+                provider: store.settings.activeProvider,
+                hasActiveKey: hasActiveKey,
+                activeProviderName: activeProviderName
+            )
 
-            Button {
-                testActiveConnection()
-            } label: {
-                HStack(spacing: Theme.Spacing.s) {
-                    if isTesting {
-                        ProgressView().controlSize(.small)
-                    }
-                    Text(isTesting ? "正在测试…" : "测试连接")
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
-                .frame(minHeight: Theme.Layout.rowContentHeight)
-            }
-            .disabled(isTesting || store.settings.activeProvider == nil)
+            ConnectionTestButtonRow(
+                isTesting: isTesting,
+                isDisabled: isTesting || store.settings.activeProvider == nil,
+                action: testActiveConnection
+            )
 
             if let testMessage {
                 AppStatusLine(
@@ -96,53 +65,40 @@ struct SettingsConnectionPage: View {
     private var providersSection: some View {
         Section {
             ForEach(store.settings.providers) { provider in
-                ConnectionProviderRow(
-                    provider: provider,
-                    isActive: isActive(provider),
-                    onEdit: { editingProvider = provider },
-                    onSetActive: { setActive(provider) }
-                )
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    if !store.isLockedProvider(provider) {
-                        Button(role: .destructive) {
-                            store.deleteProvider(provider)
-                            store.toast = "已删除 \(provider.displayTitle)"
-                        } label: {
-                            Label("删除", systemImage: "trash")
-                        }
-                    }
-                }
+                providerRow(provider)
             }
 
-            Menu {
-                Button("自定义 OpenAI 兼容") {
-                    editingProvider = store.addProvider(kind: .openAICompatible, preset: .custom)
-                }
-                Section("常用兼容预设") {
-                    ForEach([OpenAICompatiblePreset.openAI, .kimi, .zai, .qwen, .miniMax, .grok]) { preset in
-                        Button(preset.title) {
-                            editingProvider = store.addProvider(kind: .openAICompatible, preset: preset)
-                        }
-                    }
-                }
-                Section("原生协议") {
-                    ForEach([ProviderKind.deepseek, .anthropic, .gemini, .openRouter]) { kind in
-                        Button(kind.displayName) {
-                            editingProvider = store.addProvider(kind: kind)
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: Theme.Spacing.s) {
-                    Image(systemName: "plus.circle")
-                    Text("添加服务商")
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
-                .frame(minHeight: Theme.Layout.rowContentHeight)
-            }
+            AddProviderMenuRow(
+                onAddCustom: { editingProvider = store.addProvider(kind: .openAICompatible, preset: .custom) },
+                onAddPreset: { preset in editingProvider = store.addProvider(kind: .openAICompatible, preset: preset) },
+                onAddKind: { kind in editingProvider = store.addProvider(kind: kind) }
+            )
         } header: {
             AppSectionHeader(title: "AI服务商")
+        }
+    }
+
+    private func providerRow(_ provider: ProviderSetting) -> some View {
+        ConnectionProviderRow(
+            provider: provider,
+            isActive: isActive(provider),
+            onEdit: { editingProvider = provider },
+            onSetActive: { setActive(provider) }
+        )
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            deleteSwipeAction(for: provider)
+        }
+    }
+
+    @ViewBuilder
+    private func deleteSwipeAction(for provider: ProviderSetting) -> some View {
+        if !store.isLockedProvider(provider) {
+            Button(role: .destructive) {
+                store.deleteProvider(provider)
+                store.toast = "已删除 \(provider.displayTitle)"
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
         }
     }
 
@@ -250,17 +206,7 @@ private struct ConnectionProviderRow: View {
                     tint: isActive ? palette.accent : .secondary
                 )
                 VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                    HStack(spacing: Theme.Spacing.xs) {
-                        Text(provider.displayTitle)
-                            .font(Theme.label)
-                            .foregroundStyle(.primary)
-                        if isActive {
-                            StatusPill(text: "当前", tone: .accent)
-                        }
-                        if !provider.enabled {
-                            StatusPill(text: "已停用")
-                        }
-                    }
+                    titleLine
 
                     Text(provider.resolvedModel.isEmpty ? "未填写模型" : provider.resolvedModel)
                         .font(Theme.labelSmall)
@@ -294,4 +240,109 @@ private struct ConnectionProviderRow: View {
         }
     }
 
+    private var titleLine: some View {
+        HStack(spacing: Theme.Spacing.xs) {
+            Text(provider.displayTitle)
+                .font(Theme.label)
+                .foregroundStyle(.primary)
+            if isActive {
+                StatusPill(text: "当前", tone: .accent)
+            }
+            if !provider.enabled {
+                StatusPill(text: "已停用")
+            }
+        }
+    }
+}
+
+private struct CurrentProviderStatusRow: View {
+    let provider: ProviderSetting?
+    let hasActiveKey: Bool
+    let activeProviderName: String
+
+    @Environment(\.editorialPalette) private var palette
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.m) {
+            if let provider {
+                ProviderIcon(
+                    kind: provider.kind,
+                    baseURL: provider.baseURL,
+                    preset: provider.resolvedPreset,
+                    tint: hasActiveKey ? palette.accent : AppTone.warning.color
+                )
+                Text(activeProviderName)
+                    .font(Theme.label)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+            } else {
+                Label("尚未选择 AI 服务商", systemImage: "bolt.horizontal.circle")
+                    .font(Theme.label)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: Theme.Spacing.s)
+            StatusPill(
+                text: hasActiveKey ? "可用" : "缺 Key",
+                tone: hasActiveKey ? .success : .warning
+            )
+        }
+        .contentShape(Rectangle())
+        .frame(minHeight: Theme.Layout.rowContentHeight)
+    }
+}
+
+private struct ConnectionTestButtonRow: View {
+    let isTesting: Bool
+    let isDisabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Theme.Spacing.s) {
+                if isTesting {
+                    ProgressView().controlSize(.small)
+                }
+                Text(isTesting ? "正在测试…" : "测试连接")
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+            .frame(minHeight: Theme.Layout.rowContentHeight)
+        }
+        .disabled(isDisabled)
+    }
+}
+
+private struct AddProviderMenuRow: View {
+    let onAddCustom: () -> Void
+    let onAddPreset: (OpenAICompatiblePreset) -> Void
+    let onAddKind: (ProviderKind) -> Void
+
+    var body: some View {
+        Menu {
+            Button("自定义 OpenAI 兼容", action: onAddCustom)
+            Section("常用兼容预设") { presetMenuItems }
+            Section("原生协议") { nativeKindMenuItems }
+        } label: {
+            HStack(spacing: Theme.Spacing.s) {
+                Image(systemName: "plus.circle")
+                Text("添加服务商")
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+            .frame(minHeight: Theme.Layout.rowContentHeight)
+        }
+    }
+
+    private var presetMenuItems: some View {
+        ForEach([OpenAICompatiblePreset.openAI, .kimi, .zai, .qwen, .miniMax, .grok]) { preset in
+            Button(preset.title) { onAddPreset(preset) }
+        }
+    }
+
+    private var nativeKindMenuItems: some View {
+        ForEach([ProviderKind.deepseek, .anthropic, .gemini, .openRouter]) { kind in
+            Button(kind.displayName) { onAddKind(kind) }
+        }
+    }
 }

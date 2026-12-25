@@ -92,23 +92,30 @@ struct EpisodicEventsView: View {
             }
         } else {
             ForEach(arcGroups) { group in
-                Section {
-                    ForEach(group.events) { event in
-                        EpisodicEventRow(
-                            event: event,
-                            participantNames: event.participantEntityIDs.compactMap { entityNames[$0] },
-                            onEdit: { editingTarget = event },
-                            onToggleStatus: {
-                                toggleStatus(event, to: event.status == .ongoing ? .resolved : .ongoing)
-                            },
-                            onDelete: { deleteEvent(event) }
-                        )
-                    }
-                } header: {
-                    AppSectionHeader(title: "\(group.title)（\(group.events.count)）")
-                }
+                arcSection(for: group)
             }
         }
+    }
+
+    private func arcSection(for group: ArcGroup) -> some View {
+        Section {
+            ForEach(group.events) { event in
+                eventRow(for: event)
+            }
+        } header: {
+            AppSectionHeader(title: "\(group.title)（\(group.events.count)）")
+        }
+    }
+
+    private func eventRow(for event: EpisodicEvent) -> some View {
+        let nextStatus: EpisodicEventStatus = event.status == .ongoing ? .resolved : .ongoing
+        return EpisodicEventRowView(
+            event: event,
+            participantNames: event.participantEntityIDs.compactMap { entityNames[$0] },
+            onEdit: { editingTarget = event },
+            onToggleStatus: { toggleStatus(event, to: nextStatus) },
+            onDelete: { deleteEvent(event) }
+        )
     }
 
     private var emptyMessage: String {
@@ -178,7 +185,7 @@ struct EpisodicEventsView: View {
     }
 }
 
-private struct EpisodicEventRow: View {
+private struct EpisodicEventRowView: View {
     let event: EpisodicEvent
     let participantNames: [String]
     let onEdit: () -> Void
@@ -341,21 +348,26 @@ private struct EpisodicEventEditorSheet: View {
             .groupedPageBackground()
             .navigationTitle(existing == nil ? "新建关键事件" : "编辑关键事件")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    SheetCloseButton(title: "取消") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    SheetConfirmButton(title: existing == nil ? "添加" : "保存", isEnabled: !trimmedTitle.isEmpty) {
-                        saveEvent()
-                    }
-                }
-            }
+            .toolbar { editorToolbar }
             .narrativeErrorAlert($errorMessage)
             .task {
                 let workspace = session.ensureNarrativeState()
                 availableEntities = WorldViewSupport.sortedEnabledEntities(from: workspace.currentState())
             }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var editorToolbar: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            SheetCloseButton(title: "取消") { dismiss() }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+            SheetConfirmButton(
+                title: existing == nil ? "添加" : "保存",
+                isEnabled: !trimmedTitle.isEmpty,
+                action: saveEvent
+            )
         }
     }
 

@@ -30,66 +30,64 @@ struct WriterModelQuickSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                if let provider = activeProvider {
-                    providerSection
-                    generationSection(for: provider)
-                } else {
-                    Section {
-                        InlineEmptyState(
-                            symbol: "key",
-                            message: "请先在设置中配置 API Key"
-                        )
+            formContent
+                .settingsFormColumn()
+                .navigationTitle("模型与生成")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        SheetConfirmButton(title: "完成") { dismiss() }
                     }
                 }
-            }
-            .settingsFormColumn()
-            .navigationTitle("模型与生成")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    SheetConfirmButton(title: "完成") { dismiss() }
+                .task(id: activeProvider?.id) {
+                    await resetAndPrefetch()
                 }
-            }
-            .task(id: activeProvider?.id) {
-                fetchGeneration &+= 1
-                let generation = fetchGeneration
-                let expectedID = activeProvider?.id
-                models = []
-                isFetchingModels = false
-                await prefetchSpecsIfNeeded(expectedID: expectedID, generation: generation)
-            }
-            .sheet(isPresented: $showingModelPicker) {
-                modelPickerSheet
-            }
-            .alert(
-                "操作失败",
-                isPresented: Binding(
-                    get: { errorMessage != nil },
-                    set: { if !$0 { errorMessage = nil } }
-                )
-            ) {
-                Button("好", role: .cancel) { errorMessage = nil }
-            } message: {
-                Text(errorMessage ?? "")
-            }
-            .presentationDetents([.medium, .large])
+                .sheet(isPresented: $showingModelPicker) {
+                    modelPickerSheet
+                }
+                .alert("操作失败", isPresented: errorAlertBinding) {
+                    Button("好", role: .cancel) { errorMessage = nil }
+                } message: {
+                    Text(errorMessage ?? "")
+                }
+                .presentationDetents([.medium, .large])
         }
+    }
+
+    private var formContent: some View {
+        Form {
+            if let provider = activeProvider {
+                providerSection
+                generationSection(for: provider)
+            } else {
+                emptyProviderSection
+            }
+        }
+    }
+
+    private var emptyProviderSection: some View {
+        Section {
+            InlineEmptyState(
+                symbol: "key",
+                message: "请先在设置中配置 API Key"
+            )
+        }
+    }
+
+    private var errorAlertBinding: Binding<Bool> {
+        Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )
     }
 
     @ViewBuilder
     private var providerSection: some View {
         if configuredProviders.count > 1 {
-            Section {
-                Picker("服务商", selection: providerSelectionBinding) {
-                    ForEach(configuredProviders) { provider in
-                        Text(provider.displayTitle).tag(provider.id)
-                    }
-                }
-                .pickerStyle(.menu)
-            } header: {
-                AppSectionHeader(title: "服务商")
-            }
+            ProviderPickerSection(
+                providers: configuredProviders,
+                selection: providerSelectionBinding
+            )
         }
     }
 
@@ -103,32 +101,12 @@ struct WriterModelQuickSheet: View {
     private func generationSection(for provider: ProviderSetting) -> some View {
         let capability = thinkingCapability(for: provider)
         return Section {
-            HStack(spacing: Theme.Spacing.s) {
-                VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                    Text("当前模型")
-                        .font(Theme.metadata)
-                        .foregroundStyle(.secondary)
-                    Text(provider.resolvedModel.isEmpty ? provider.kind.displayName : provider.resolvedModel)
-                        .font(.system(.callout, design: .monospaced))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                Spacer(minLength: Theme.Spacing.s)
-                Button {
-                    fetchModels(for: provider)
-                } label: {
-                    if isFetchingModels {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Text("切换模型")
-                    }
-                }
-                .buttonStyle(.borderless)
-                .disabled(isFetchingModels)
-                .frame(minWidth: hitTarget, minHeight: hitTarget)
-                .contentShape(Rectangle())
+            ModelQuickPickerRow(
+                modelTitle: provider.resolvedModel.isEmpty ? provider.kind.displayName : provider.resolvedModel,
+                isFetching: isFetchingModels,
+                hitTarget: hitTarget
+            ) {
+                fetchModels(for: provider)
             }
 
             ThinkingLevelControl(
@@ -137,27 +115,12 @@ struct WriterModelQuickSheet: View {
                 hapticsEnabled: store.settings.hapticsEnabled
             )
 
-            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                HStack {
-                    Text("温度")
-                    Spacer(minLength: 0)
-                    Text(String(format: "%.2f", provider.temperature))
-                        .font(Theme.numeric)
-                        .foregroundStyle(.secondary)
-                        .contentTransition(.numericText())
-                }
-                TactileSlider(
-                    value: temperatureBinding(for: provider.id),
-                    in: 0...2,
-                    step: 0.05,
-                    showTicks: false,
-                    hapticsEnabled: store.settings.hapticsEnabled,
-                    onEditingChanged: { editing in
-                        if !editing { store.saveSettings() }
-                    }
-                )
-            }
-            .padding(.vertical, Theme.Spacing.xs)
+            TemperatureSliderRow(
+                temperature: provider.temperature,
+                binding: temperatureBinding(for: provider.id),
+                hapticsEnabled: store.settings.hapticsEnabled,
+                onCommit: { store.saveSettings() }
+            )
         } header: {
             AppSectionHeader(title: "模型与生成")
         }
@@ -181,10 +144,7 @@ struct WriterModelQuickSheet: View {
     private func thinkingBinding(for providerID: String) -> Binding<ThinkingLevel> {
         Binding(
             get: {
-                guard let provider = store.settings.providers.first(where: { $0.id == providerID }) else {
-                    return .off
-                }
-                return provider.effectiveThinkingLevel
+                store.settings.providers.first { $0.id == providerID }?.effectiveThinkingLevel ?? .off
             },
             set: { level in
                 store.updateProvider(id: providerID) { provider in
@@ -197,7 +157,7 @@ struct WriterModelQuickSheet: View {
     private func temperatureBinding(for providerID: String) -> Binding<Double> {
         Binding(
             get: {
-                store.settings.providers.first(where: { $0.id == providerID })?.temperature ?? 0.2
+                store.settings.providers.first { $0.id == providerID }?.temperature ?? 0.2
             },
             set: { value in
                 guard let index = store.settings.providers.firstIndex(where: { $0.id == providerID }) else {
@@ -206,6 +166,16 @@ struct WriterModelQuickSheet: View {
                 store.settings.providers[index].temperature = value
             }
         )
+    }
+
+    @MainActor
+    private func resetAndPrefetch() async {
+        fetchGeneration &+= 1
+        let generation = fetchGeneration
+        let expectedID = activeProvider?.id
+        models = []
+        isFetchingModels = false
+        await prefetchSpecsIfNeeded(expectedID: expectedID, generation: generation)
     }
 
     @MainActor
@@ -231,27 +201,36 @@ struct WriterModelQuickSheet: View {
         let gen = fetchGeneration
         isFetchingModels = true
         Task { @MainActor in
-            do {
-                let client = try store.makeClient(for: provider)
-                let list = try await client.listModels()
-                guard gen == fetchGeneration,
-                      activeProvider?.id == expectedID else { return }
-                isFetchingModels = false
-                guard !Task.isCancelled else { return }
-                metadataRevision += 1
-                guard !list.isEmpty else {
-                    errorMessage = "服务端没有返回任何模型"
-                    return
-                }
-                models = list
-                showingModelPicker = true
-            } catch {
-                guard gen == fetchGeneration,
-                      activeProvider?.id == expectedID else { return }
-                isFetchingModels = false
-                guard !Task.isCancelled, !error.isLLMCancellation else { return }
-                errorMessage = "读取模型失败：\(error.localizedDescription)"
+            await performFetchModels(provider: provider, expectedID: expectedID, generation: gen)
+        }
+    }
+
+    @MainActor
+    private func performFetchModels(
+        provider: ProviderSetting,
+        expectedID: String,
+        generation: Int
+    ) async {
+        do {
+            let client = try store.makeClient(for: provider)
+            let list = try await client.listModels()
+            guard generation == fetchGeneration,
+                  activeProvider?.id == expectedID else { return }
+            isFetchingModels = false
+            guard !Task.isCancelled else { return }
+            metadataRevision += 1
+            guard !list.isEmpty else {
+                errorMessage = "服务端没有返回任何模型"
+                return
             }
+            models = list
+            showingModelPicker = true
+        } catch {
+            guard generation == fetchGeneration,
+                  activeProvider?.id == expectedID else { return }
+            isFetchingModels = false
+            guard !Task.isCancelled, !error.isLLMCancellation else { return }
+            errorMessage = "读取模型失败：\(error.localizedDescription)"
         }
     }
 
@@ -261,5 +240,88 @@ struct WriterModelQuickSheet: View {
             provider.model = model
             provider.thinkingLevel = provider.effectiveThinkingLevel
         }
+    }
+}
+
+private struct ProviderPickerSection: View {
+    let providers: [ProviderSetting]
+    @Binding var selection: String
+
+    var body: some View {
+        Section {
+            Picker("服务商", selection: $selection) {
+                ForEach(providers) { provider in
+                    Text(provider.displayTitle).tag(provider.id)
+                }
+            }
+            .pickerStyle(.menu)
+        } header: {
+            AppSectionHeader(title: "服务商")
+        }
+    }
+}
+
+private struct ModelQuickPickerRow: View {
+    let modelTitle: String
+    let isFetching: Bool
+    let hitTarget: CGFloat
+    let onTap: () -> Void
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.s) {
+            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                Text("当前模型")
+                    .font(Theme.metadata)
+                    .foregroundStyle(.secondary)
+                Text(modelTitle)
+                    .font(.system(.callout, design: .monospaced))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: Theme.Spacing.s)
+            Button(action: onTap) {
+                if isFetching {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text("切换模型")
+                }
+            }
+            .buttonStyle(.borderless)
+            .disabled(isFetching)
+            .frame(minWidth: hitTarget, minHeight: hitTarget)
+            .contentShape(Rectangle())
+        }
+    }
+}
+
+private struct TemperatureSliderRow: View {
+    let temperature: Double
+    let binding: Binding<Double>
+    let hapticsEnabled: Bool
+    let onCommit: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+            HStack {
+                Text("温度")
+                Spacer(minLength: 0)
+                Text(String(format: "%.2f", temperature))
+                    .font(Theme.numeric)
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.numericText())
+            }
+            TactileSlider(
+                value: binding,
+                in: 0...2,
+                step: 0.05,
+                showTicks: false,
+                hapticsEnabled: hapticsEnabled,
+                onEditingChanged: { editing in
+                    if !editing { onCommit() }
+                }
+            )
+        }
+        .padding(.vertical, Theme.Spacing.xs)
     }
 }

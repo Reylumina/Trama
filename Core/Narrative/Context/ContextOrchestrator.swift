@@ -35,6 +35,48 @@ enum ContextOrchestrator {
 
     static let maxTailPresetReinforcementChars = 1_500
 
+    private struct ReFoldBudgetInput {
+        let history: [LLMMessage]
+        let boundary: ReFoldBoundary
+        let settings: AppSettings
+        let frozenSystemPrefix: String
+        let tailText: String
+        let queryConeBlock: String
+        let povConstraint: String?
+        let cleanInstruction: String
+        let inputBudget: Int
+        let enableTools: Bool
+    }
+
+    private struct TailWorkspaceInput {
+        let workspace: NarrativeState
+        let rawState: NarrativeSnapshot
+        let effectiveState: NarrativeSnapshot
+        let bookIndex: [String]
+        let queryCone: (block: String, onStageEntityIDs: Set<String>)
+        let resolvedPOVID: String?
+        let povConstraint: String?
+        let plannedBeat: String?
+        let tailSlice: (causalPrefix: String, causalCutoff: Int?, tailText: String)
+        let scanText: String
+        let cleanInstruction: String
+        let continuationAnchor: Int?
+        let sceneBoundaryOffset: Int?
+        let effectiveStyle: PreservedStyleProfile
+        let settings: AppSettings
+        let inputBudget: Int
+        let enableTools: Bool
+        let bm25Index: ManuscriptIndex.IncrementalBM25Index?
+        let useOutOfBandTailInstruction: Bool
+    }
+
+    private struct TailWorkspaceOutput {
+        let sections: [String]
+        let usedFallbackBM25: Bool
+        let ephemeralTailInstruction: String?
+        let didInjectTailPresetAnchor: Bool
+    }
+
     static func compose(
         workspace: NarrativeState,
         manuscript: String,
@@ -53,36 +95,12 @@ enum ContextOrchestrator {
         useOutOfBandTailInstruction: Bool = false
     ) -> OrchestratedPrompt {
         let state = workspace.currentState()
-
         let enabledUniverses = settings.enabledUniverseEntries(for: enabledUniverseEntryIDs)
         let bookIndex = enableTools ? state.bookIndexLines(maxLines: 80) : []
         let alwaysOnLorePages = state.entityPages.values.filter {
             $0.enabled && $0.kind == .lore && $0.activationMode == .always
         }
-
-        var effectiveStyle = workspace.preservedStyle
-        if settings.corpusEnabled {
-            var mergedExemplars: [CorpusEntry] = []
-            var seenKeys = Set<String>()
-            let candidates = workspace.preservedStyle.exemplars
-                + settings.corpusLibraries
-                    .filter { $0.enabled && $0.projectID == nil }
-                    .flatMap(\.entries)
-            for entry in candidates {
-                let trimmedText = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmedText.isEmpty else { continue }
-                let key = "\(entry.title)\u{1F}\(trimmedText)"
-                guard seenKeys.insert(key).inserted else { continue }
-                mergedExemplars.append(entry)
-            }
-            effectiveStyle.exemplars = mergedExemplars
-            if effectiveStyle.centroidExemplar == nil {
-                effectiveStyle.centroidExemplar = mergedExemplars.first
-            }
-        } else {
-            effectiveStyle.centroidExemplar = nil
-            effectiveStyle.exemplars = []
-        }
+        let effectiveStyle = resolveEffectiveStyle(workspace: workspace, settings: settings)
         let frozenSystemPrefix = buildFrozenSystemPrefix(
             globalPreset: settings.globalPreset,
             aiFlavorRules: settings.aiFlavorRules,
@@ -100,179 +118,224 @@ enum ContextOrchestrator {
             tailTier: tailTier,
             tailCodePointLimitOverride: tailCodePointLimitOverride
         )
-        let causalPrefix = tailSlice.causalPrefix
-        let causalCutoff = tailSlice.causalCutoff
-        let tailText = tailSlice.tailText
-
         let cleanInstruction = userInstruction?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let scanText = [cleanInstruction, tailText].filter { !$0.isEmpty }.joined(separator: "\n")
+        let scanText = [cleanInstruction, tailSlice.tailText].filter { !$0.isEmpty }.joined(separator: "\n")
 
         let resolvedPOVID = povCharacterID.flatMap {
             state.entityPages[$0]?.enabled == true ? $0 : nil
         }
         let effectiveState = povFilteredSnapshot(state, povCharacterID: resolvedPOVID)
-        let causalAncestors = workspace.storyGraph.causalAncestorSummaries(
-            of: workspace.storyGraph.headNodeID,
-            limit: 6
-        )
         let plannedBeat = workspace.storyGraph.plannedBeatSummary()
         let queryCone = buildQueryConeBlock(
             state: effectiveState,
             scanText: scanText,
             povCharacterID: resolvedPOVID,
-            causalAncestors: causalAncestors,
+            causalAncestors: workspace.storyGraph.causalAncestorSummaries(
+                of: workspace.storyGraph.headNodeID,
+                limit: 6
+            ),
             plannedBeat: plannedBeat,
             includeInternalID: enableTools,
             includePlannedBeat: false
         )
+        let povConstraint = buildPOVConstraintBlock(state: effectiveState, povCharacterID: resolvedPOVID)
 
-        let povConstraint = buildPOVConstraintBlock(
-            state: effectiveState,
-            povCharacterID: resolvedPOVID
+        let reFoldPlan = applyReFoldBudget(
+            ReFoldBudgetInput(
+                history: history,
+                boundary: workspace.reFoldBoundary,
+                settings: settings,
+                frozenSystemPrefix: frozenSystemPrefix,
+                tailText: tailSlice.tailText,
+                queryConeBlock: queryCone.block,
+                povConstraint: povConstraint,
+                cleanInstruction: cleanInstruction,
+                inputBudget: inputBudget,
+                enableTools: enableTools
+            )
         )
 
-        let systemTokens = frozenSystemPrefix.isEmpty ? 0 : TokenEstimator.estimate(frozenSystemPrefix)
-        let effectiveWindow = settings.contextWindowTokens > 0
-            ? settings.contextWindowTokens
-            : TokenEstimator.contextWindow(for: settings.activeProvider?.resolvedModel ?? "")
+        let tailWorkspace = buildTailWorkspaceSections(
+            TailWorkspaceInput(
+                workspace: workspace,
+                rawState: state,
+                effectiveState: effectiveState,
+                bookIndex: bookIndex,
+                queryCone: queryCone,
+                resolvedPOVID: resolvedPOVID,
+                povConstraint: povConstraint,
+                plannedBeat: plannedBeat,
+                tailSlice: tailSlice,
+                scanText: scanText,
+                cleanInstruction: cleanInstruction,
+                continuationAnchor: continuationAnchor,
+                sceneBoundaryOffset: sceneBoundaryOffset,
+                effectiveStyle: effectiveStyle,
+                settings: settings,
+                inputBudget: inputBudget,
+                enableTools: enableTools,
+                bm25Index: bm25Index,
+                useOutOfBandTailInstruction: useOutOfBandTailInstruction
+            )
+        )
+
+        var assembled: [LLMMessage] = []
+        if !frozenSystemPrefix.isEmpty {
+            assembled.append(.system(frozenSystemPrefix))
+        }
+        assembled.append(contentsOf: reFoldPlan.messages)
+        let tailBody = tailWorkspace.sections.joined(separator: "\n\n")
+        if !tailBody.isEmpty {
+            assembled.append(.user(tailBody))
+        }
+        if !cleanInstruction.isEmpty {
+            assembled.append(.user(cleanInstruction))
+        }
+
+        let finalMessages = enableTools ? assembled : mergeConsecutiveNonSystemRoles(assembled)
+        return OrchestratedPrompt(
+            messages: finalMessages,
+            frozenSystemPrefix: frozenSystemPrefix,
+            tools: enableTools ? NarrativeReadTools.definitions : [],
+            updatedReFoldBoundary: reFoldPlan.updatedBoundary,
+            foldedTurnCount: reFoldPlan.foldedTurnCount,
+            onStageEntityIDs: queryCone.onStageEntityIDs,
+            usedFallbackBM25: tailWorkspace.usedFallbackBM25,
+            estimatedInputTokens: TokenEstimator.estimate(messages: finalMessages),
+            ephemeralTailInstruction: tailWorkspace.ephemeralTailInstruction,
+            didInjectTailPresetAnchor: tailWorkspace.didInjectTailPresetAnchor
+        )
+    }
+
+    private static func resolveEffectiveStyle(
+        workspace: NarrativeState,
+        settings: AppSettings
+    ) -> PreservedStyleProfile {
+        var effectiveStyle = workspace.preservedStyle
+        guard settings.corpusEnabled else {
+            effectiveStyle.centroidExemplar = nil
+            effectiveStyle.exemplars = []
+            return effectiveStyle
+        }
+        var mergedExemplars: [CorpusEntry] = []
+        var seenKeys = Set<String>()
+        let candidates = workspace.preservedStyle.exemplars
+            + settings.corpusLibraries
+                .filter { $0.enabled && $0.projectID == nil }
+                .flatMap(\.entries)
+        for entry in candidates {
+            let trimmedText = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedText.isEmpty else { continue }
+            let key = "\(entry.title)\u{1F}\(trimmedText)"
+            guard seenKeys.insert(key).inserted else { continue }
+            mergedExemplars.append(entry)
+        }
+        effectiveStyle.exemplars = mergedExemplars
+        if effectiveStyle.centroidExemplar == nil {
+            effectiveStyle.centroidExemplar = mergedExemplars.first
+        }
+        return effectiveStyle
+    }
+
+    private static func applyReFoldBudget(_ input: ReFoldBudgetInput) -> ReFoldPlan {
+        let systemTokens = input.frozenSystemPrefix.isEmpty ? 0 : TokenEstimator.estimate(input.frozenSystemPrefix)
+        let effectiveWindow = input.settings.contextWindowTokens > 0
+            ? input.settings.contextWindowTokens
+            : TokenEstimator.contextWindow(for: input.settings.activeProvider?.resolvedModel ?? "")
         // 预留尾部动态工作区（Query-Cone、卷纲、视角约束、预检与指令）的 token 开销，防止 ReFold 漏算导致超预算死锁。
-        let estimatedDynamicOverhead = TokenEstimator.estimate(queryCone.block)
-            + (povConstraint.map { TokenEstimator.estimate($0) } ?? 0)
-            + TokenEstimator.estimate(cleanInstruction)
-            + (enableTools ? 900 : 1_600)
+        let estimatedDynamicOverhead = TokenEstimator.estimate(input.queryConeBlock)
+            + (input.povConstraint.map { TokenEstimator.estimate($0) } ?? 0)
+            + TokenEstimator.estimate(input.cleanInstruction)
+            + (input.enableTools ? 900 : 1_600)
         let historyBudget = max(
             1_024,
-            inputBudget - systemTokens - TokenEstimator.estimate(tailText) - estimatedDynamicOverhead
+            input.inputBudget - systemTokens - TokenEstimator.estimate(input.tailText) - estimatedDynamicOverhead
         )
-        let reFoldPlan = ReFoldManager.apply(
-            history: history,
-            boundary: workspace.reFoldBoundary,
+        return ReFoldManager.apply(
+            history: input.history,
+            boundary: input.boundary,
             modelContextWindow: effectiveWindow,
             effectiveInputBudget: historyBudget,
-            allowRestoreTool: enableTools
+            allowRestoreTool: input.enableTools
         )
+    }
 
-        // 构建尾部动态工作区（按高注意力分布与续写邻接原则）：
+    private static func buildTailWorkspaceSections(_ input: TailWorkspaceInput) -> TailWorkspaceOutput {
         // 参考资料前置，随后是当前场次正文与续写锚点；文风例证、视角约束、尾部锚定、节奏纠偏与本幕目标依次靠近用户指令。
         var tailSections: [String] = []
+        let tailText = input.tailSlice.tailText
+        let causalPrefix = input.tailSlice.causalPrefix
 
-        let cleanVolumes = state.pyramid.volumeOneLiners
+        let cleanVolumes = input.rawState.pyramid.volumeOneLiners
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         if !cleanVolumes.isEmpty {
-            let cappedVolumes = Array(cleanVolumes.prefix(12))
-            tailSections.append("【全书卷纲脉络】\n" + cappedVolumes.map { "- \($0)" }.joined(separator: "\n"))
+            tailSections.append("【全书卷纲脉络】\n" + cleanVolumes.prefix(12).map { "- \($0)" }.joined(separator: "\n"))
         }
 
-        if enableTools, !bookIndex.isEmpty {
-            let cappedIndex = Array(bookIndex.prefix(80))
-            tailSections.append("【全书实体与伏笔索引目录（细节可按需调用 read_entity_page / grep_manuscript 查阅）】\n" + cappedIndex.joined(separator: "\n"))
+        if input.enableTools, !input.bookIndex.isEmpty {
+            tailSections.append(
+                "【全书实体与伏笔索引目录（细节可按需调用 read_entity_page / grep_manuscript 查阅）】\n"
+                    + input.bookIndex.prefix(80).joined(separator: "\n")
+            )
         }
 
         let prefetch = buildLexicalPrefetchSection(
-            workspace: workspace,
-            state: effectiveState,
-            onStageEntityIDs: queryCone.onStageEntityIDs,
-            povCharacterID: resolvedPOVID,
-            causalPrefix: causalPrefix,
-            tailText: tailText,
-            scanText: scanText,
-            cleanInstruction: cleanInstruction,
-            causalCutoff: causalCutoff,
-            sceneBoundaryOffset: sceneBoundaryOffset,
-            inputBudget: inputBudget,
-            enableTools: enableTools,
-            bm25Index: bm25Index
+            LexicalPrefetchInput(
+                workspace: input.workspace,
+                state: input.effectiveState,
+                onStageEntityIDs: input.queryCone.onStageEntityIDs,
+                povCharacterID: input.resolvedPOVID,
+                causalPrefix: causalPrefix,
+                tailText: tailText,
+                scanText: input.scanText,
+                cleanInstruction: input.cleanInstruction,
+                causalCutoff: input.tailSlice.causalCutoff,
+                sceneBoundaryOffset: input.sceneBoundaryOffset,
+                inputBudget: input.inputBudget,
+                enableTools: input.enableTools,
+                bm25Index: input.bm25Index
+            )
         )
         if let section = prefetch.section {
             tailSections.append(section)
         }
-        let usedFallbackBM25 = prefetch.usedFallbackBM25
 
-        if !queryCone.block.isEmpty {
-            tailSections.append(queryCone.block)
+        if !input.queryCone.block.isEmpty {
+            tailSections.append(input.queryCone.block)
         }
-
         if !tailText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             tailSections.append("【当前场次正文】\n" + tailText)
         }
-
         // 指定续写锚点激活时显式注入锚点尾段，供模型精准定位续写起点。
-        if continuationAnchor != nil, !causalPrefix.isEmpty {
+        if input.continuationAnchor != nil, !causalPrefix.isEmpty {
             let anchorTail = PromptComposer.codePointTail(causalPrefix, limit: 200)
             tailSections.append(
-                PromptLibrary.render(PromptLibrary.continuationAnchorTemplate, [
-                    "锚点文本": anchorTail,
-                ])
+                PromptLibrary.render(PromptLibrary.continuationAnchorTemplate, ["锚点文本": anchorTail])
             )
         }
 
-        // 文风范例放在正文之后；正文不足时用全书质心补位。
-        if settings.corpusEnabled {
-            let centroidID = effectiveStyle.centroidExemplar?.id
-            let sceneCandidateEntries = effectiveStyle.exemplars
-                .filter { entry in
-                    if let centroidID, entry.id == centroidID { return false }
-                    return true
-                }
-                .map { entry in
-                    PromptAssembly.Corpus(
-                        libraryID: "preserved-exemplars",
-                        libraryName: "场景示范",
-                        entryID: entry.id,
-                        entryName: entry.title,
-                        category: "仿写样本",
-                        text: entry.text
-                    )
-                }
-            let sceneStyleRef = StyleDistiller.styleReferenceBlock(
-                from: sceneCandidateEntries,
-                maxSamples: 1,
-                tokenBudget: max(256, inputBudget / 6),
-                instructionText: cleanInstruction.isEmpty ? nil : cleanInstruction,
-                queryText: PromptComposer.codePointTail(tailText, limit: 800),
-                baselineDialogueRatio: effectiveStyle.baselineDialogueRatio
-            )
-            if let renderedStyle = sceneStyleRef.block?.rendered, !renderedStyle.isEmpty {
-                tailSections.append(renderedStyle)
-            } else if tailText.count < 1_000,
-                      let centroid = effectiveStyle.centroidExemplar,
-                      !centroid.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let centroidCorpus = PromptAssembly.Corpus(
-                    libraryID: "preserved-centroid",
-                    libraryName: "全书质心",
-                    entryID: centroid.id,
-                    entryName: centroid.title,
-                    category: "仿写样本",
-                    text: centroid.text
-                )
-                let centroidRef = StyleDistiller.styleReferenceBlock(
-                    from: [centroidCorpus],
-                    maxSamples: 1,
-                    tokenBudget: max(256, inputBudget / 6),
-                    instructionText: cleanInstruction.isEmpty ? nil : cleanInstruction,
-                    queryText: PromptComposer.codePointTail(tailText, limit: 800),
-                    baselineDialogueRatio: effectiveStyle.baselineDialogueRatio
-                )
-                if let renderedCentroid = centroidRef.block?.rendered, !renderedCentroid.isEmpty {
-                    tailSections.append(renderedCentroid)
-                }
-            }
+        if input.settings.corpusEnabled,
+           let styleBlock = renderSceneStyleReference(
+               effectiveStyle: input.effectiveStyle,
+               tailText: tailText,
+               cleanInstruction: input.cleanInstruction,
+               inputBudget: input.inputBudget
+           ) {
+            tailSections.append(styleBlock)
         }
 
-        if let povConstraint {
+        if let povConstraint = input.povConstraint {
             tailSections.append(povConstraint)
         }
 
         var ephemeralTailInstruction: String?
         var didInjectTailPresetAnchor = false
-        if settings.reinforceStyleAtTail {
-            let tailReinforcement = buildTailPresetReinforcement(
-                globalPreset: settings.globalPreset
-            )
+        if input.settings.reinforceStyleAtTail {
+            let tailReinforcement = buildTailPresetReinforcement(globalPreset: input.settings.globalPreset)
             if !tailReinforcement.isEmpty {
                 didInjectTailPresetAnchor = true
-                if useOutOfBandTailInstruction {
+                if input.useOutOfBandTailInstruction {
                     ephemeralTailInstruction = tailReinforcement
                 } else {
                     tailSections.append(tailReinforcement)
@@ -282,46 +345,95 @@ enum ContextOrchestrator {
 
         if let pacingCorrection = buildDialoguePacingCorrection(
             tailText: tailText,
-            userInstruction: cleanInstruction,
-            baselineDialogueRatio: effectiveStyle.baselineDialogueRatio
+            userInstruction: input.cleanInstruction,
+            baselineDialogueRatio: input.effectiveStyle.baselineDialogueRatio
         ) {
             tailSections.append(pacingCorrection)
         }
 
-        if let cleanBeat = plannedBeat?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if let cleanBeat = input.plannedBeat?.trimmingCharacters(in: .whitespacesAndNewlines),
            !cleanBeat.isEmpty {
             tailSections.append("【本幕待写目标】\n- \(cleanBeat)")
         }
 
-        var assembled: [LLMMessage] = []
-        if !frozenSystemPrefix.isEmpty {
-            assembled.append(.system(frozenSystemPrefix))
-        }
-        assembled.append(contentsOf: reFoldPlan.messages)
-
-        let tailWorkspace = tailSections.joined(separator: "\n\n")
-        if !tailWorkspace.isEmpty {
-            assembled.append(.user(tailWorkspace))
-        }
-        if !cleanInstruction.isEmpty {
-            assembled.append(.user(cleanInstruction))
-        }
-
-        let finalMessages = enableTools ? assembled : mergeConsecutiveNonSystemRoles(assembled)
-        let activeTools = enableTools ? NarrativeReadTools.definitions : []
-
-        return OrchestratedPrompt(
-            messages: finalMessages,
-            frozenSystemPrefix: frozenSystemPrefix,
-            tools: activeTools,
-            updatedReFoldBoundary: reFoldPlan.updatedBoundary,
-            foldedTurnCount: reFoldPlan.foldedTurnCount,
-            onStageEntityIDs: queryCone.onStageEntityIDs,
-            usedFallbackBM25: usedFallbackBM25,
-            estimatedInputTokens: TokenEstimator.estimate(messages: finalMessages),
+        return TailWorkspaceOutput(
+            sections: tailSections,
+            usedFallbackBM25: prefetch.usedFallbackBM25,
             ephemeralTailInstruction: ephemeralTailInstruction,
             didInjectTailPresetAnchor: didInjectTailPresetAnchor
         )
+    }
+
+    /// 文风范例放在正文之后；正文不足时用全书质心补位。
+    private static func renderSceneStyleReference(
+        effectiveStyle: PreservedStyleProfile,
+        tailText: String,
+        cleanInstruction: String,
+        inputBudget: Int
+    ) -> String? {
+        let centroidID = effectiveStyle.centroidExemplar?.id
+        let sceneEntries = effectiveStyle.exemplars.filter { entry in
+            guard let centroidID else { return true }
+            return entry.id != centroidID
+        }
+        if let rendered = renderStyleBlock(
+            entries: sceneEntries,
+            libraryID: "preserved-exemplars",
+            libraryName: "场景示范",
+            tailText: tailText,
+            cleanInstruction: cleanInstruction,
+            inputBudget: inputBudget,
+            baselineDialogueRatio: effectiveStyle.baselineDialogueRatio
+        ) {
+            return rendered
+        }
+        guard tailText.count < 1_000,
+              let centroid = effectiveStyle.centroidExemplar,
+              !centroid.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            return nil
+        }
+        return renderStyleBlock(
+            entries: [centroid],
+            libraryID: "preserved-centroid",
+            libraryName: "全书质心",
+            tailText: tailText,
+            cleanInstruction: cleanInstruction,
+            inputBudget: inputBudget,
+            baselineDialogueRatio: effectiveStyle.baselineDialogueRatio
+        )
+    }
+
+    private static func renderStyleBlock(
+        entries: [CorpusEntry],
+        libraryID: String,
+        libraryName: String,
+        tailText: String,
+        cleanInstruction: String,
+        inputBudget: Int,
+        baselineDialogueRatio: Double?
+    ) -> String? {
+        guard !entries.isEmpty else { return nil }
+        let corpusEntries = entries.map { entry in
+            PromptAssembly.Corpus(
+                libraryID: libraryID,
+                libraryName: libraryName,
+                entryID: entry.id,
+                entryName: entry.title,
+                category: "仿写样本",
+                text: entry.text
+            )
+        }
+        let reference = StyleDistiller.styleReferenceBlock(
+            from: corpusEntries,
+            maxSamples: 1,
+            tokenBudget: max(256, inputBudget / 6),
+            instructionText: cleanInstruction.isEmpty ? nil : cleanInstruction,
+            queryText: PromptComposer.codePointTail(tailText, limit: 800),
+            baselineDialogueRatio: baselineDialogueRatio
+        )
+        guard let rendered = reference.block?.rendered, !rendered.isEmpty else { return nil }
+        return rendered
     }
 
     /// 仅在尾段正文对白明显偏密且本轮未要求写对话时，在尾部追加 1 句节奏调整，
