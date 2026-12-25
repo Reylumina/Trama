@@ -262,7 +262,7 @@ final class WriterController {
         }
         prepareAssemblyTask = assembly
         prepareTask = Task { @MainActor [weak self] in
-            let outcome = await Result { try await assembly.value }
+            let outcome = await assembly.result
             self?.applyAssemblyOutcome(
                 outcome,
                 generation: generation,

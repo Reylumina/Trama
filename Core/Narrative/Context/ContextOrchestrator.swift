@@ -62,7 +62,7 @@ enum ContextOrchestrator {
         let cleanInstruction: String
         let continuationAnchor: Int?
         let sceneBoundaryOffset: Int?
-        let effectiveStyle: PreservedStyleProfile
+        let effectiveStyle: StyleDistillation
         let settings: AppSettings
         let inputBudget: Int
         let enableTools: Bool
@@ -210,7 +210,7 @@ enum ContextOrchestrator {
     private static func resolveEffectiveStyle(
         workspace: NarrativeState,
         settings: AppSettings
-    ) -> PreservedStyleProfile {
+    ) -> StyleDistillation {
         var effectiveStyle = workspace.preservedStyle
         guard settings.corpusEnabled else {
             effectiveStyle.centroidExemplar = nil
@@ -366,7 +366,7 @@ enum ContextOrchestrator {
 
     /// 文风范例放在正文之后；正文不足时用全书质心补位。
     private static func renderSceneStyleReference(
-        effectiveStyle: PreservedStyleProfile,
+        effectiveStyle: StyleDistillation,
         tailText: String,
         cleanInstruction: String,
         inputBudget: Int
