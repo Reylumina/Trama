@@ -67,7 +67,7 @@ enum EntityActivationMode: String, Codable, Hashable, CaseIterable {
 
 /// 按单个实体拆分的独立档案页，支持按需按页读写。
 struct EntityPage: Identifiable, Codable, Hashable {
-    private enum ActivationModeDefault: DefaultValueProvider {
+    enum ActivationModeDefault: DefaultValueProvider {
         static let defaultValue: EntityActivationMode = .mentioned
     }
 

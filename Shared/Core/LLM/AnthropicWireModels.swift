@@ -24,7 +24,7 @@ extension AnthropicClient {
         for message in messages where message.role != .system {
             if message.role == .tool {
                 appendContentBlocks(
-                    [.toolResult(toolUseID: message.toolCallID ?? "", content: message.content)],
+                    [.toolResult(toolUseID: message.toolCallID ?? "", content: message.content, cacheControl: nil)],
                     role: "user",
                     to: &chatMessages
                 )
@@ -263,9 +263,9 @@ enum AnthropicMessageContent: Encodable {
 }
 
 enum AnthropicContentBlock: Encodable {
-    case text(text: String, cacheControl: AnthropicCacheControl?)
-    case toolUse(id: String, name: String, input: JSONValue, cacheControl: AnthropicCacheControl?)
-    case toolResult(toolUseID: String, content: String, cacheControl: AnthropicCacheControl?)
+    case text(text: String, cacheControl: AnthropicCacheControl? = nil)
+    case toolUse(id: String, name: String, input: JSONValue, cacheControl: AnthropicCacheControl? = nil)
+    case toolResult(toolUseID: String, content: String, cacheControl: AnthropicCacheControl? = nil)
 
     private enum CodingKeys: String, CodingKey {
         case type, text, cache_control, id, name, input, tool_use_id, content
