@@ -33,7 +33,6 @@ Features/
   Settings/             六类设置页
   Writer/               灵感页、正文编辑、改写与流式渲染
 SelfCheck/              Debug 运行时自检
-script/                 静态检查脚本
 Muse.xcodeproj/         Xcode 工程与共享 Scheme
 ```
 
@@ -46,12 +45,14 @@ xcodebuild -project Muse.xcodeproj -scheme Muse \
   -destination 'generic/platform=iOS Simulator' build
 ```
 
-Debug 构建可用启动参数 `-runSelfCheck` 运行纯逻辑自检。静态检查命令（`Taskfile.yml` 汇总了以下检查与 `swiftc -parse`）：
+Debug 构建可用启动参数 `-runSelfCheck` 运行纯逻辑自检。静态检查与根仓库共用 `../script/`（`Taskfile.yml` 汇总了以下检查与 `swiftc -parse`）：
 
 ```bash
-uv run python script/swift_check.py .
-uv run python script/design_check.py .
-uv run python script/prose_check.py .
+task check:strict
+# 或单项运行：
+uv run python ../script/swift_check.py .
+uv run python ../script/design_check.py .
+uv run python ../script/prose_check.py --strict .
 ```
 
 ## 数据隔离
