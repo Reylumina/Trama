@@ -88,7 +88,7 @@ extension SelfCheck {
                     "c_lin\u{1F}goal": WorldFactEvent(
                         id: "f_goal_auth",
                         entityID: "c_lin",
-                        attribute: WorldFactEvent.StandardAttribute.goal,
+                        attribute: FactAttribute.Key.goal,
                         value: "守护师门秘密",
                         nodeID: "root",
                         authority: .authorDirective
@@ -244,7 +244,7 @@ extension SelfCheck {
                     WorldFactEvent(
                         id: "f_far",
                         entityID: "c_far",
-                        attribute: WorldFactEvent.StandardAttribute.location,
+                        attribute: FactAttribute.Key.location,
                         value: "极北雪原",
                         nodeID: "root",
                         createdAt: t0
@@ -407,7 +407,7 @@ extension SelfCheck {
                     "c_mentor\u{1F}location": WorldFactEvent(
                         id: "f_m",
                         entityID: "c_mentor",
-                        attribute: WorldFactEvent.StandardAttribute.location,
+                        attribute: FactAttribute.Key.location,
                         value: "南山书院",
                         nodeID: "root"
                     )

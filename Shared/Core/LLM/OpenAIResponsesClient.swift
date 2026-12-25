@@ -1,4 +1,4 @@
-// OpenAI Responses API 原生客户端（POST /responses）。
+// OpenAI Responses API 纯编解码器（POST /responses）。
 //
 // 严格遵循 OpenAI Responses API（含 Open Responses 互操作规范）：
 // - 无状态隐私默认 `store: false`，不将用户书稿留存在服务端；
@@ -13,25 +13,22 @@ import CoreContextKit
 import CoreModelKit
 import Foundation
 
-final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
-
+struct OpenAIResponsesClient: LLMWireCodec {
     private let baseURL: String
     private let apiKey: String
-    private let provider: ProviderSetting
-    private let onUsage: (@Sendable (LLMUsageRecord) -> Void)?
+    let provider: ProviderSetting
 
-    private var session: URLSession { OpenAICompatibleClient.sharedSession }
+    var probeMaxTokens: Int { 16 }
+    var emptyResponseDetail: String { "Responses API 返回空内容" }
 
     init(
         baseURL: String,
         apiKey: String,
-        provider: ProviderSetting,
-        onUsage: (@Sendable (LLMUsageRecord) -> Void)? = nil
+        provider: ProviderSetting
     ) {
         self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.apiKey = apiKey
         self.provider = provider
-        self.onUsage = onUsage
     }
 
     // MARK: - 端点与请求体
@@ -88,14 +85,14 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
             body.prompt_cache_key = cacheKey
         }
 
+        if resolved.shouldSendTemperature {
+            body.temperature = request.temperature
+        }
         if resolved.isEnabled {
             body.reasoning = ResponsesReasoning(effort: resolved.wireEffort, summary: "auto")
-        } else {
-            body.temperature = request.temperature
-            if !resolved.omitThinking,
-               case .openAIResponses = resolved.wireFormat {
-                body.reasoning = ResponsesReasoning(effort: "none", summary: nil)
-            }
+        } else if !resolved.omitThinking,
+                  case .openAIResponses = resolved.wireFormat {
+            body.reasoning = ResponsesReasoning(effort: "none", summary: nil)
         }
 
         let mappedTools = encodeTools(from: request.tools)
@@ -195,48 +192,34 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
         )
     }
 
-    // MARK: - 流式
-
-    func stream(_ request: LLMRequest) -> AsyncThrowingStream<LLMStreamEvent, Error> {
-        LLMHTTPTransport.makeStream { continuation in
-            await self.runStream(request, continuation: continuation)
-        }
+    func makeStreamRequest(for request: LLMRequest) throws -> URLRequest {
+        try makeRequest(
+            path: "/responses",
+            body: Self.requestBody(for: request, provider: provider),
+            accept: "text/event-stream",
+            attemptId: request.attemptId
+        )
     }
 
-    private func runStream(
-        _ request: LLMRequest,
-        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
-    ) async {
-        await LLMHTTPTransport.runStream(continuation: continuation) {
-            var req = request
-            req.stream = true
-            do {
-                let urlRequest = try makeRequest(
-                    path: "/responses",
-                    body: Self.requestBody(for: req, provider: provider),
-                    accept: "text/event-stream",
-                    attemptId: req.attemptId
-                )
-                let bytes = try await LLMHTTPTransport.openBytes(urlRequest, session: session)
-                try await consumeStream(bytes, request: req, continuation: continuation)
-            } catch let LLMError.http(status, body)
-                where !req.omitThinking
-                    && OpenAICompatibleClient.isUnsupportedReasoning(status: status, body: body) {
-                req.omitThinking = true
-                req.attemptId = (req.attemptId ?? UUID().uuidString) + "-omit-thinking"
-                let retryRequest = try makeRequest(
-                    path: "/responses",
-                    body: Self.requestBody(for: req, provider: provider),
-                    accept: "text/event-stream",
-                    attemptId: req.attemptId
-                )
-                let retryBytes = try await LLMHTTPTransport.openBytes(retryRequest, session: session)
-                try await consumeStream(retryBytes, request: req, continuation: continuation)
-            }
-        }
+    func makeCompleteRequest(for request: LLMRequest) throws -> URLRequest {
+        try makeRequest(
+            path: "/responses",
+            body: Self.requestBody(for: request, provider: provider),
+            attemptId: request.attemptId
+        )
     }
 
-    private struct ResponsesToolCallAccumulator {
+    func makeModelsRequest() throws -> URLRequest {
+        try makeRequest(
+            path: "/models",
+            base: provider.modelsBaseURL,
+            method: "GET"
+        )
+    }
+
+    // MARK: - 流式编解码
+
+    fileprivate struct ResponsesToolCallAccumulator {
         private var order: [String] = []
         private var pending: [String: (callID: String, name: String, arguments: String)] = [:]
 
@@ -276,7 +259,9 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
             }
         }
 
-        private mutating func ensureEntry(for key: String) -> (callID: String, name: String, arguments: String) {
+        private mutating func ensureEntry(
+            for key: String
+        ) -> (callID: String, name: String, arguments: String) {
             if let existing = pending[key] {
                 return existing
             }
@@ -285,67 +270,46 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
         }
     }
 
-    private func consumeStream(
-        _ bytes: URLSession.AsyncBytes,
-        request: LLMRequest,
+    struct StreamState {
+        fileprivate var toolCalls = ResponsesToolCallAccumulator()
+    }
+
+    func makeStreamState() -> StreamState {
+        StreamState()
+    }
+
+    func finalizedToolCalls(state: StreamState) -> [LLMToolCall] {
+        state.toolCalls.finalizedCalls()
+    }
+
+    func consumeStreamPayload(
+        _ payload: Data,
+        event: String?,
+        state: inout StreamState,
+        collector: inout LLMStreamCollector,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
-    ) async throws {
-        var collector = LLMStreamCollector(startsInsideThink: false)
-        var toolCalls = ResponsesToolCallAccumulator()
-        let decoder = JSONDecoder()
-
-        defer {
-            collector.reportUsageIfNeeded(
-                providerKind: provider.kind.rawValue,
-                request: request,
-                pendingToolCalls: toolCalls.finalizedCalls(),
-                onUsage: onUsage
-            )
+    ) throws -> Bool {
+        guard let decoded = try? JSONDecoder().decode(ResponsesStreamEvent.self, from: payload) else {
+            return false
         }
-
-        for try await rawLine in bytes.lines {
-            try Task.checkCancellation()
-            collector.recordRawLine(rawLine)
-            switch LLMHTTPTransport.parseSSELine(rawLine) {
-            case .ignore:
-                continue
-            case .done:
-                collector.sawDone = true
-                break
-            case .payload(let payload):
-                guard let data = payload.data(using: .utf8),
-                      let event = autoreleasepool(invoking: {
-                          try? decoder.decode(ResponsesStreamEvent.self, from: data)
-                      }) else {
-                    collector.noteUndecodableLine()
-                    continue
-                }
-                try handleStreamEvent(
-                    event,
-                    collector: &collector,
-                    toolCalls: &toolCalls,
-                    continuation: continuation
-                )
-            }
-            if collector.sawDone { break }
-        }
-
-        try collector.finishStream(
-            continuation: continuation,
-            pendingToolCalls: toolCalls.finalizedCalls(),
-            emptyDetailFallback: "Responses API 未返回任何内容",
-            failOnTruncatedReason: request.failOnLength ? "max_output_tokens" : nil,
-            truncatedMessage: "输出触及 max_output_tokens 上限被截断"
+        try handleStreamEvent(
+            decoded,
+            eventName: event,
+            collector: &collector,
+            toolCalls: &state.toolCalls,
+            continuation: continuation
         )
+        return true
     }
 
     private func handleStreamEvent(
         _ event: ResponsesStreamEvent,
+        eventName: String?,
         collector: inout LLMStreamCollector,
         toolCalls: inout ResponsesToolCallAccumulator,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) throws {
-        guard let eventType = event.type else { return }
+        guard let eventType = event.type ?? eventName else { return }
 
         switch eventType {
         case "response.output_text.delta":
@@ -378,7 +342,7 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
         case "response.completed", "response.incomplete":
             guard let response = event.response else { return }
             if let reason = response.incomplete_details?.reason, !reason.isEmpty {
-                collector.finishReason = reason
+                collector.finishReason = reason == "max_output_tokens" ? "length" : reason
             } else if let status = response.status, !status.isEmpty {
                 collector.finishReason = status == "completed" ? "stop" : status
             }
@@ -403,77 +367,35 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
         }
     }
 
-    // MARK: - 非流式
+    // MARK: - 非流式解码
 
-    func complete(_ request: LLMRequest) async throws -> String {
-        let parsed = try await performComplete(request)
-        if request.failOnLength, parsed.incompleteReason == "max_output_tokens" {
-            throw LLMError.truncated(detail: "输出触及 max_output_tokens 上限被截断")
-        }
-        if parsed.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            throw LLMError.emptyResponse(detail: "Responses API 返回空内容")
-        }
-        return parsed.text
-    }
-
-    private struct CompletedResponse {
-        var text: String
-        var toolCalls: [LLMToolCall]
-        var incompleteReason: String?
-    }
-
-    private func performComplete(_ request: LLMRequest) async throws -> CompletedResponse {
-        var req = request
-        req.stream = false
-        var data = Data()
-        do {
-            let urlRequest = try makeRequest(
-                path: "/responses",
-                body: Self.requestBody(for: req, provider: provider),
-                attemptId: req.attemptId
-            )
-            (data, _) = try await LLMHTTPTransport.performData(urlRequest, session: session)
-        } catch let LLMError.http(status, body)
-            where !req.omitThinking
-                && OpenAICompatibleClient.isUnsupportedReasoning(status: status, body: body) {
-            req.omitThinking = true
-            req.attemptId = (req.attemptId ?? UUID().uuidString) + "-omit-thinking"
-            let retryRequest = try makeRequest(
-                path: "/responses",
-                body: Self.requestBody(for: req, provider: provider),
-                attemptId: req.attemptId
-            )
-            (data, _) = try await LLMHTTPTransport.performData(retryRequest, session: session)
-        }
-        guard let root = try? JSONDecoder().decode(ResponsesPayload.self, from: data) else {
-            throw LLMError.decoding("无法解析 Responses API 返回 JSON")
-        }
+    func decodeCompletion(from data: Data) throws -> LLMCompletionPayload {
+        let root = try LLMHTTPTransport.decode(ResponsesPayload.self, from: data)
         if root.error != nil {
             throw LLMError.streamError(detail: root.errorDetail)
         }
 
-        let extracted = Self.extractOutputParts(from: root)
-        let joinedText = ThinkTagStreamSplitter.stripThinkTags(from: extracted.textParts.joined()).prose
-        let incompleteReason = root.incomplete_details?.reason
-
-        reportCompletionUsage(
-            root.usage,
-            request: req,
-            outputText: joinedText,
-            toolCalls: extracted.toolCalls
-        )
-
-        return CompletedResponse(
-            text: joinedText,
+        let extracted = Self.extractOutput(from: root)
+        let usage = root.usage
+        let rawReason = root.incomplete_details?.reason
+        let finishReason = rawReason == "max_output_tokens" ? "length" : rawReason
+        return LLMCompletionPayload(
+            text: extracted.textParts.joined(),
+            reasoning: extracted.reasoningParts.joined(),
             toolCalls: extracted.toolCalls,
-            incompleteReason: incompleteReason
+            finishReason: finishReason,
+            promptTokens: usage?.input_tokens,
+            completionTokens: usage?.output_tokens,
+            totalTokens: usage?.total_tokens,
+            cachedTokens: usage?.input_tokens_details?.cached_tokens
         )
     }
 
-    private static func extractOutputParts(
+    private static func extractOutput(
         from root: ResponsesPayload
-    ) -> (textParts: [String], toolCalls: [LLMToolCall]) {
+    ) -> (textParts: [String], reasoningParts: [String], toolCalls: [LLMToolCall]) {
         var textParts: [String] = []
+        var reasoningParts: [String] = []
         var toolCalls: [LLMToolCall] = []
 
         for item in root.output ?? [] {
@@ -483,6 +405,11 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
                     guard part.type == "output_text" || part.type == "text",
                           let text = part.text, !text.isEmpty else { continue }
                     textParts.append(text)
+                }
+            case "reasoning":
+                for part in (item.summary ?? []) + (item.content ?? []) {
+                    guard let text = part.text, !text.isEmpty else { continue }
+                    reasoningParts.append(text)
                 }
             case "function_call":
                 let name = (item.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -497,43 +424,14 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
         if textParts.isEmpty, let directText = root.output_text, !directText.isEmpty {
             textParts.append(directText)
         }
-        return (textParts, toolCalls)
+        return (textParts, reasoningParts, toolCalls)
     }
 
-    private func reportCompletionUsage(
-        _ usage: ResponsesUsage?,
-        request: LLMRequest,
-        outputText: String,
-        toolCalls: [LLMToolCall]
-    ) {
-        LLMTokenUsage.recordAndReport(
-            providerKind: provider.kind.rawValue,
-            reportedPrompt: usage?.input_tokens,
-            reportedCompletion: usage?.output_tokens,
-            reportedTotal: usage?.total_tokens,
-            reportedCached: usage?.input_tokens_details?.cached_tokens,
-            request: request,
-            outputText: outputText,
-            toolCalls: toolCalls,
-            emittedAnything: !outputText.isEmpty || !toolCalls.isEmpty,
-            onUsage: onUsage
+    func decodeModels(from data: Data) throws -> [String] {
+        try RemoteModelMetadataExtractor.parseOpenAIStyleModels(
+            from: data,
+            providerID: provider.id
         )
-    }
-
-    // MARK: - 模型列表与连通测试
-
-    func listModels() async throws -> [String] {
-        let urlRequest = try makeRequest(
-            path: "/models",
-            base: provider.modelsBaseURL,
-            method: "GET"
-        )
-        let (data, _) = try await LLMHTTPTransport.performData(urlRequest, session: session)
-        return try RemoteModelMetadataExtractor.parseOpenAIStyleModels(from: data, providerID: provider.id)
-    }
-
-    func testConnection() async throws {
-        try await probeConnection(provider: provider, maxTokens: 16)
     }
 
     // MARK: - 线格式
@@ -642,6 +540,7 @@ final class OpenAIResponsesClient: LLMClient, @unchecked Sendable {
         let name: String?
         let arguments: String?
         let content: [ResponsesOutputContent]?
+        let summary: [ResponsesOutputContent]?
     }
 
     private struct ResponsesPayload: Decodable {

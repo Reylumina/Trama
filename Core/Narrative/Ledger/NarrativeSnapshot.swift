@@ -209,17 +209,10 @@ struct NarrativeLedger: Codable, Hashable {
 
     /// 从工作区物化当前账本表；事实与认知历史仅在内存快照中保留。
     init(state: NarrativeState) {
-        let source = state.currentState()
-        self.init(
-            headNodeID: state.storyGraph.headNodeID,
-            activeFacts: source.activeFacts,
-            factHistory: [],
-            epistemicBeliefs: source.epistemicBeliefs,
-            beliefHistory: [],
-            threads: source.threads,
-            episodicEvents: source.episodicEvents,
-            conflictWarnings: source.conflictWarnings
-        )
+        self = state.hasLiveLedgers ? state.ledger : state.currentState().ledger
+        self.headNodeID = state.storyGraph.headNodeID
+        self.factHistory = []
+        self.beliefHistory = []
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -335,6 +328,22 @@ struct NarrativeSnapshot: Codable, Hashable {
         self.pyramid = pyramid
     }
 
+    init(
+        atNodeID: String,
+        pathNodeIDs: [String] = [],
+        entityPages: [String: EntityPage] = [:],
+        ledger: NarrativeLedger,
+        pyramid: NarrativePyramid = NarrativePyramid()
+    ) {
+        self.atNodeID = atNodeID
+        self.pathNodeIDs = pathNodeIDs
+        self.entityPages = entityPages
+        var currentLedger = ledger
+        currentLedger.headNodeID = atNodeID
+        self.ledger = currentLedger
+        self.pyramid = pyramid
+    }
+
     func facts(for entityID: String) -> [WorldFactEvent] {
         activeFacts.values
             .filter { $0.entityID == entityID && !$0.isRetracted }
@@ -372,6 +381,75 @@ struct NarrativeSnapshot: Codable, Hashable {
 
     func events(for entityID: String) -> [EpisodicEvent] {
         sortedEpisodicEvents().filter { $0.participantEntityIDs.contains(entityID) }
+    }
+
+    /// 解析启用中的 POV 角色，并返回其尚未掌握的盲区主题。
+    func blindSpotBeliefs(for characterID: String?) -> [EpistemicBelief] {
+        guard let characterID, entityPages[characterID]?.enabled == true else { return [] }
+        return beliefs(for: characterID).filter { !$0.knowsSecret }
+    }
+
+    /// 判断客观事实是否命中指定盲区：同槽位直接遮蔽，同主体且属性或值命中主题时遮蔽。
+    func masks(
+        fact: WorldFactEvent,
+        page: EntityPage,
+        by blindSpots: [EpistemicBelief]
+    ) -> Bool {
+        guard !blindSpots.isEmpty else { return false }
+        let rawAttr = fact.attribute.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localizedAttr = FactAttribute.localized(rawAttr)
+        let attrBody = FactAttribute.body(of: rawAttr)
+        let pageName = page.name.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let lowerRawAttr = rawAttr.lowercased()
+        let lowerLocalizedAttr = localizedAttr.lowercased()
+        let lowerAttrBody = attrBody.lowercased()
+        let lowerValue = fact.value.lowercased()
+        let lowerPageName = pageName.lowercased()
+
+        return blindSpots.contains { belief in
+            if belief.slotKey == fact.slotKey {
+                return true
+            }
+            let topic = belief.topic.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard topic.count >= 2 else { return false }
+            let lowerTopic = topic.lowercased()
+            let sameSubject = belief.characterID == fact.entityID
+                || (!lowerPageName.isEmpty && lowerTopic.contains(lowerPageName))
+            guard sameSubject else { return false }
+
+            return lowerRawAttr.contains(lowerTopic)
+                || lowerLocalizedAttr.contains(lowerTopic)
+                || (localizedAttr.count >= 2 && lowerTopic.contains(lowerLocalizedAttr))
+                || (!lowerAttrBody.isEmpty && lowerAttrBody.contains(lowerTopic))
+                || (attrBody.count >= 2 && lowerTopic.contains(lowerAttrBody))
+                || lowerValue.contains(lowerTopic)
+        }
+    }
+
+    func visibleFacts(
+        for page: EntityPage,
+        blindSpots: [EpistemicBelief]
+    ) -> [WorldFactEvent] {
+        facts(for: page.id).filter { !masks(fact: $0, page: page, by: blindSpots) }
+    }
+
+    func isBeliefVisible(
+        _ belief: EpistemicBelief,
+        pageID: String,
+        povCharacterID: String?
+    ) -> Bool {
+        guard let povCharacterID else { return true }
+        return pageID == povCharacterID || !belief.knowsSecret
+    }
+
+    func visibleBeliefs(
+        for page: EntityPage,
+        povCharacterID: String?
+    ) -> [EpistemicBelief] {
+        return beliefs(for: page.id).filter {
+            isBeliefVisible($0, pageID: page.id, povCharacterID: povCharacterID)
+        }
     }
 
     /// 收集所有启用实体的专名词典（姓名、别名、触发词），供 BM25F 索引缓存与查询共享。

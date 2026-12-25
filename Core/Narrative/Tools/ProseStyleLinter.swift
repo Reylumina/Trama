@@ -65,7 +65,7 @@ enum ProseStyleLinter {
 
     private struct RuleSpec {
         let key: String
-        let regex: Regex<AnyRegexOutput>?
+        let regex: Regex<Substring>
         let threshold: KeyPath<StyleLintThresholds, Double>
     }
 
@@ -77,33 +77,35 @@ enum ProseStyleLinter {
         unichar(Unicode.Scalar("\"").value): unichar(Unicode.Scalar("\"").value),
     ]
 
-    private static let rules: [RuleSpec] = [
-        RuleSpec(
-            key: "hollow_pronouns",
-            regex: try? Regex(#"某种程度|某种|一种难以|一丝|一抹|仿佛某种|不由得|不禁|莫名地"#),
-            threshold: \.hollowPronounsPer1K
-        ),
-        RuleSpec(
-            key: "demonstrative_clutter",
-            regex: try? Regex(#"这个|那个|这些|那些|这一刻|那一刻|这种|那种"#),
-            threshold: \.demonstrativeClutterPer1K
-        ),
-        RuleSpec(
-            key: "contrastive_negation",
-            regex: try? Regex(#"(?:不是|并非)[^。！？\n]{1,28}(?:而是|却只是)|与其说[^。！？\n]{1,20}不如说"#),
-            threshold: \.contrastiveNegationPer1K
-        ),
-        RuleSpec(
-            key: "narration_em_dash",
-            regex: try? Regex(#"——"#),
-            threshold: \.narrationEmDashPer1K
-        ),
-        RuleSpec(
-            key: "bare_pronoun_chain",
-            regex: try? Regex(#"(?:^|[。！？\n])[他她它][^。！？\n]{0,18}[，,][^。！？\n]{0,12}[他她它]"#),
-            threshold: \.barePronounChainPer1K
-        ),
-    ]
+    private static var rules: [RuleSpec] {
+        [
+            RuleSpec(
+                key: "hollow_pronouns",
+                regex: #/某种程度|某种|一种难以|一丝|一抹|仿佛某种|不由得|不禁|莫名地/#,
+                threshold: \.hollowPronounsPer1K
+            ),
+            RuleSpec(
+                key: "demonstrative_clutter",
+                regex: #/这个|那个|这些|那些|这一刻|那一刻|这种|那种/#,
+                threshold: \.demonstrativeClutterPer1K
+            ),
+            RuleSpec(
+                key: "contrastive_negation",
+                regex: #/(?:不是|并非)[^。！？\n]{1,28}(?:而是|却只是)|与其说[^。！？\n]{1,20}不如说/#,
+                threshold: \.contrastiveNegationPer1K
+            ),
+            RuleSpec(
+                key: "narration_em_dash",
+                regex: #/——/#,
+                threshold: \.narrationEmDashPer1K
+            ),
+            RuleSpec(
+                key: "bare_pronoun_chain",
+                regex: #/(?:^|[。！？\n])[他她它][^。！？\n]{0,18}[，,][^。！？\n]{0,12}[他她它]/#,
+                threshold: \.barePronounChainPer1K
+            ),
+        ]
+    }
 
     /// 提取严格位于对话引号之外的连续 UTF-16 旁白区间；遇到换行符时重置未闭合引号以防误吞后文。
     static func narrationRanges(in text: String) -> [NSRange] {
@@ -173,9 +175,8 @@ enum ProseStyleLinter {
         var seenSpanKeys = Set<String>()
 
         for rule in rules {
-            guard let regex = rule.regex else { continue }
             let matchedRanges = nRanges.flatMap {
-                matchRanges(of: regex, in: text, narrationRange: $0)
+                matchRanges(of: rule.regex, in: text, narrationRange: $0)
             }
             let per1K = narrationCharCount > 0
                 ? Double(matchedRanges.count) * 1_000.0 / Double(narrationCharCount)
@@ -212,7 +213,7 @@ enum ProseStyleLinter {
     private static let spanContextRadiusUTF16 = 16
 
     private static func matchRanges(
-        of regex: Regex<AnyRegexOutput>,
+        of regex: Regex<Substring>,
         in text: String,
         narrationRange: NSRange
     ) -> [NSRange] {

@@ -1,10 +1,11 @@
 import CoreModelKit
 import Foundation
 
-/// 双端共用的流式输出、缓冲节流、后台保活与收尾状态机。
-@MainActor
-extension WriterController {
+/// 流式思考预览窗口上限：仅向实时视图暴露末尾 2,400 字（完整思维链保留在 `reasoningBuffer` 落盘），
+/// 控制长 CoT 场景下 `UITextView` 与外层 `VStack` 的重排开销。
+private let streamingReasoningPreviewLimit = 2_400
 
+extension WriterStreamingShared {
     /// 单轮流式请求返回的结构化结果。
     struct WriterStreamRoundOutcome {
         let toolCalls: [LLMToolCall]
@@ -12,10 +13,11 @@ extension WriterController {
         let reasoning: String
         let finishReason: String?
     }
+}
 
-    /// 流式思考预览窗口上限：仅向实时视图暴露末尾 2,400 字（完整思维链保留在 `reasoningBuffer` 落盘），
-    /// 控制长 CoT 场景下 `UITextView` 与外层 `VStack` 的重排开销。
-    private static let streamingReasoningPreviewLimit = 2_400
+/// 双端共用的流式输出、缓冲节流、后台保活与收尾状态机。
+@MainActor
+extension WriterStreamingHost {
 
     // MARK: - 缓冲与生命周期
 
@@ -232,8 +234,8 @@ extension WriterController {
             let now = ContinuousClock.now
             let shouldSyncText = lastReasoningSyncTime.map { now - $0 >= .milliseconds(300) } ?? true
             if shouldSyncText {
-                if reasoningBufferCharacterCount > Self.streamingReasoningPreviewLimit {
-                    streamingReasoning = "…\n" + String(reasoningBuffer.suffix(Self.streamingReasoningPreviewLimit))
+                if reasoningBufferCharacterCount > streamingReasoningPreviewLimit {
+                    streamingReasoning = "…\n" + String(reasoningBuffer.suffix(streamingReasoningPreviewLimit))
                 } else {
                     streamingReasoning = reasoningBuffer
                 }

@@ -3,7 +3,6 @@ import CoreModelKit
 import CoreTextKit
 import Foundation
 import Observation
-import UIKit
 
 /// 全局状态：书架、设置、当前打开的会话。
 ///
@@ -29,8 +28,6 @@ final class AppStore {
     /// 若参与观察会触发周期性重绘。
     /// 如果算作被观察属性，写入就会变成「在视图更新期间改状态」。
     @ObservationIgnored private var sessions: [String: ProjectSession] = [:]
-    /// 内存警告时释放非当前会话；观察者 token 在 deinit 移除。
-    @ObservationIgnored private var memoryObserver: NSObjectProtocol?
 
     /// 世界同步、档案提取与文风提炼任务，按书项目登记。
     ///
@@ -62,22 +59,14 @@ final class AppStore {
             installMockProviderSetting()
         }
         #endif
-        memoryObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let keep: Set<String> = self.activeProjectID.map { [$0] } ?? []
-                await self.trimSessionCache(keeping: keep)
-            }
-        }
     }
 
-    deinit {
-        if let memoryObserver {
-            NotificationCenter.default.removeObserver(memoryObserver)
+    /// 系统内存警告：保留当前书稿，释放其余会话缓存。
+    func handleMemoryWarning() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let keep: Set<String> = self.activeProjectID.map { [$0] } ?? []
+            await self.trimSessionCache(keeping: keep)
         }
     }
 

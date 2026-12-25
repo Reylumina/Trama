@@ -3,7 +3,6 @@ import CoreModelKit
 import CoreTextKit
 import Foundation
 import Observation
-import UIKit
 
 /// 全局状态：书架、设置、用量与当前打开的书稿会话。
 @MainActor
@@ -21,7 +20,6 @@ final class AppStore {
     let credentials: ProviderCredentialCenter
     @ObservationIgnored var activeProjectID: String?
     @ObservationIgnored private var sessions: [String: ProjectSession] = [:]
-    @ObservationIgnored private var memoryObserver: NSObjectProtocol?
 
     init(fileStore: FileStore = FileStore(), installMockProvider: Bool = false) {
         self.fileStore = fileStore
@@ -46,22 +44,14 @@ final class AppStore {
             installMockProviderSetting()
         }
         #endif
-        memoryObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let keep: Set<String> = self.activeProjectID.map { [$0] } ?? []
-                await self.trimSessionCache(keeping: keep)
-            }
-        }
     }
 
-    deinit {
-        if let memoryObserver {
-            NotificationCenter.default.removeObserver(memoryObserver)
+    /// 系统内存警告：保留当前书稿，释放其余会话缓存。
+    func handleMemoryWarning() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let keep: Set<String> = self.activeProjectID.map { [$0] } ?? []
+            await self.trimSessionCache(keeping: keep)
         }
     }
 

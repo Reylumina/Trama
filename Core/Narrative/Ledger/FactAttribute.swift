@@ -248,8 +248,7 @@ enum FactAttribute {
     }()
 
     /// 将动态事实属性归一到稳定键名；瞬时动作类字段返回 `nil`。
-    static func canonical(_ raw: String, entityKind: EntityKind? = nil) -> String? {
-        _ = entityKind
+    static func canonical(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let normalizedColon = trimmed.replacingOccurrences(of: "：", with: ":")

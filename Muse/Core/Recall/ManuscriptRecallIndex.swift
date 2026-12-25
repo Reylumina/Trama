@@ -3,7 +3,7 @@ import CoreTextKit
 import Foundation
 
 /// 章节下的自然段。章号与全局段号均为 1-based。
-struct ParagraphChunk: Identifiable, Equatable {
+struct ParagraphChunk: Identifiable, Equatable, Sendable {
     let id: Int
     let chapterNumber: Int
     let text: String
@@ -14,7 +14,7 @@ struct ParagraphChunk: Identifiable, Equatable {
 }
 
 /// 按 ChapterScanner 切分得到的章节块。
-struct ChapterChunk: Identifiable, Equatable {
+struct ChapterChunk: Identifiable, Equatable, Sendable {
     let id: Int
     let title: String
     let startParagraph: Int
@@ -25,27 +25,18 @@ struct ChapterChunk: Identifiable, Equatable {
 
     var chapterNumber: Int { id }
 
-    private static let chineseChapterPrefixRegex = try! NSRegularExpression(
-        pattern: #"^\s*第\s*[0-9０-９零〇一二三四五六七八九十百千万两]+\s*[章节回幕集话折卷部篇辑]\s*[·•・:：\-—－]?\s*"#
-    )
-    private static let latinChapterPrefixRegex = try! NSRegularExpression(
-        pattern: #"^\s*(?:Chapter|Part|Act|Book|Volume|Episode|Section)\s+[0-9IVXLCDMivxlcdm\-]+\s*[:：\-—]?\s*"#,
-        options: [.caseInsensitive]
-    )
+    private static var chineseChapterPrefixRegex: Regex<Substring> {
+        #/^\s*第\s*[0-9０-９零〇一二三四五六七八九十百千万两]+\s*[章节回幕集话折卷部篇辑]\s*[·•・:：\-—－]?\s*/#
+    }
+    private static var latinChapterPrefixRegex: Regex<Substring> {
+        #/(?i)^\s*(?:Chapter|Part|Act|Book|Volume|Episode|Section)\s+[0-9IVXLCDMivxlcdm\-]+\s*[:：\-—]?\s*/#
+    }
 
     /// 去掉「第十二章」「Chapter 12」等结构前缀后的场景标题，用于位置标注。
     var displayTitle: String {
         var clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        clean = Self.chineseChapterPrefixRegex.stringByReplacingMatches(
-            in: clean,
-            range: NSRange(clean.startIndex..<clean.endIndex, in: clean),
-            withTemplate: ""
-        )
-        clean = Self.latinChapterPrefixRegex.stringByReplacingMatches(
-            in: clean,
-            range: NSRange(clean.startIndex..<clean.endIndex, in: clean),
-            withTemplate: ""
-        )
+        clean = clean.replacing(Self.chineseChapterPrefixRegex, with: "")
+        clean = clean.replacing(Self.latinChapterPrefixRegex, with: "")
         clean = clean.trimmingCharacters(in: .whitespacesAndNewlines)
         if clean.isEmpty {
             let fallback = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -56,7 +47,7 @@ struct ChapterChunk: Identifiable, Equatable {
 }
 
 /// 章节内由显式场景分隔段切开的连续场景；分隔段本身不归属任何场景。
-struct SceneChunk: Identifiable, Equatable {
+struct SceneChunk: Identifiable, Equatable, Sendable {
     let chapterNumber: Int
     let sceneIndex: Int
     let startParagraph: Int
@@ -67,7 +58,7 @@ struct SceneChunk: Identifiable, Equatable {
 }
 
 /// 一段可直接放入提示词的完整召回原文块。
-struct RecalledPassage: Identifiable, Equatable {
+struct RecalledPassage: Identifiable, Equatable, Sendable {
     let id: String
     let chapterNumber: Int
     let chapterTitle: String
@@ -90,7 +81,7 @@ struct RecalledPassage: Identifiable, Equatable {
 }
 
 /// 工具检索命中摘要。
-struct ManuscriptSearchHit: Identifiable, Equatable {
+struct ManuscriptSearchHit: Identifiable, Equatable, Sendable {
     let id: Int
     let chapterNumber: Int
     let chapterTitle: String
@@ -103,7 +94,7 @@ struct ManuscriptSearchHit: Identifiable, Equatable {
 /// 全书段落级完整正文召回索引。
 ///
 /// 所有章节与段落都严格来自 `continuationAnchor` 之前的正文前缀，后续章节不会进入索引。
-struct ManuscriptRecallIndex: @unchecked Sendable {
+struct ManuscriptRecallIndex: Sendable {
     let sourceText: String
     let effectiveUTF16Length: Int
     let chapters: [ChapterChunk]

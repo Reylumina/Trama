@@ -41,7 +41,7 @@ struct POVBlindSpotFilter: Equatable {
     func masks(fact: WorldFactEvent, page: EntityPage) -> Bool {
         guard !blindSpots.isEmpty else { return false }
         let rawAttr = fact.attribute.trimmingCharacters(in: .whitespacesAndNewlines)
-        let localizedAttr = ContextOrchestrator.localizedFactAttribute(rawAttr)
+        let localizedAttr = FactAttribute.localized(rawAttr)
         let attrBody = FactAttribute.body(of: rawAttr)
         let pageName = page.name.trimmingCharacters(in: .whitespacesAndNewlines)
 

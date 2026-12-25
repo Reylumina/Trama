@@ -2,29 +2,31 @@ import CoreContextKit
 import CoreModelKit
 import Foundation
 
-/// Google Gemini 原生 REST 客户端。
+/// Google Gemini 原生 REST 纯编解码器。
 ///
 /// 端点：`{base}/v1beta/models/{model}:streamGenerateContent?alt=sse`、
 /// `{base}/v1beta/models/{model}:generateContent`、`{base}/v1beta/models`。
 /// 鉴权：`x-goog-api-key: <key>`。
-final class GeminiClient: LLMClient {
+struct GeminiClient: LLMWireCodec {
     private let baseURL: String
     private let apiKey: String
-    private let provider: ProviderSetting
-    private let onUsage: (@Sendable (LLMUsageRecord) -> Void)?
+    let provider: ProviderSetting
 
-    private var session: URLSession { OpenAICompatibleClient.sharedSession }
+    var probeFallbackModel: String? {
+        ModelCatalog.latest(for: .gemini) ?? "gemini-4-carbon"
+    }
+    var probeMaxTokens: Int { 256 }
+    var emptyResponseDetail: String { "Gemini 未返回任何文本块" }
+    var requiresEndMarkerOnUndecodable: Bool { false }
 
     init(
         baseURL: String,
         apiKey: String,
-        provider: ProviderSetting,
-        onUsage: (@Sendable (LLMUsageRecord) -> Void)? = nil
+        provider: ProviderSetting
     ) {
         self.baseURL = baseURL
         self.apiKey = apiKey
         self.provider = provider
-        self.onUsage = onUsage
     }
 
     // MARK: - URL
@@ -55,8 +57,34 @@ final class GeminiClient: LLMClient {
             body: body,
             accept: accept,
             attemptId: attemptId,
-            authHeader: apiKey.isEmpty ? nil : ("x-goog-api-key", apiKey)
+            authHeader: apiKey.isEmpty ? nil : ("x-goog-api-key", apiKey),
+            provider: provider
         )
+    }
+
+    func makeStreamRequest(for request: LLMRequest) throws -> URLRequest {
+        let encodedModel = request.model
+            .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? request.model
+        return try makeRequest(
+            v1betaSubpath: "/models/\(encodedModel):streamGenerateContent?alt=sse",
+            body: Self.requestBody(for: request, provider: provider),
+            accept: "text/event-stream",
+            attemptId: request.attemptId
+        )
+    }
+
+    func makeCompleteRequest(for request: LLMRequest) throws -> URLRequest {
+        let encodedModel = request.model
+            .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? request.model
+        return try makeRequest(
+            v1betaSubpath: "/models/\(encodedModel):generateContent",
+            body: Self.requestBody(for: request, provider: provider),
+            attemptId: request.attemptId
+        )
+    }
+
+    func makeModelsRequest() throws -> URLRequest {
+        try makeRequest(v1betaSubpath: "/models", body: nil)
     }
 
     // MARK: - 请求体组装
@@ -135,7 +163,7 @@ final class GeminiClient: LLMClient {
 
         let resolved = request.resolveThinking(for: provider)
         var generationConfig = GeminiGenerationConfig(maxOutputTokens: max(1, request.maxTokens))
-        if !resolved.isEnabled {
+        if resolved.shouldSendTemperature {
             generationConfig.temperature = min(max(request.temperature, 0.0), 2.0)
         }
         if resolved.isEnabled {
@@ -164,83 +192,37 @@ final class GeminiClient: LLMClient {
         return LLMWireJSON.encode(body)
     }
 
-    // MARK: - 流式
+    // MARK: - 流式编解码
 
-    func stream(_ request: LLMRequest) -> AsyncThrowingStream<LLMStreamEvent, Error> {
-        LLMHTTPTransport.makeStream { continuation in
-            await self.runStream(request, continuation: continuation)
-        }
+    struct StreamState {
+        fileprivate var collectedToolCalls: [LLMToolCall] = []
     }
 
-    private func runStream(
-        _ request: LLMRequest,
-        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
-    ) async {
-        await LLMHTTPTransport.runStream(continuation: continuation) {
-            var req = request
-            req.stream = true
-            let encodedModel = req.model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? req.model
-            let urlRequest = try makeRequest(
-                v1betaSubpath: "/models/\(encodedModel):streamGenerateContent?alt=sse",
-                body: Self.requestBody(for: req, provider: provider),
-                accept: "text/event-stream",
-                attemptId: req.attemptId
-            )
-            let bytes = try await LLMHTTPTransport.openBytes(urlRequest, session: session)
-            try await consumeStream(bytes, request: req, continuation: continuation)
-        }
+    func makeStreamState() -> StreamState {
+        StreamState()
     }
 
-    private func consumeStream(
-        _ bytes: URLSession.AsyncBytes,
-        request: LLMRequest,
+    func finalizedToolCalls(state: StreamState) -> [LLMToolCall] {
+        state.collectedToolCalls
+    }
+
+    func consumeStreamPayload(
+        _ payload: Data,
+        event: String?,
+        state: inout StreamState,
+        collector: inout LLMStreamCollector,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
-    ) async throws {
-        var collector = LLMStreamCollector(startsInsideThink: false)
-        var collectedToolCalls: [LLMToolCall] = []
-        let decoder = JSONDecoder()
-        defer {
-            collector.reportUsageIfNeeded(
-                providerKind: provider.kind.rawValue,
-                request: request,
-                pendingToolCalls: collectedToolCalls,
-                onUsage: onUsage
-            )
+    ) throws -> Bool {
+        guard let chunk = try? JSONDecoder().decode(GenerateResponse.self, from: payload) else {
+            return false
         }
-
-        for try await line in bytes.lines {
-            if Task.isCancelled {
-                continuation.finish(throwing: LLMError.cancelled)
-                return
-            }
-            collector.recordRawLine(line)
-            switch LLMHTTPTransport.parseSSELine(line) {
-            case .ignore:
-                continue
-            case .done:
-                collector.sawDone = true
-                break
-            case .payload(let payload):
-                guard let data = payload.data(using: .utf8),
-                      let chunk = autoreleasepool(invoking: { try? decoder.decode(GenerateResponse.self, from: data) }) else {
-                    collector.noteUndecodableLine()
-                    continue
-                }
-                try handleStreamChunk(
-                    chunk,
-                    collector: &collector,
-                    collectedToolCalls: &collectedToolCalls,
-                    continuation: continuation
-                )
-            }
-            if collector.sawDone { break }
-        }
-
-        try collector.finishStream(
-            continuation: continuation,
-            pendingToolCalls: collectedToolCalls,
-            requireDoneOrReasonOnUndecodable: false
+        try handleStreamChunk(
+            chunk,
+            collector: &collector,
+            collectedToolCalls: &state.collectedToolCalls,
+            continuation: continuation
         )
+        return true
     }
 
     private func handleStreamChunk(
@@ -263,7 +245,7 @@ final class GeminiClient: LLMClient {
         }
         guard let candidate = chunk.candidates?.first else { return }
         if let rawReason = candidate.finishReason, !rawReason.isEmpty {
-            collector.finishReason = rawReason == "MAX_TOKENS" ? "length" : rawReason.lowercased()
+            collector.finishReason = Self.normalizedFinishReason(rawReason)
         }
         for part in candidate.content?.parts ?? [] {
             if let fc = part.functionCall {
@@ -291,50 +273,13 @@ final class GeminiClient: LLMClient {
         }
     }
 
-    // MARK: - 非流式
+    // MARK: - 非流式解码
 
-    func complete(_ request: LLMRequest) async throws -> String {
-        let response = try await sendGenerateContent(request)
-        if request.failOnLength, response.candidates?.first?.finishReason == "MAX_TOKENS" {
-            throw LLMError.truncated(detail: "finish_reason=MAX_TOKENS")
-        }
-        let parts = response.candidates?.first?.content?.parts ?? []
-        let thoughtText = parts.filter { $0.thought == true }.compactMap(\.text).joined()
-        let rawText = parts.filter { $0.thought != true }.compactMap(\.text).joined()
-        let split = ThinkTagStreamSplitter.stripThinkTags(from: rawText, startsInsideThink: false)
-        let text = split.prose
-        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let reasoning = thoughtText + split.reasoning
-            if !reasoning.isEmpty {
-                throw LLMError.emptyResponse(detail: "仅返回思考内容（\(reasoning.count) 字），正文为空。")
-            }
-            throw LLMError.emptyResponse(detail: "Gemini 未返回任何文本块")
-        }
-        return text
-    }
-
-    private func sendGenerateContent(_ request: LLMRequest) async throws -> GenerateResponse {
-        var req = request
-        req.stream = false
-        let encodedModel = req.model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? req.model
-        let urlRequest = try makeRequest(
-            v1betaSubpath: "/models/\(encodedModel):generateContent",
-            body: Self.requestBody(for: req, provider: provider)
-        )
-        let data = try await performData(urlRequest)
-        let decoded: GenerateResponse
-        do {
-            decoded = try JSONDecoder().decode(GenerateResponse.self, from: data)
-        } catch {
-            throw LLMError.decoding(error.localizedDescription)
-        }
+    func decodeCompletion(from data: Data) throws -> LLMCompletionPayload {
+        let decoded = try LLMHTTPTransport.decode(GenerateResponse.self, from: data)
         if let error = decoded.error {
             throw LLMError.streamError(detail: error.detail)
         }
-        let u = decoded.usageMetadata
-        let promptTokens = u?.promptTokenCount ?? 0
-        let completionTokens = (u?.candidatesTokenCount ?? 0) + (u?.thoughtsTokenCount ?? 0)
-        let totalTokens = u?.totalTokenCount ?? 0
         let parts = decoded.candidates?.first?.content?.parts ?? []
         let outputText = parts.filter { $0.thought != true }.compactMap(\.text).joined()
         let reasoningText = parts.filter { $0.thought == true }.compactMap(\.text).joined()
@@ -348,46 +293,36 @@ final class GeminiClient: LLMClient {
             }
             return LLMToolCall(id: "", functionName: fc.name, arguments: args)
         }
-        let hasPayload = !outputText.isEmpty
-            || !reasoningText.isEmpty
-            || !toolCalls.isEmpty
-            || totalTokens > 0
-            || promptTokens > 0
-            || completionTokens > 0
-        LLMTokenUsage.recordAndReport(
-            providerKind: provider.kind.rawValue,
-            reportedPrompt: promptTokens,
-            reportedCompletion: completionTokens,
-            reportedTotal: totalTokens,
-            reportedCached: u?.cachedContentTokenCount ?? 0,
-            request: req,
-            outputText: outputText,
-            reasoningText: reasoningText,
+        let usage = decoded.usageMetadata
+        let promptTokens = usage?.promptTokenCount ?? 0
+        let completionTokens = (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0)
+        let totalTokens = usage?.totalTokenCount ?? 0
+        let finishReason = decoded.candidates?.first?.finishReason.map {
+            Self.normalizedFinishReason($0)
+        }
+        return LLMCompletionPayload(
+            text: outputText,
+            reasoning: reasoningText,
             toolCalls: toolCalls,
-            emittedAnything: hasPayload,
-            onUsage: onUsage
-        )
-        return decoded
-    }
-
-    // MARK: - 模型列表与连通性测试
-
-    func listModels() async throws -> [String] {
-        let urlRequest = try makeRequest(v1betaSubpath: "/models", body: nil)
-        let data = try await performData(urlRequest)
-        return try RemoteModelMetadataExtractor.parseGeminiModels(from: data, providerID: provider.id)
-    }
-
-    func testConnection() async throws {
-        try await probeConnection(
-            provider: provider,
-            fallbackModel: ModelCatalog.latest(for: .gemini) ?? "gemini-4-carbon",
-            maxTokens: 256
+            finishReason: finishReason,
+            promptTokens: promptTokens > 0 ? promptTokens : nil,
+            completionTokens: completionTokens > 0 ? completionTokens : nil,
+            totalTokens: totalTokens > 0 ? totalTokens : nil,
+            cachedTokens: usage?.cachedContentTokenCount
         )
     }
 
-    private func performData(_ urlRequest: URLRequest) async throws -> Data {
-        try await LLMHTTPTransport.performData(urlRequest, session: session).0
+    func decodeModels(from data: Data) throws -> [String] {
+        try RemoteModelMetadataExtractor.parseGeminiModels(
+            from: data,
+            providerID: provider.id
+        )
+    }
+
+    private static func normalizedFinishReason(_ raw: String) -> String {
+        let upper = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper == "MAX_TOKENS" { return "length" }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     // MARK: - 响应结构

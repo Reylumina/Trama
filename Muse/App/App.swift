@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -43,6 +44,13 @@ struct MuseApp: App {
             .environment(\.editorialPalette, palette)
             .tint(palette.accent)
             .preferredColorScheme(store.settings.theme.colorScheme)
+            .onReceive(
+                NotificationCenter.default.publisher(
+                    for: UIApplication.didReceiveMemoryWarningNotification
+                )
+            ) { _ in
+                store.handleMemoryWarning()
+            }
     }
 }
 

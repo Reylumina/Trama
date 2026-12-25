@@ -20,9 +20,9 @@ struct NarrativeCommitReceipt {
 @MainActor
 enum CommitCoordinator {
 
-    private static let chapterBreakRegex = try? Regex(
-        #"^(?:第[零一二三四五六七八九十百千万0-9]+[章节回幕卷部篇]|序章|楔子|尾声)"#
-    )
+    private static var chapterBreakRegex: Regex<Substring> {
+        #/^(?:第[零一二三四五六七八九十百千万0-9]+[章节回幕卷部篇]|序章|楔子|尾声)/#
+    }
 
     /// 采纳正文后的同步落盘主入口，并将符合条件的节拍登记至待同步队列按需后台提取。
     @discardableResult
@@ -129,13 +129,15 @@ enum CommitCoordinator {
         )
 
         if store.settings.sleepTimeStateSync, trimmed.count >= NarrativeConfig.Sync.commitMinimumChars {
+            let commitGeneration = NarrativeSyncGate.advanceCommitGeneration(for: session.project.id)
             scheduleColdDeltaSync(
                 excerpt: trimmed,
                 nodeID: nodeID,
                 pageIndex: startPage,
                 baseUTF16Offset: safeOffset,
                 session: session,
-                store: store
+                store: store,
+                commitGeneration: commitGeneration
             )
         }
         return receipt
@@ -173,11 +175,12 @@ enum CommitCoordinator {
         if firstLine.hasPrefix("# ") {
             return true
         }
-        return chapterBreakRegex?.firstMatch(in: firstLine) != nil
+        return chapterBreakRegex.firstMatch(in: firstLine) != nil
     }
 
     /// 重做对应采纳提交：将已撤销的剧情节拍放回图谱、恢复机械锚点，并在增量尚未抽取时重新入队待同步。
     static func redoCommit(_ receipt: NarrativeCommitReceipt, session: ProjectSession) {
+        _ = NarrativeSyncGate.advanceCommitGeneration(for: receipt.projectID)
         guard var workspace = session.narrativeState else { return }
         do {
             let trimmed = receipt.acceptedText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -211,6 +214,7 @@ enum CommitCoordinator {
     }
 
     static func cancelPendingSync(projectID: String) {
+        _ = NarrativeSyncGate.advanceCommitGeneration(for: projectID)
         Task {
             await NarrativeSyncGate.shared.cancelScheduledTask(projectID: projectID)
         }

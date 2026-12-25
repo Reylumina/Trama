@@ -22,6 +22,9 @@ protocol WindowedManuscriptSession: AnyObject {
     var manuscriptCharacterCount: Int { get set }
     var bodyLoaded: Bool { get set }
     var bodyDirty: Bool { get set }
+    var bodyBlocks: [BodyBlock]? { get }
+    var lastSavedManuscript: String? { get set }
+    var isPayloadSaveInFlight: Bool { get }
     var bodyPageCount: Int { get }
     var bodyUTF16Length: Int { get }
     var bodyPageStartOffsets: [Int] { get }
@@ -47,7 +50,7 @@ extension WindowedManuscriptSession {
 /// 正文分页窗口编辑与分页读取引擎。
 ///
 /// 集中维护窗口编辑状态、全文按需解密与按页切片读取逻辑。
-extension ProjectSession {
+extension WindowedManuscriptSession {
 
     var isWindowEditing: Bool { editorWindow != nil }
 
@@ -210,7 +213,7 @@ extension ProjectSession {
         !bodyLoaded
             && editorWindow == nil
             && !bodyDirty
-            && !payloadSaveChannel.isInFlight
+            && !isPayloadSaveInFlight
             && bodyPageCount > 0
             && !(bodyBlocks?.isEmpty ?? true)
     }

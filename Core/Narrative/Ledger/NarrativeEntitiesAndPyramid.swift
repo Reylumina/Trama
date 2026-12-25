@@ -151,6 +151,64 @@ struct EntityPage: Identifiable, Codable, Hashable {
         self.updatedAt = try c.decode(Date.self, forKey: .updatedAt)
     }
 
+    /// 将重复实体合并进当前档案；别名清洗策略由调用层注入，账本层不反向依赖实体解析器。
+    func merged(
+        with source: EntityPage,
+        preferredName: String? = nil,
+        extraAliases: [String] = [],
+        now: Date = Date(),
+        aliasSanitizer: ([String], String) -> [String] = EntityPage.defaultAliasSanitizer
+    ) -> EntityPage {
+        var merged = self
+        if let rawPreferred = preferredName, !rawPreferred.isEmpty {
+            if let accepted = aliasSanitizer([rawPreferred], self.name).first {
+                merged.name = accepted
+            }
+        }
+
+        let extraNames = [self.name, source.name]
+        merged.aliases = aliasSanitizer(
+            self.aliases + source.aliases + extraNames + extraAliases,
+            merged.name
+        )
+        merged.triggerKeywords = NarrativeTextUtilities.deduplicatedNonEmptyStrings(
+            self.triggerKeywords + source.triggerKeywords
+        )
+        if merged.kind == .lore, source.activationMode == .always {
+            merged.activationMode = .always
+        }
+        merged.identity = NarrativeTextUtilities.appendUniqueSentences(self.identity, source.identity)
+        merged.summary = NarrativeTextUtilities.appendUniqueSentences(self.summary, source.summary)
+        if merged.kind == .character {
+            merged.voiceProfile = NarrativeTextUtilities.appendUniqueSentences(
+                self.voiceProfile,
+                source.voiceProfile
+            )
+        }
+        merged.hardBoundaries = NarrativeTextUtilities.deduplicatedNonEmptyStrings(
+            self.hardBoundaries + source.hardBoundaries
+        )
+        merged.conflictWarnings = NarrativeTextUtilities.deduplicatedNonEmptyStrings(
+            self.conflictWarnings + source.conflictWarnings
+        )
+        merged.currentFactIDs = NarrativeTextUtilities.deduplicatedNonEmptyStrings(
+            self.currentFactIDs + source.currentFactIDs
+        )
+        merged.enabled = self.enabled || source.enabled
+        merged.updatedAt = max(self.updatedAt, max(source.updatedAt, now))
+        return merged
+    }
+
+    static func defaultAliasSanitizer(
+        _ aliases: [String],
+        canonicalName: String
+    ) -> [String] {
+        let canonicalKey = NarrativeTextUtilities.comparisonKey(canonicalName)
+        return NarrativeTextUtilities.deduplicatedNonEmptyStrings(aliases).filter {
+            NarrativeTextUtilities.comparisonKey($0) != canonicalKey
+        }
+    }
+
     /// 渲染为结构化 Markdown 文档，供实体查看与按需工具读取使用。
     func renderedMarkdown(
         resolvedFacts: [WorldFactEvent],

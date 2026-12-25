@@ -114,7 +114,10 @@ struct WorldRequestContext {
                 if error.isLLMCancellation || attempt >= maxAttempts || !isTransientRetryable(error) {
                     throw error
                 }
-                try await Task.sleep(for: .milliseconds(delayMs))
+                let jitteredDelayMs = Int(
+                    (Double(delayMs) * Double.random(in: 0.75...1.25)).rounded()
+                )
+                try await Task.sleep(for: .milliseconds(jitteredDelayMs))
                 delayMs = min(delayMs * 2, 12_000)
             }
         }

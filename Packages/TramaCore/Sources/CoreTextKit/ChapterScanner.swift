@@ -8,17 +8,27 @@ import Foundation
 /// 3. 文法判定：按中文章回体、叙事结构段（序/间/番外/IF/终）、英文章节、独立中文序号与显式 Markdown 标题分层匹配。
 public enum ChapterScanner {
 
-    // MARK: - 分层规则正则（编译期校验、跨平台 Sendable）
+    // MARK: - 分层规则正则（编译期字面量，规避 Swift 6.0 下 static let Regex 非 Sendable 限制）
 
-    private static let cnStructuralRegex = #/^(?:第[零〇一二三四五六七八九十百千万两0-9０-９]+[卷部篇辑](?:\s+第[零〇一二三四五六七八九十百千万两0-9０-９]+[章节回幕集话折])?(?:[\s·•・:：\-—－]+[^\n，,。；;]{1,48}|[（(][^\n，,。；;]{1,20}[）)])?|[上中下前后]卷(?:\s+第[零〇一二三四五六七八九十百千万两0-9０-９]+[章节回幕集话折])?(?:[\s·•・:：\-—－]+[^\n，,。；;]{1,48}|[（(][^\n，,。；;]{1,20}[）)])?|卷[零〇一二三四五六七八九十百千万两0-9０-９]+(?:[\s·•・:：\-—－]+[^\n，,。；;]{1,48}|[（(][^\n，,。；;]{1,20}[）)])?|第[零〇一二三四五六七八九十百千万两0-9０-９]+[章节回幕集话折](?:[\s·•・:：\-—－]+[^\n，,。；;]{1,48}|[（(][^\n，,。；;]{1,20}[）)])?)$/#
+    private static var cnStructuralRegex: Regex<Substring> {
+        #/^(?:第[零〇一二三四五六七八九十百千万两0-9０-９]+[卷部篇辑](?:\s+第[零〇一二三四五六七八九十百千万两0-9０-９]+[章节回幕集话折])?(?:[\s·•・:：\-—－]+[^\n，,。；;]{1,48}|[（(][^\n，,。；;]{1,20}[）)])?|[上中下前后]卷(?:\s+第[零〇一二三四五六七八九十百千万两0-9０-９]+[章节回幕集话折])?(?:[\s·•・:：\-—－]+[^\n，,。；;]{1,48}|[（(][^\n，,。；;]{1,20}[）)])?|卷[零〇一二三四五六七八九十百千万两0-9０-９]+(?:[\s·•・:：\-—－]+[^\n，,。；;]{1,48}|[（(][^\n，,。；;]{1,20}[）)])?|第[零〇一二三四五六七八九十百千万两0-9０-９]+[章节回幕集话折](?:[\s·•・:：\-—－]+[^\n，,。；;]{1,48}|[（(][^\n，,。；;]{1,20}[）)])?)$/#
+    }
 
-    private static let cnNamedSectionRegex = #/^(?:序章|序幕|序言|前言|楔子|引子|间章|幕间|番外(?:篇)?|外传|特典|终章|尾章|尾声|后记|完结篇)(?:第?[零〇一二三四五六七八九十百千万两0-9０-９]+)?(?:[\s·•・:：\-—－]+[^\n，,。；;]{1,48}|[（(][^\n，,。；;]{1,20}[）)])?$/#
+    private static var cnNamedSectionRegex: Regex<Substring> {
+        #/^(?:序章|序幕|序言|前言|楔子|引子|间章|幕间|番外(?:篇)?|外传|特典|终章|尾章|尾声|后记|完结篇)(?:第?[零〇一二三四五六七八九十百千万两0-9０-９]+)?(?:[\s·•・:：\-—－]+[^\n，,。；;]{1,48}|[（(][^\n，,。；;]{1,20}[）)])?$/#
+    }
 
-    private static let ifSectionRegex = #/^(?:[Ii][Ff][章线篇回](?:第?[零〇一二三四五六七八九十百千万两0-9０-９]+)?(?:[\s·•・:：\-—－]+[^\n，,。；;]{1,48}|[（(][^\n，,。；;]{1,20}[）)])?|IF(?:\s*(?:第?[零〇一二三四五六七八九十百千万两0-9０-９]+|\d+|[IVXLCDM]+|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)(?:[\s\-]+(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)){0,4}))?(?:[\s·•・:：\-—－]+[^\n，,。；;]{1,48}|[（(][^\n，,。；;]{1,20}[）)])?)$/#
+    private static var ifSectionRegex: Regex<Substring> {
+        #/^(?:[Ii][Ff][章线篇回](?:第?[零〇一二三四五六七八九十百千万两0-9０-９]+)?(?:[\s·•・:：\-—－]+[^\n，,。；;]{1,48}|[（(][^\n，,。；;]{1,20}[）)])?|IF(?:\s*(?:第?[零〇一二三四五六七八九十百千万两0-9０-９]+|\d+|[IVXLCDM]+|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)(?:[\s\-]+(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)){0,4}))?(?:[\s·•・:：\-—－]+[^\n，,。；;]{1,48}|[（(][^\n，,。；;]{1,20}[）)])?)$/#
+    }
 
-    private static let enStructuralRegex = #/(?i)^(?:(?:Chapter|Part|Act|Book|Volume|Episode|Section)\s+(?:\d+|[IVXLCDM]+|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)(?:[\s\-]+(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)){0,4})(?:[\s:：\-—]+[^\n]{1,48})?|(?:Prologue|Epilogue|Interlude|Prelude|Afterword|Finale)(?:[\s:：\-—]+[^\n]{1,48})?)$/#
+    private static var enStructuralRegex: Regex<Substring> {
+        #/(?i)^(?:(?:Chapter|Part|Act|Book|Volume|Episode|Section)\s+(?:\d+|[IVXLCDM]+|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)(?:[\s\-]+(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)){0,4})(?:[\s:：\-—]+[^\n]{1,48})?|(?:Prologue|Epilogue|Interlude|Prelude|Afterword|Finale)(?:[\s:：\-—]+[^\n]{1,48})?)$/#
+    }
 
-    private static let bareCNOrdinalRegex = #/^[零〇一二三四五六七八九十百]+[、．.]\s*[^\n，,。；;]{1,40}$/#
+    private static var bareCNOrdinalRegex: Regex<Substring> {
+        #/^[零〇一二三四五六七八九十百]+[、．.]\s*[^\n，,。；;]{1,40}$/#
+    }
 
     private static let leadingQuotes = CharacterSet(charactersIn: "“”\"「」『』‘’'")
     private static let trailingSentenceStops = CharacterSet(charactersIn: "。；;，,")

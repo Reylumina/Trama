@@ -163,7 +163,7 @@ extension SelfCheck {
                         factEvents: [
                             WorldFactEvent(
                                 entityID: "e_lin",
-                                attribute: WorldFactEvent.StandardAttribute.possession,
+                                attribute: FactAttribute.Key.possession,
                                 value: "青铜短匙",
                                 nodeID: "beat_a",
                                 quoteAnchor: TextSpanAnchor.make(utf16Start: 0, utf16Length: 8, quote: "怀里揣着青铜短匙"),
@@ -211,7 +211,7 @@ extension SelfCheck {
                 factEvents: [
                     WorldFactEvent(
                         entityID: "e_lin",
-                        attribute: WorldFactEvent.StandardAttribute.location,
+                        attribute: FactAttribute.Key.location,
                         value: "钟楼顶层",
                         nodeID: "direct",
                         quoteAnchor: TextSpanAnchor.make(utf16Start: 24, utf16Length: 6, quote: "登上钟楼顶层"),
@@ -442,7 +442,7 @@ extension SelfCheck {
                         factEvents: [
                             WorldFactEvent(
                                 entityID: "char_lin",
-                                attribute: WorldFactEvent.StandardAttribute.location,
+                                attribute: FactAttribute.Key.location,
                                 value: "青石巷",
                                 nodeID: "c1"
                             )
@@ -462,7 +462,7 @@ extension SelfCheck {
                         factEvents: [
                             WorldFactEvent(
                                 entityID: "char_lin",
-                                attribute: WorldFactEvent.StandardAttribute.location,
+                                attribute: FactAttribute.Key.location,
                                 value: "暗室",
                                 nodeID: "c2"
                             )
@@ -701,7 +701,7 @@ extension SelfCheck {
                     factEvents: [
                         WorldFactEvent(
                             entityID: "c_lin",
-                            attribute: WorldFactEvent.StandardAttribute.relation,
+                            attribute: FactAttribute.Key.relation,
                             value: "暗中追查赵二行踪",
                             nodeID: "main_1",
                             authority: .canonProseQuote

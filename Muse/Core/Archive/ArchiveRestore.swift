@@ -142,13 +142,15 @@ extension Archive {
     ) -> AppSettings {
         guard let importedData = try? jsonEncoder.encode(imported),
               let localData = try? jsonEncoder.encode(local),
-              var importedObject = try? JSONSerialization.jsonObject(with: importedData) as? [String: Any],
-              let localObject = try? JSONSerialization.jsonObject(with: localData) as? [String: Any]
+              let importedValue = try? JSONDecoder().decode(JSONValue.self, from: importedData),
+              var importedObject = importedValue.objectValue,
+              let localValue = try? JSONDecoder().decode(JSONValue.self, from: localData),
+              let localObject = localValue.objectValue
         else { return imported }
         for (key, localValue) in localObject where !archivedKeys.contains(key) && key != "providers" {
             importedObject[key] = localValue
         }
-        guard let mergedData = try? JSONSerialization.data(withJSONObject: importedObject),
+        guard let mergedData = try? jsonEncoder.encode(JSONValue.object(importedObject)),
               let merged = try? jsonDecoder.decode(AppSettings.self, from: mergedData)
         else { return imported }
         return merged

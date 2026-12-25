@@ -1,3 +1,4 @@
+import CoreModelKit
 import Foundation
 
 /// 结构化模型响应共用的 JSON 片段扫描、提取与字段读取工具。
@@ -67,26 +68,18 @@ enum JSONExtract {
     /// 从模型响应中提取首个合法 JSON 对象或数组。
     static func extractJSON(from raw: String, allowArrays: Bool = true) -> String? {
         firstMatchingSlice(in: raw, allowArrays: allowArrays) { candidate, data in
-            guard let parsed = try? JSONSerialization.jsonObject(with: data) else { return nil }
+            guard let parsed = try? JSONDecoder().decode(JSONValue.self, from: data) else {
+                return nil
+            }
             if allowArrays { return candidate }
-            return parsed is [String: Any] ? candidate : nil
+            if case .object = parsed { return candidate }
+            return nil
         }.result
     }
 
     /// 从模型响应中提取首个合法 JSON 对象。
     static func extractFirstJSONObject(from raw: String) -> String? {
         extractJSON(from: raw, allowArrays: false)
-    }
-
-    /// 按优先级读取字典中首个非空且已去空白的字符串值。
-    static func firstNonEmptyString(_ dict: [String: Any], keys: [String]) -> String {
-        for key in keys {
-            if let value = dict[key] as? String {
-                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty { return trimmed }
-            }
-        }
-        return ""
     }
 
     /// 截断模型原始响应片段，供报错弹窗展示排查。

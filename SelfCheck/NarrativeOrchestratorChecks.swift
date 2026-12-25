@@ -369,14 +369,14 @@ extension SelfCheck {
 
             // 1. 属性同义归一、同一 slotKey 时间线覆写与瞬时动作拦截
             try expect(
-                WorldFactEvent.canonicalAttribute("当前位置", entityKind: .character) == "location"
-                    && WorldFactEvent.canonicalAttribute("所在", entityKind: .character) == "location"
-                    && WorldFactEvent.canonicalAttribute("短期目标", entityKind: .character) == "goal"
-                    && WorldFactEvent.canonicalAttribute("眼下状态", entityKind: .character) == "status"
-                    && WorldFactEvent.canonicalAttribute("对沈清秋", entityKind: .character) == "relation:沈清秋"
-                    && WorldFactEvent.canonicalAttribute("归属") == WorldFactEvent.StandardAttribute.owner
-                    && WorldFactEvent.canonicalAttribute("行动", entityKind: .character) == nil
-                    && WorldFactEvent.canonicalAttribute("action", entityKind: .character) == nil,
+                WorldFactEvent.canonicalAttribute("当前位置") == "location"
+                    && WorldFactEvent.canonicalAttribute("所在") == "location"
+                    && WorldFactEvent.canonicalAttribute("短期目标") == "goal"
+                    && WorldFactEvent.canonicalAttribute("眼下状态") == "status"
+                    && WorldFactEvent.canonicalAttribute("对沈清秋") == "relation:沈清秋"
+                    && WorldFactEvent.canonicalAttribute("归属") == FactAttribute.Key.owner
+                    && WorldFactEvent.canonicalAttribute("行动") == nil
+                    && WorldFactEvent.canonicalAttribute("action") == nil,
                 "属性规范化应归一中英文同义键并拦截瞬时动作"
             )
 

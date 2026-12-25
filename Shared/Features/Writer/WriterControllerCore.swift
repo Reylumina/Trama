@@ -6,6 +6,14 @@ import UIKit
 /// 共享写作控制逻辑依赖的宿主状态与取消入口。
 @MainActor
 protocol WriterStreamingHost: AnyObject {
+    typealias SuspendedSend = WriterStreamingShared.SuspendedSend
+    typealias BudgetDismissal = WriterStreamingShared.BudgetDismissal
+    typealias BudgetAlert = WriterStreamingShared.BudgetAlert
+    typealias PendingAction = WriterStreamingShared.PendingAction
+    typealias Preparation = WriterStreamingShared.Preparation
+    typealias InlineManuscriptResolution = WriterStreamingShared.InlineManuscriptResolution
+    typealias WriterStreamRoundOutcome = WriterStreamingShared.WriterStreamRoundOutcome
+
     var isGenerating: Bool { get set }
     var streamingMessageID: String? { get set }
     var streamingText: String { get set }
@@ -16,19 +24,30 @@ protocol WriterStreamingHost: AnyObject {
     var prepareGeneration: Int { get set }
     var task: Task<Void, Never>? { get set }
     var stopRequested: Bool { get set }
-    var budgetAlert: WriterController.BudgetAlert? { get set }
+    var budgetAlert: WriterStreamingShared.BudgetAlert? { get set }
     var instructionToRestore: String? { get set }
-    var suspended: WriterController.SuspendedSend? { get set }
+    var suspended: WriterStreamingShared.SuspendedSend? { get set }
+    var displayTick: Int { get set }
+    var streamingReasoningCharacterCount: Int { get set }
+    var lastReasoningSyncTime: ContinuousClock.Instant? { get set }
+    var activeToolStatus: String? { get set }
+    var activeStreamingSession: ProjectSession? { get set }
+    var pendingDelta: String { get set }
+    var reasoningBuffer: String { get set }
+    var reasoningBufferCharacterCount: Int { get set }
+    var flushTask: Task<Void, Never>? { get set }
+    var displayBuffer: String { get set }
+    var displayCharacterCount: Int { get set }
+    var displayTask: Task<Void, Never>? { get set }
+    var backgroundLease: (any BackgroundTaskLease)? { get set }
+    var backgroundExpired: Bool { get set }
+    var flushInterval: Duration { get }
 
     func cancelPrepareAssembly()
 }
 
-/// 双端共用的写作台预算控制、取消收尾、挂起发送与公共查询。
-@MainActor
-extension WriterController {
-
-    // MARK: - 共享类型
-
+/// 双端写作台共享的预算与准备状态类型。
+enum WriterStreamingShared {
     /// 预算不足时挂起的发送。
     ///
     /// 用户气泡在弹窗期间保留在会话中，仅在取消或重试失败时收回；
@@ -92,6 +111,22 @@ extension WriterController {
         let needsFullInBackground: Bool
         let inlineManuscript: String
     }
+}
+
+/// 保留 `WriterController` 上的嵌套类型访问方式。
+extension WriterController {
+    typealias SuspendedSend = WriterStreamingShared.SuspendedSend
+    typealias BudgetDismissal = WriterStreamingShared.BudgetDismissal
+    typealias BudgetAlert = WriterStreamingShared.BudgetAlert
+    typealias PendingAction = WriterStreamingShared.PendingAction
+    typealias Preparation = WriterStreamingShared.Preparation
+    typealias InlineManuscriptResolution = WriterStreamingShared.InlineManuscriptResolution
+    typealias WriterStreamRoundOutcome = WriterStreamingShared.WriterStreamRoundOutcome
+}
+
+/// 双端共用的写作台预算控制、取消收尾、挂起发送与公共查询。
+@MainActor
+extension WriterStreamingHost {
 
     // MARK: - 状态查询与刷新节奏
 

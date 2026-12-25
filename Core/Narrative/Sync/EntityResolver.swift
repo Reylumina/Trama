@@ -503,44 +503,15 @@ enum EntityResolver {
         extraAliases: [String] = [],
         now: Date = Date()
     ) -> EntityPage {
-        var merged = target
-        if let preferred = preferredName?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !preferred.isEmpty,
-           !isGenericRoleTerm(preferred),
-           normalizeName(preferred) != normalizeName(target.name) {
-            merged.name = preferred
-        }
-
-        let extraNames = [target.name, source.name].filter {
-            normalizeName($0) != normalizeName(merged.name)
-        }
-        merged.aliases = sanitizedAliases(
-            target.aliases + source.aliases + extraNames + extraAliases,
-            canonicalName: merged.name
+        target.merged(
+            with: source,
+            preferredName: preferredName,
+            extraAliases: extraAliases,
+            now: now,
+            aliasSanitizer: { aliases, canonicalName in
+                sanitizedAliases(aliases, canonicalName: canonicalName)
+            }
         )
-        merged.triggerKeywords = deduplicatedNonEmptyStrings(
-            target.triggerKeywords + source.triggerKeywords
-        )
-        if merged.kind == .lore, source.activationMode == .always {
-            merged.activationMode = .always
-        }
-        merged.identity = appendUniqueSentences(target.identity, source.identity)
-        merged.summary = appendUniqueSentences(target.summary, source.summary)
-        if merged.kind == .character {
-            merged.voiceProfile = appendUniqueSentences(target.voiceProfile, source.voiceProfile)
-        }
-        merged.hardBoundaries = deduplicatedNonEmptyStrings(
-            target.hardBoundaries + source.hardBoundaries
-        )
-        merged.conflictWarnings = deduplicatedNonEmptyStrings(
-            target.conflictWarnings + source.conflictWarnings
-        )
-        merged.currentFactIDs = deduplicatedNonEmptyStrings(
-            target.currentFactIDs + source.currentFactIDs
-        )
-        merged.enabled = target.enabled || source.enabled
-        merged.updatedAt = max(target.updatedAt, max(source.updatedAt, now))
-        return merged
     }
 
     // MARK: - 内部辅助

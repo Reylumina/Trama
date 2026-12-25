@@ -1,5 +1,21 @@
 import CoreModelKit
+import CoreTextKit
 import Foundation
+
+/// 剧情推演候选解析错误。
+enum StoryChoiceParseError: Error, LocalizedError, Equatable {
+    case noJSON
+    case invalidStructure(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .noJSON:
+            return "模型响应中未找到有效 JSON 对象"
+        case .invalidStructure(let detail):
+            return "结构化 JSON 无效：\(detail)"
+        }
+    }
+}
 
 /// 单条可供作者点选定调的后续剧情分支选项。
 struct StoryChoice: Identifiable, Codable, Hashable {
@@ -142,7 +158,10 @@ enum StoryChoicePlanner {
             temperature: recommendedTemperature,
             maxTokens: 2_048
         )
-        let raw = try await requestContext.client.complete(request)
+        let raw = try await WorldRequestContext.completeWithBackoff(
+            client: requestContext.client,
+            request: request
+        )
         return try parseChoices(from: raw, limit: desiredCount)
     }
 
@@ -307,8 +326,7 @@ enum StoryChoicePlanner {
         let resolvedPOVID = context.povCharacterID.flatMap {
             state.entityPages[$0]?.enabled == true ? $0 : nil
         }
-        let povFilter = POVBlindSpotFilter(povCharacterID: resolvedPOVID, state: state)
-        let povBlindSpots = povFilter.blindSpots
+        let povBlindSpots = state.blindSpotBeliefs(for: resolvedPOVID)
 
         if let povID = resolvedPOVID, let povPage = state.entityPages[povID] {
             var povLines = [
@@ -342,7 +360,12 @@ enum StoryChoicePlanner {
             .map(\.page)
         if !sceneCandidates.isEmpty {
             let entityLines = sceneCandidates.map {
-                formatEntityPersonaLine(page: $0, state: state, povFilter: povFilter)
+                formatEntityPersonaLine(
+                    page: $0,
+                    state: state,
+                    povCharacterID: resolvedPOVID,
+                    blindSpots: povBlindSpots
+                )
             }
             sections.append("【在场及关联角色/设定人设】\n" + entityLines.joined(separator: "\n"))
         }
@@ -432,11 +455,7 @@ enum StoryChoicePlanner {
     }
 
     static func parseChoices(from raw: String, limit: Int = 3) throws -> [StoryChoice] {
-        let dto = try ExtractionSchema.decode(
-            ChoiceResponseDTO.self,
-            from: raw,
-            invalidMessage: "分支推演 JSON 结构无效"
-        )
+        let dto = try decodeChoiceResponse(from: raw)
         guard let rawChoices = dto.items else {
             throw StoryChoiceParseError.invalidStructure("缺少 choices 数组")
         }
@@ -471,6 +490,31 @@ enum StoryChoicePlanner {
         return parsed
     }
 
+    private static func decodeChoiceResponse(from raw: String) throws -> ChoiceResponseDTO {
+        let decoder = JSONDecoder()
+        var lastError: Error?
+        let scan = JSONExtract.firstMatchingSlice(in: raw, allowArrays: false) { _, data in
+            do {
+                return try decoder.decode(ChoiceResponseDTO.self, from: data)
+            } catch {
+                lastError = error
+                return nil
+            }
+        }
+        if let decoded = scan.result {
+            return decoded
+        }
+        guard scan.sawCandidate else {
+            throw StoryChoiceParseError.noJSON
+        }
+        if let lastError {
+            throw StoryChoiceParseError.invalidStructure(
+                "分支推演 JSON 结构无效（\(lastError.localizedDescription)）"
+            )
+        }
+        throw StoryChoiceParseError.invalidStructure("分支推演 JSON 结构无效")
+    }
+
     private static func matchesSceneTail(_ page: EntityPage, inLowercased lowerTail: String) -> Bool {
         guard !lowerTail.isEmpty else { return false }
         let cleanName = page.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -486,7 +530,8 @@ enum StoryChoicePlanner {
     private static func formatEntityPersonaLine(
         page: EntityPage,
         state: NarrativeSnapshot,
-        povFilter: POVBlindSpotFilter
+        povCharacterID: String?,
+        blindSpots: [EpistemicBelief]
     ) -> String {
         var parts: [String] = []
         let cleanIdentity = page.identity.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -495,7 +540,9 @@ enum StoryChoicePlanner {
         }
         let cleanSummary = page.summary.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanSummary.isEmpty {
-            parts.append("\(page.kind.summaryLabel)：\(EntityResolver.trimToSentenceBoundary(cleanSummary, maxLength: 140))")
+            parts.append(
+                "\(page.kind.summaryLabel)：\(NarrativeTextUtilities.trimToSentenceBoundary(cleanSummary, maxLength: 140))"
+            )
         }
         if page.kind == .character {
             let cleanVoice = page.voiceProfile.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -506,14 +553,14 @@ enum StoryChoicePlanner {
         if !page.hardBoundaries.isEmpty {
             parts.append("\(page.kind.boundariesLabel)：\(page.hardBoundaries.joined(separator: "；"))")
         }
-        let filteredFacts = povFilter.visibleFacts(for: page, in: state)
+        let filteredFacts = state.visibleFacts(for: page, blindSpots: blindSpots)
             .prefix(4)
-            .map { "\(ContextOrchestrator.localizedFactAttribute($0.attribute))=\($0.value)" }
+            .map { "\(FactAttribute.localized($0.attribute))=\($0.value)" }
         if !filteredFacts.isEmpty {
             parts.append("近况：" + filteredFacts.joined(separator: "；"))
         }
-        if page.kind == .character, let povCharacterID = povFilter.povCharacterID, page.id != povCharacterID {
-            let publicBeliefs = povFilter.visibleBeliefs(for: page, in: state)
+        if page.kind == .character, let povCharacterID, page.id != povCharacterID {
+            let publicBeliefs = state.visibleBeliefs(for: page, povCharacterID: povCharacterID)
                 .prefix(2)
                 .map { "认知[\($0.topic)]：\($0.believedTruth)" }
             if !publicBeliefs.isEmpty {

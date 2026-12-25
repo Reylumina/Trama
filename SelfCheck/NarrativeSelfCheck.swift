@@ -82,7 +82,7 @@ extension SelfCheck {
                     WorldFactEvent(
                         id: "f_loc_root",
                         entityID: "c_lin",
-                        attribute: WorldFactEvent.StandardAttribute.location,
+                        attribute: FactAttribute.Key.location,
                         value: "雾港旧书店",
                         nodeID: "root",
                         authority: .canonProseQuote,
@@ -130,7 +130,7 @@ extension SelfCheck {
                     WorldFactEvent(
                         id: "f_loc_a1",
                         entityID: "c_lin",
-                        attribute: WorldFactEvent.StandardAttribute.location,
+                        attribute: FactAttribute.Key.location,
                         value: "南疆祭坛",
                         nodeID: "a1",
                         authority: .canonProseQuote,
@@ -174,7 +174,7 @@ extension SelfCheck {
                     WorldFactEvent(
                         id: "f_cond_a2",
                         entityID: "c_lin",
-                        attribute: WorldFactEvent.StandardAttribute.condition,
+                        attribute: FactAttribute.Key.condition,
                         value: "右肩中箭",
                         nodeID: "a2",
                         authority: .canonProseQuote,
@@ -204,9 +204,9 @@ extension SelfCheck {
             let stateA2 = try graph.replay(to: "a2")
             try expect(
                 stateA2.facts(for: "c_lin")
-                    .first(where: { $0.attribute == WorldFactEvent.StandardAttribute.location })?.value == "南疆祭坛"
+                    .first(where: { $0.attribute == FactAttribute.Key.location })?.value == "南疆祭坛"
                     && stateA2.facts(for: "c_lin")
-                    .first(where: { $0.attribute == WorldFactEvent.StandardAttribute.condition })?.value == "右肩中箭",
+                    .first(where: { $0.attribute == FactAttribute.Key.condition })?.value == "右肩中箭",
                 "节点 A2 应累计位置与伤势状态"
             )
             try expect(
@@ -228,7 +228,7 @@ extension SelfCheck {
             try expect(
                 workspace.currentState()
                     .facts(for: "c_lin")
-                    .first(where: { $0.attribute == WorldFactEvent.StandardAttribute.condition })?.value == "右肩中箭",
+                    .first(where: { $0.attribute == FactAttribute.Key.condition })?.value == "右肩中箭",
                 "活账本应包含当前头节点的伤势状态"
             )
             let pruned = workspace.storyGraph.pruneSubtree { $0.id == "a2" }
@@ -240,9 +240,9 @@ extension SelfCheck {
             let realigned = workspace.currentState()
             try expect(
                 realigned.facts(for: "c_lin")
-                    .first(where: { $0.attribute == WorldFactEvent.StandardAttribute.location })?.value == "南疆祭坛"
+                    .first(where: { $0.attribute == FactAttribute.Key.location })?.value == "南疆祭坛"
                     && realigned.facts(for: "c_lin")
-                    .first(where: { $0.attribute == WorldFactEvent.StandardAttribute.condition }) == nil
+                    .first(where: { $0.attribute == FactAttribute.Key.condition }) == nil
                     && realigned.beliefs(for: "c_lin").first?.knowsSecret == true
                     && realigned.threads["th_seal"]?.state == .enacted,
                 "剪枝后 realignLedgersToHead 应按剩余时间线重放并移除被剪枝状态"
@@ -252,7 +252,7 @@ extension SelfCheck {
             try expect(
                 stateRoot.facts(for: "c_lin").first?.value == "雾港旧书店"
                     && stateRoot.facts(for: "c_lin")
-                    .first(where: { $0.attribute == WorldFactEvent.StandardAttribute.condition }) == nil
+                    .first(where: { $0.attribute == FactAttribute.Key.condition }) == nil
                     && stateRoot.beliefs(for: "c_lin").first?.knowsSecret == false
                     && stateRoot.threads["th_seal"]?.state == .pending,
                 "根节点原始状态必须随时无损重放"
@@ -269,7 +269,7 @@ extension SelfCheck {
                     WorldFactEvent(
                         id: "f_auth_loc",
                         entityID: "c_lin",
-                        attribute: WorldFactEvent.StandardAttribute.location,
+                        attribute: FactAttribute.Key.location,
                         value: "洛阳古塔",
                         nodeID: "root",
                         authority: .authorDirective,
@@ -336,7 +336,7 @@ extension SelfCheck {
                     WorldFactEvent(
                         id: "f_ai_loc",
                         entityID: "c_lin",
-                        attribute: WorldFactEvent.StandardAttribute.location,
+                        attribute: FactAttribute.Key.location,
                         value: "街头客栈",
                         nodeID: "n1",
                         authority: .inferredByAI,
@@ -345,7 +345,7 @@ extension SelfCheck {
                     WorldFactEvent(
                         id: "f_prose_loc",
                         entityID: "c_lin",
-                        attribute: WorldFactEvent.StandardAttribute.location,
+                        attribute: FactAttribute.Key.location,
                         value: "港口码头",
                         nodeID: "n1",
                         authority: .canonProseQuote,
@@ -415,7 +415,7 @@ extension SelfCheck {
                     WorldFactEvent(
                         id: "f_auth_loc_updated",
                         entityID: "c_lin",
-                        attribute: WorldFactEvent.StandardAttribute.location,
+                        attribute: FactAttribute.Key.location,
                         value: "剑阁密室",
                         nodeID: "n2",
                         authority: .authorDirective,
@@ -458,7 +458,7 @@ extension SelfCheck {
                     WorldFactEvent(
                         id: "f1",
                         entityID: "实体/测试:A",
-                        attribute: WorldFactEvent.StandardAttribute.location,
+                        attribute: FactAttribute.Key.location,
                         value: "洛阳古塔",
                         nodeID: "root",
                         createdAt: t0

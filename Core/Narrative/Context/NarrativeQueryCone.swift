@@ -411,7 +411,7 @@ extension ContextOrchestrator {
 
         let relationValues: [String] = selectedPages.flatMap { page in
             state.facts(for: page.id).compactMap { fact -> String? in
-                if fact.attribute == WorldFactEvent.StandardAttribute.relation || fact.attribute == "关系" {
+                if fact.attribute == FactAttribute.Key.relation || fact.attribute == "关系" {
                     return fact.value
                 }
                 if fact.attribute.hasPrefix("relation:") {

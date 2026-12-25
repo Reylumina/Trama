@@ -13,73 +13,6 @@ enum ProviderKind: String, Codable, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var displayName: String {
-        switch self {
-        case .deepseek: return "DeepSeek"
-        case .openRouter: return "OpenRouter"
-        case .anthropic: return "Claude"
-        case .gemini: return "Gemini"
-        case .openAICompatible: return "自定义服务商"
-        }
-    }
-
-    /// 设置页的服务商图标。OpenRouter 用分叉表示路由，OpenAI 兼容用机架。
-    var symbolName: String {
-        switch self {
-        case .deepseek: return "sparkles"
-        case .openRouter: return "arrow.triangle.branch"
-        case .anthropic: return "sparkle"
-        case .gemini: return "wand.and.stars.inverse"
-        case .openAICompatible: return "server.rack"
-        }
-    }
-
-    /// 官方品牌标的 asset 名；OpenAI 兼容默认回落到 OpenAI 图标。
-    var logoAssetName: String? {
-        logoAssetName(forBaseURL: nil)
-    }
-
-    /// 按协议与服务地址解析品牌图标（兼容标准 API 与各家 Token/Coding Plan 地址）。
-    func logoAssetName(forBaseURL baseURL: String?) -> String? {
-        switch self {
-        case .deepseek: return "ProviderDeepSeek"
-        case .openRouter: return "ProviderOpenRouter"
-        case .anthropic: return "ProviderAnthropic"
-        case .gemini: return "ProviderGemini"
-        case .openAICompatible:
-            return Self.matchedBrandAsset(for: baseURL) ?? "ProviderOpenAI"
-        }
-    }
-
-    private static func matchedBrandAsset(for baseURL: String?) -> String? {
-        guard let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !raw.isEmpty else {
-            return nil
-        }
-        // 有合法 host 时只匹配 host，避免代理路径里出现 `/openai/`、`/claude/` 误判。
-        let host = URL(string: raw)?.host?.lowercased() ?? ""
-        let target = host.isEmpty ? raw : host
-
-        let rules: [(keywords: [String], asset: String)] = [
-            (["moonshot", "kimi"], "ProviderKimi"),
-            (["z.ai", "bigmodel.cn", "zhipuai"], "ProviderZai"),
-            (["hunyuan", "huanyuan", "lkeap.cloud.tencent", "tencentcloudapi"], "ProviderHuanyuan"),
-            (["dashscope", "qwen"], "ProviderQwen"),
-            (["minimaxi", "minimax"], "ProviderMiniMax"),
-            (["opencode.ai", "opencode"], "ProviderOpenCode"),
-            (["commandcode", "command-code"], "ProviderCommandCode"),
-            (["opendesign", "open-design"], "ProviderOpenDesign"),
-            (["ollama"], "ProviderOllama"),
-            (["generativelanguage.googleapis", "aiplatform.googleapis", "gemini"], "ProviderGemini"),
-            (["x.ai", "grok"], "ProviderGrok"),
-            (["openai.com", "openai"], "ProviderOpenAI"),
-        ]
-        for rule in rules where rule.keywords.contains(where: { target.contains($0) }) {
-            return rule.asset
-        }
-        return nil
-    }
-
     /// 默认服务地址。
     var defaultBaseURL: String {
         switch self {
@@ -94,6 +27,80 @@ enum ProviderKind: String, Codable, CaseIterable, Identifiable {
     /// 新建供应方时的默认模型。
     var defaultModel: String {
         ModelCatalog.latest(for: self) ?? ""
+    }
+}
+
+/// 品牌语义标识；同一份关键词表同时驱动预设反推与品牌图标展示。
+enum ProviderBrand: String, Hashable {
+    case openAI
+    case kimi
+    case zai
+    case qwen
+    case miniMax
+    case hunyuan
+    case grok
+    case ollama
+    case openCode
+    case commandCode
+    case openDesign
+    case gemini
+
+    private struct Rule {
+        let brand: ProviderBrand
+        let preset: OpenAICompatiblePreset?
+        let keywords: [String]
+    }
+
+    private static let rules: [Rule] = [
+        Rule(brand: .kimi, preset: .kimi, keywords: ["moonshot", "kimi"]),
+        Rule(brand: .zai, preset: .zai, keywords: ["z.ai", "bigmodel.cn", "zhipuai"]),
+        Rule(brand: .hunyuan, preset: .hunyuan, keywords: ["hunyuan", "huanyuan", "lkeap.cloud.tencent", "tencentcloudapi"]),
+        Rule(brand: .qwen, preset: .qwen, keywords: ["dashscope", "qwen"]),
+        Rule(brand: .miniMax, preset: .miniMax, keywords: ["minimaxi", "minimax"]),
+        Rule(brand: .openCode, preset: .openCodeGo, keywords: ["opencode.ai", "opencode"]),
+        Rule(brand: .commandCode, preset: .commandCode, keywords: ["commandcode", "command-code"]),
+        Rule(brand: .openDesign, preset: .openDesign, keywords: ["opendesign", "open-design"]),
+        Rule(brand: .ollama, preset: .ollamaCloud, keywords: ["ollama"]),
+        Rule(brand: .gemini, preset: nil, keywords: ["generativelanguage.googleapis", "aiplatform.googleapis", "gemini"]),
+        Rule(brand: .grok, preset: .grok, keywords: ["x.ai", "grok"]),
+        Rule(brand: .openAI, preset: .openAI, keywords: ["openai.com", "openai"]),
+    ]
+
+    static func matchingBrand(baseURL: String?) -> ProviderBrand? {
+        matchingRule(baseURL: baseURL, presetOnly: false)?.brand
+    }
+
+    static func matchingPreset(baseURL: String?) -> OpenAICompatiblePreset? {
+        matchingRule(baseURL: baseURL, presetOnly: true)?.preset
+    }
+
+    static func brand(for preset: OpenAICompatiblePreset) -> ProviderBrand? {
+        rules.first { $0.preset == preset }?.brand
+    }
+
+    private static func matchingRule(
+        baseURL: String?,
+        presetOnly: Bool
+    ) -> Rule? {
+        guard let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !raw.isEmpty else {
+            return nil
+        }
+        // 有合法 host 时只匹配 host，避免代理路径里出现 `/openai/` 等误判。
+        let host = URL(string: raw)?.host?.lowercased() ?? ""
+        let target = host.isEmpty ? raw : host
+        for rule in rules {
+            if presetOnly, rule.preset == nil { continue }
+            let matched = rule.keywords.contains { keyword in
+                target == keyword
+                    || target.hasSuffix("." + keyword)
+                    || (!keyword.contains(".") && target.contains(keyword))
+            }
+            guard matched else { continue }
+            if presetOnly, rule.preset == .openCodeGo, !raw.contains("/go") { continue }
+            return rule
+        }
+        return nil
     }
 }
 
@@ -113,23 +120,6 @@ enum OpenAICompatiblePreset: String, Codable, CaseIterable, Identifiable, Hashab
     case openDesign
 
     var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .custom: return "自定义"
-        case .openAI: return "OpenAI"
-        case .kimi: return "Kimi"
-        case .zai: return "智谱 Z.ai"
-        case .qwen: return "通义千问"
-        case .miniMax: return "MiniMax"
-        case .hunyuan: return "腾讯混元"
-        case .grok: return "Grok"
-        case .ollamaCloud: return "Ollama Cloud"
-        case .openCodeGo: return "OpenCode Go"
-        case .commandCode: return "Command Code"
-        case .openDesign: return "OpenDesign"
-        }
-    }
 
     /// 预设支持的各协议端点。键集合即支持的协议集合，地址即该协议的 API 根。
     var endpoints: [OpenAIWireProtocol: String] {
@@ -202,37 +192,11 @@ enum OpenAICompatiblePreset: String, Codable, CaseIterable, Identifiable, Hashab
         self == .openCodeGo ? "deepseek-v4.1-flash" : ""
     }
 
-    /// 各预设对应的官方品牌图标资源名。
-    var logoAssetName: String {
-        switch self {
-        case .custom, .openAI: return "ProviderOpenAI"
-        case .kimi: return "ProviderKimi"
-        case .zai: return "ProviderZai"
-        case .qwen: return "ProviderQwen"
-        case .miniMax: return "ProviderMiniMax"
-        case .hunyuan: return "ProviderHuanyuan"
-        case .grok: return "ProviderGrok"
-        case .ollamaCloud: return "ProviderOllama"
-        case .openCodeGo: return "ProviderOpenCode"
-        case .commandCode: return "ProviderCommandCode"
-        case .openDesign: return "ProviderOpenDesign"
-        }
-    }
-
     /// 根据当前服务地址反推匹配的预设，未命中预设域名则视为「自定义」。
     static func match(baseURL: String) -> OpenAICompatiblePreset {
         let trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !trimmed.isEmpty else { return .custom }
-        let host = URL(string: trimmed)?.host?.lowercased() ?? trimmed
-        for preset in allCases where preset != .custom {
-            guard let presetHost = URL(string: preset.defaultBaseURL)?.host?.lowercased(),
-                  host == presetHost || host.hasSuffix("." + presetHost)
-            else { continue }
-            // OpenCode 同一主机下按量付费（Zen）与订阅（Go）路径不同，只有 /go 段归 Go。
-            if preset == .openCodeGo, !trimmed.contains("/go") { continue }
-            return preset
-        }
-        return .custom
+        return ProviderBrand.matchingPreset(baseURL: trimmed) ?? .custom
     }
 
     /// 预设支持的底层协议矩阵，由端点表推导。
@@ -258,14 +222,6 @@ enum OpenAIWireProtocol: String, Codable, CaseIterable, Identifiable, Hashable {
     case anthropicMessages
 
     var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .chatCompletions: return "Chat Completions"
-        case .responses: return "Responses API"
-        case .anthropicMessages: return "Anthropic Messages"
-        }
-    }
 }
 
 /// 思考档位超集（按各服务商官方协议精确映射到对应线缆值）。
@@ -281,30 +237,6 @@ enum ThinkingLevel: String, Codable, CaseIterable, Identifiable, Hashable {
     static let fullOnLadder: [ThinkingLevel] = [.minimal, .low, .medium, .high, .xhigh, .max]
 
     var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .off: return "关闭"
-        case .minimal: return "极低"
-        case .low: return "低"
-        case .medium: return "中"
-        case .high: return "高"
-        case .xhigh: return "超高"
-        case .max: return "最高"
-        }
-    }
-
-    var shortTitle: String {
-        switch self {
-        case .off: return "关"
-        case .minimal: return "微"
-        case .low: return "低"
-        case .medium: return "中"
-        case .high: return "高"
-        case .xhigh: return "极高"
-        case .max: return "顶"
-        }
-    }
 
     var rank: Int {
         switch self {
@@ -418,22 +350,7 @@ struct ProviderSetting: Identifiable, Codable, Hashable {
         self.stream = try c.decodeIfPresent(Bool.self, forKey: .stream) ?? true
         self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
 
-        self.thinkingLevel = try c.decode(ThinkingLevel.self, forKey: .thinkingLevel)
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(id, forKey: .id)
-        try c.encode(kind, forKey: .kind)
-        try c.encode(baseURL, forKey: .baseURL)
-        try c.encode(model, forKey: .model)
-        try c.encode(temperature, forKey: .temperature)
-        try c.encode(maxTokens, forKey: .maxTokens)
-        try c.encode(stream, forKey: .stream)
-        try c.encode(enabled, forKey: .enabled)
-        try c.encode(thinkingLevel, forKey: .thinkingLevel)
-        try c.encodeIfPresent(preset, forKey: .preset)
-        try c.encodeIfPresent(wireProtocol, forKey: .wireProtocol)
+        self.thinkingLevel = try c.decodeIfPresent(ThinkingLevel.self, forKey: .thinkingLevel) ?? .off
     }
 
     /// 解析当前生效的自定义服务商端点；非该类型返回 nil。

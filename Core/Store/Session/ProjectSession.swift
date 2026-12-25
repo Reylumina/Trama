@@ -45,6 +45,7 @@ final class ProjectSession: WindowedManuscriptSession {
     /// 防抖窗口：正文边打边存，2 秒足够合并连续输入。
     /// 同一时间只允许一次编码/写盘，避免多个编码任务并发抢占 CPU 与内存峰值导致输入或滚动卡顿。
     @ObservationIgnored let payloadSaveChannel = DebouncedSaveChannel<SaveKind>(debounceInterval: .seconds(2))
+    var isPayloadSaveInFlight: Bool { payloadSaveChannel.isInFlight }
     /// 外部要整体替换磁盘内容（导入覆盖）期间暂停一切保存。
     ///
     /// 仅在 `quiesceSaves()` 中标记：当内存数据与磁盘新数据并存时，

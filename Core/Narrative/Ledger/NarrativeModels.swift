@@ -58,18 +58,6 @@ enum AuthorityRank: Int, Codable, Hashable, Comparable {
 
 /// 客观世界事实单步事件：记录实体属性变化、来源节点、权威等级与原文引用锚点。
 struct WorldFactEvent: Identifiable, Codable, Hashable {
-    enum StandardAttribute {
-        static let location = FactAttribute.Key.location
-        static let possession = FactAttribute.Key.possession
-        static let condition = FactAttribute.Key.condition
-        static let relation = FactAttribute.Key.relation
-        static let lore = FactAttribute.Key.lore
-        static let goal = FactAttribute.Key.goal
-        static let personality = FactAttribute.Key.personality
-        static let status = FactAttribute.Key.status
-        static let owner = FactAttribute.Key.owner
-    }
-
     var id: String
     var entityID: String
     var attribute: String
@@ -84,11 +72,8 @@ struct WorldFactEvent: Identifiable, Codable, Hashable {
     var slotKey: String { SlotKey.make(ownerID: entityID, attribute: attribute) }
 
     /// 规范化动态事实属性槽位：拦截瞬时动作/流水账字段，并将中英文同义属性归一至稳定键名以实现时间线覆写。
-    static func canonicalAttribute(
-        _ raw: String,
-        entityKind: EntityKind? = nil
-    ) -> String? {
-        FactAttribute.canonical(raw, entityKind: entityKind)
+    static func canonicalAttribute(_ raw: String) -> String? {
+        FactAttribute.canonical(raw)
     }
 
     init(

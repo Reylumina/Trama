@@ -15,8 +15,7 @@ private protocol SlotLedgerRecord {
 
     static func normalized(
         _ record: Self,
-        active: [String: Self],
-        entityKind: EntityKind?
+        active: [String: Self]
     ) -> Self?
     static func existingCandidate(
         for record: Self,
@@ -44,18 +43,17 @@ extension WorldFactEvent: SlotLedgerRecord {
 
     static func normalized(
         _ record: WorldFactEvent,
-        active: [String: WorldFactEvent],
-        entityKind: EntityKind?
+        active: [String: WorldFactEvent]
     ) -> WorldFactEvent? {
         guard !record.attribute.isEmpty else { return nil }
         var event = record
         if event.isRetracted {
             if active[event.slotKey] == nil,
-               let canonical = FactAttribute.canonical(event.attribute, entityKind: entityKind),
+               let canonical = FactAttribute.canonical(event.attribute),
                active[SlotKey.make(ownerID: event.entityID, attribute: canonical)] != nil {
                 event.attribute = canonical
             }
-        } else if let canonical = FactAttribute.canonical(event.attribute, entityKind: entityKind) {
+        } else if let canonical = FactAttribute.canonical(event.attribute) {
             event.attribute = canonical
         } else if event.authority < .authorDirective {
             return nil
@@ -118,11 +116,9 @@ extension EpistemicBelief: SlotLedgerRecord {
 
     static func normalized(
         _ record: EpistemicBelief,
-        active: [String: EpistemicBelief],
-        entityKind: EntityKind?
+        active: [String: EpistemicBelief]
     ) -> EpistemicBelief? {
         _ = active
-        _ = entityKind
         return record.topic.isEmpty ? nil : record
     }
 
@@ -355,9 +351,8 @@ enum StateReducer {
                 continue
             }
 
-            let mergedTarget = EntityResolver.mergeEntityPage(
-                into: targetPage,
-                from: sourcePage,
+            let mergedTarget = targetPage.merged(
+                with: sourcePage,
                 preferredName: merge.canonicalName.isEmpty ? nil : merge.canonicalName,
                 extraAliases: merge.extraAliases,
                 now: merge.mergedAt
@@ -428,8 +423,8 @@ enum StateReducer {
         var affected = Set<String>()
 
         for raw in records where !raw.ownerID.isEmpty {
-            guard let page = state.entityPages[raw.ownerID] else { continue }
-            guard var incoming = T.normalized(raw, active: active, entityKind: page.kind) else {
+            guard state.entityPages[raw.ownerID] != nil else { continue }
+            guard var incoming = T.normalized(raw, active: active) else {
                 continue
             }
             history.append(incoming)

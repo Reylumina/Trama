@@ -1,5 +1,7 @@
 // 档案新建与编辑浮层：支持人物、地点、物件、世界观四类档案的创建与全字段修改。
 
+import CoreModelKit
+import CoreTextKit
 import Foundation
 import SwiftUI
 
@@ -186,13 +188,18 @@ struct EntityPageEditorSheet: View {
         let cleanName = trimmedName
         guard !cleanName.isEmpty else { return }
 
-        let aliases = EntityExtractor.parseStringArray(aliasesText)
-        let triggerKeywords = EntityExtractor.parseStringArray(triggerKeywordsText)
+        let aliases = DelimitedStringList.normalize(
+            aliasesText.components(separatedBy: DelimitedStringList.delimiters)
+        )
+        let triggerKeywords = DelimitedStringList.normalize(
+            triggerKeywordsText.components(separatedBy: DelimitedStringList.delimiters)
+        )
 
-        let boundaries = hardBoundariesText
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        let boundaries = NarrativeTextUtilities.deduplicatedNonEmptyStrings(
+            hardBoundariesText
+                .split(whereSeparator: \.isNewline)
+                .map(String.init)
+        )
 
         let pageID = existingPage?.id
             ?? "\(kind.rawValue)_\(UUID().uuidString.prefix(8).lowercased())"

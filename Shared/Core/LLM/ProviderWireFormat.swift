@@ -53,13 +53,6 @@ enum ThinkingSupport: Equatable {
         }
     }
 
-    /// 供设置页展示的选项标签。
-    func label(for level: ThinkingLevel) -> String {
-        if case .toggle = self, level != .off {
-            return "开启"
-        }
-        return level.displayName
-    }
 }
 
 /// 各协议与服务商在请求体中的思考参数线缆格式。
@@ -98,24 +91,6 @@ struct ThinkingCapability: Equatable {
         support.normalize(level)
     }
 
-    func label(for level: ThinkingLevel) -> String {
-        support.label(for: level)
-    }
-
-    /// 设置页档位说明。
-    var footnote: String? {
-        switch support {
-        case .discrete(let levels, false):
-            let minLabel = levels.first?.displayName ?? "低"
-            return "内置思考模型不可关闭，最低档位为\(minLabel)。"
-        case .toggle:
-            return "此模型仅支持思考开关，不区分档位。"
-        case .unsupported:
-            return "此端点由服务端固定控制或不支持思考调节。"
-        case .discrete:
-            return nil
-        }
-    }
 }
 
 /// 请求侧思考意图。
@@ -244,13 +219,28 @@ struct ProviderRequestStyle {
     var thinkingCapability: ThinkingCapability
 }
 
-/// OpenCode Go 的路由会话标识。
+/// 服务商会话标识存储；由应用层注入具体持久化实现。
+protocol ProviderSessionStore: Sendable {
+    func sessionIdentifier(forKey key: String) -> String?
+    func setSessionIdentifier(_ value: String, forKey key: String)
+}
+
+/// 路由会话标识：优先复用存储中的值，否则生成并写回。
 enum ProviderSession {
     static func identifier(for providerID: String) -> String {
+        identifier(for: providerID, store: defaultStore)
+    }
+
+    static func identifier(
+        for providerID: String,
+        store: any ProviderSessionStore
+    ) -> String {
         let key = AppStorageKey.providerSessionID(providerID)
-        if let saved = UserDefaults.standard.string(forKey: key) { return saved }
+        if let saved = store.sessionIdentifier(forKey: key), !saved.isEmpty {
+            return saved
+        }
         let value = UUID().uuidString
-        UserDefaults.standard.set(value, forKey: key)
+        store.setSessionIdentifier(value, forKey: key)
         return value
     }
 }
@@ -569,7 +559,10 @@ extension ProviderSetting {
         ThinkingCapability(
             support: geminiActiveSupport(for: model),
             wireFormat: .geminiThinkingConfig,
-            constraints: ThinkingConstraints(forbidsThinkingWithForcedToolChoice: true)
+            constraints: ThinkingConstraints(
+                forbidsThinkingWithForcedToolChoice: true,
+                forbidsTemperatureWhenThinking: true
+            )
         )
     }
 

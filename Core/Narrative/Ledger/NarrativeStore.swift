@@ -98,6 +98,7 @@ struct NarrativeStore {
         var pendingSyncNodeIDs: [String]
         var syncedManuscriptUTF16Offset: Int
         var activePOVCharacterID: String?
+        var revision: UInt64
 
         init(
             schemaVersion: Int,
@@ -107,7 +108,8 @@ struct NarrativeStore {
             entityIDs: [String],
             pendingSyncNodeIDs: [String] = [],
             syncedManuscriptUTF16Offset: Int = 0,
-            activePOVCharacterID: String? = nil
+            activePOVCharacterID: String? = nil,
+            revision: UInt64 = 0
         ) {
             self.schemaVersion = schemaVersion
             self.reFoldBoundary = reFoldBoundary
@@ -117,6 +119,29 @@ struct NarrativeStore {
             self.pendingSyncNodeIDs = pendingSyncNodeIDs
             self.syncedManuscriptUTF16Offset = syncedManuscriptUTF16Offset
             self.activePOVCharacterID = activePOVCharacterID
+            self.revision = revision
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case schemaVersion, reFoldBoundary, preservedStyle, latestStyleLint
+            case entityIDs, pendingSyncNodeIDs, syncedManuscriptUTF16Offset
+            case activePOVCharacterID, revision
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
+            self.reFoldBoundary = try c.decode(ReFoldBoundary.self, forKey: .reFoldBoundary)
+            self.preservedStyle = try c.decode(StyleDistillation.self, forKey: .preservedStyle)
+            self.latestStyleLint = try c.decodeIfPresent(StyleLintReport.self, forKey: .latestStyleLint)
+            self.entityIDs = try c.decode([String].self, forKey: .entityIDs)
+            self.pendingSyncNodeIDs = try c.decodeIfPresent([String].self, forKey: .pendingSyncNodeIDs) ?? []
+            self.syncedManuscriptUTF16Offset = try c.decodeIfPresent(
+                Int.self,
+                forKey: .syncedManuscriptUTF16Offset
+            ) ?? 0
+            self.activePOVCharacterID = try c.decodeIfPresent(String.self, forKey: .activePOVCharacterID)
+            self.revision = try c.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0
         }
     }
 
@@ -264,7 +289,8 @@ struct NarrativeStore {
             latestStyleLint: manifest.latestStyleLint,
             pendingSyncNodeIDs: manifest.pendingSyncNodeIDs,
             syncedManuscriptUTF16Offset: manifest.syncedManuscriptUTF16Offset,
-            activePOVCharacterID: manifest.activePOVCharacterID
+            activePOVCharacterID: manifest.activePOVCharacterID,
+            revision: manifest.revision
         )
 
         switch hydrateLedgers(into: &workspace, projectID: projectID, decoder: decoder) {
@@ -319,15 +345,13 @@ struct NarrativeStore {
             guard let ledger = try? decoder.decode(NarrativeLedger.self, from: ledgerData) else {
                 return .corrupted
             }
-            workspace.activeFacts = ledger.activeFacts
-            workspace.epistemicBeliefs = ledger.epistemicBeliefs
-            workspace.threads = ledger.threads
-            workspace.episodicEvents = ledger.episodicEvents
-            workspace.conflictWarnings = ledger.conflictWarnings
+            workspace.ledger = ledger
             workspace.hasLiveLedgers = true
             // 崩溃恢复自愈：若 headNodeID 已推进而 ledgers.json 未同步落盘，自动从剧情图重放对齐。
             if ledger.headNodeID != workspace.storyGraph.headNodeID {
                 workspace.realignLedgersToHead()
+            } else {
+                workspace.ledger.headNodeID = workspace.storyGraph.headNodeID
             }
             return .ok
         }

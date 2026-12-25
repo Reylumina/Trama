@@ -4,6 +4,14 @@ import Foundation
 /// 多协议 LLM 客户端路由工厂：解析生效地址、校验鉴权要求并分发各协议客户端。
 enum LLMClientFactory {
 
+    static func make(
+        for rawProvider: ProviderSetting?,
+        apiKey: String,
+        onUsage: (@Sendable (LLMUsageRecord) -> Void)? = nil
+    ) throws -> any LLMClient {
+        try makeClient(for: rawProvider, apiKey: apiKey, onUsage: onUsage)
+    }
+
     static func makeClient(
         for rawProvider: ProviderSetting?,
         apiKey: String,
@@ -23,63 +31,79 @@ enum LLMClientFactory {
 
         switch provider.kind {
         case .anthropic:
-            return AnthropicClient(
-                baseURL: baseURL,
-                apiKey: trimmedKey,
-                provider: provider,
+            return LLMTransportClient(
+                codec: AnthropicClient(
+                    baseURL: baseURL,
+                    apiKey: trimmedKey,
+                    provider: provider
+                ),
                 onUsage: onUsage
             )
         case .gemini:
-            return GeminiClient(
-                baseURL: baseURL,
-                apiKey: trimmedKey,
-                provider: provider,
+            return LLMTransportClient(
+                codec: GeminiClient(
+                    baseURL: baseURL,
+                    apiKey: trimmedKey,
+                    provider: provider
+                ),
                 onUsage: onUsage
             )
         case .openAICompatible:
             switch provider.effectiveWireProtocol {
             case .chatCompletions:
-                return OpenAICompatibleClient(
-                    baseURL: baseURL,
-                    apiKey: trimmedKey,
-                    provider: provider,
+                return LLMTransportClient(
+                    codec: OpenAICompatibleClient(
+                        baseURL: baseURL,
+                        apiKey: trimmedKey,
+                        provider: provider
+                    ),
                     onUsage: onUsage
                 )
             case .responses:
-                return OpenAIResponsesClient(
-                    baseURL: baseURL,
-                    apiKey: trimmedKey,
-                    provider: provider,
+                return LLMTransportClient(
+                    codec: OpenAIResponsesClient(
+                        baseURL: baseURL,
+                        apiKey: trimmedKey,
+                        provider: provider
+                    ),
                     onUsage: onUsage
                 )
             case .anthropicMessages:
-                return AnthropicClient(
-                    baseURL: baseURL,
-                    apiKey: trimmedKey,
-                    provider: provider,
+                return LLMTransportClient(
+                    codec: AnthropicClient(
+                        baseURL: baseURL,
+                        apiKey: trimmedKey,
+                        provider: provider
+                    ),
                     onUsage: onUsage
                 )
             }
         case .deepseek:
             if provider.effectiveWireProtocol == .anthropicMessages {
-                return AnthropicClient(
-                    baseURL: baseURL,
-                    apiKey: trimmedKey,
-                    provider: provider,
+                return LLMTransportClient(
+                    codec: AnthropicClient(
+                        baseURL: baseURL,
+                        apiKey: trimmedKey,
+                        provider: provider
+                    ),
                     onUsage: onUsage
                 )
             }
-            return OpenAICompatibleClient(
-                baseURL: baseURL,
-                apiKey: trimmedKey,
-                provider: provider,
+            return LLMTransportClient(
+                codec: OpenAICompatibleClient(
+                    baseURL: baseURL,
+                    apiKey: trimmedKey,
+                    provider: provider
+                ),
                 onUsage: onUsage
             )
         case .openRouter:
-            return OpenAICompatibleClient(
-                baseURL: baseURL,
-                apiKey: trimmedKey,
-                provider: provider,
+            return LLMTransportClient(
+                codec: OpenAICompatibleClient(
+                    baseURL: baseURL,
+                    apiKey: trimmedKey,
+                    provider: provider
+                ),
                 onUsage: onUsage
             )
         }

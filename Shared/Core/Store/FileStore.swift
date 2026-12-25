@@ -2,6 +2,7 @@ import CoreModelKit
 import CoreTextKit
 import CryptoKit
 import Foundation
+import os
 
 /// 磁盘布局：
 ///
@@ -28,6 +29,11 @@ struct FileStore {
     }
 
     let root: URL
+
+    private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.reylumina.trama",
+        category: "FileStore"
+    )
 
     init(root: URL? = nil) {
         if let root {
@@ -632,38 +638,64 @@ struct FileStore {
 
     func loadSettings() -> AppSettings {
         let url = root.appendingPathComponent(StorageFileName.settings)
-        guard let data = try? Data(contentsOf: url) else { return AppSettings() }
-        let decoder = makeDecoder()
-
-        if var decoded = try? decoder.decode(AppSettings.self, from: data) {
-            if !decoded.providers.isEmpty {
-                if !decoded.providers.contains(where: { $0.id == decoded.activeProviderID }) {
-                    decoded.activeProviderID = decoded.providers.first?.id ?? ""
-                }
-                return decoded
-            }
-            if Self.providerObjects(in: data).isEmpty {
-                return decoded
-            }
-        }
-
-        // 整份解码失败或 providers 非空却解为空时，保留其余可解码配置并逐条补解有效供应方。
-        guard let rootObject = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+        guard FileManager.default.fileExists(atPath: url.path) else {
             return AppSettings()
         }
-        let recovered = Self.providerObjects(in: data).compactMap { object -> ProviderSetting? in
-            guard let item = try? JSONSerialization.data(withJSONObject: object) else {
-                return nil
-            }
-            return try? decoder.decode(ProviderSetting.self, from: item)
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            Self.logger.error("读取设置文件失败：\(error.localizedDescription, privacy: .public)")
+            return AppSettings()
         }
-        var sanitizedRoot = rootObject
-        sanitizedRoot["providers"] = []
+        let decoder = makeDecoder()
+
+        do {
+            var decoded = try decoder.decode(AppSettings.self, from: data)
+            if !decoded.providers.isEmpty
+                && !decoded.providers.contains(where: { $0.id == decoded.activeProviderID }) {
+                decoded.activeProviderID = decoded.providers.first?.id ?? ""
+            }
+            return decoded
+        } catch {
+            Self.logger.error("整份设置解码失败，尝试逐项恢复：\(error.localizedDescription, privacy: .public)")
+        }
+
+        // 整份解码失败时，保留其余可解码配置并逐条补解有效供应方。
+        guard let rootValue = try? decoder.decode(JSONValue.self, from: data),
+              var rootObject = rootValue.objectValue
+        else {
+            Self.logger.error("设置文件不是有效的 JSON 对象，已回落默认设置")
+            return AppSettings()
+        }
+        let rawProviders: [JSONValue]
+        if let providerValue = rootObject["providers"] {
+            if let values = providerValue.arrayValue {
+                rawProviders = values
+            } else {
+                if case .null = providerValue {
+                    rawProviders = []
+                } else {
+                    Self.logger.error("设置文件中的 providers 不是数组，已按空列表处理")
+                    rawProviders = []
+                }
+            }
+        } else {
+            rawProviders = []
+        }
+        let recovered = Self.decodeProviders(rawProviders)
+        if recovered.count < rawProviders.count {
+            Self.logger.error(
+                "设置文件中有 \(rawProviders.count - recovered.count) 条供应方无法解码，已跳过"
+            )
+        }
+        rootObject["providers"] = .array([])
         var settings: AppSettings
-        if let sanitizedData = try? JSONSerialization.data(withJSONObject: sanitizedRoot),
+        if let sanitizedData = try? makeEncoder().encode(JSONValue.object(rootObject)),
            let decoded = try? decoder.decode(AppSettings.self, from: sanitizedData) {
             settings = decoded
         } else {
+            Self.logger.error("设置文件除 providers 外的字段无法解码，已回落默认设置")
             settings = AppSettings()
         }
         settings.providers = recovered.isEmpty ? AppSettings().providers : recovered
@@ -673,13 +705,16 @@ struct FileStore {
         return settings
     }
 
-    /// `settings.json` 里 `providers` 数组的原始元素；结构不对时返回空。
-    private static func providerObjects(in data: Data) -> [[String: Any]] {
-        guard let json = try? JSONSerialization.jsonObject(with: data),
-              let root = json as? [String: Any],
-              let raw = root["providers"] as? [Any]
+    /// 容错解码 `settings.json` 里的供应方条目，跳过单条畸形记录。
+    private static func decodeProviders(_ values: [JSONValue]) -> [ProviderSetting] {
+        guard !values.isEmpty,
+              let data = try? JSONEncoder().encode(JSONValue.array(values)),
+              let providers = try? JSONDecoder().decode(
+                  LossyArray<ProviderSetting>.self,
+                  from: data
+              )
         else { return [] }
-        return raw.compactMap { $0 as? [String: Any] }
+        return providers.wrappedValue
     }
 
     func saveSettings(_ settings: AppSettings) throws {

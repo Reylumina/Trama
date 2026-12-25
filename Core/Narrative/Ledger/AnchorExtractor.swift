@@ -4,7 +4,9 @@ import Foundation
 /// 为低延迟检索和实体回溯提供精确 UTF-16 锚点补充。
 enum AnchorExtractor {
 
-    private static let timeRegex = try? Regex("第[零一二三四五六七八九十百千万0-9]+[章回节卷幕]")
+    private static var timeRegex: Regex<Substring> {
+        #/第[零一二三四五六七八九十百千万0-9]+[章回节卷幕]/#
+    }
 
     static func extract(
         from text: String,
@@ -74,29 +76,27 @@ enum AnchorExtractor {
             }
         }
 
-        if let timeRegex {
-            for match in text.matches(of: timeRegex) {
-                let range = match.range
-                let surface = String(text[range])
-                let nsRange = NSRange(range, in: text)
-                let context = surroundingClause(in: nsText, around: nsRange)
-                let span = TextSpanAnchor.make(
-                    pageIndex: pageIndex,
-                    utf16Start: baseUTF16Offset + nsRange.location,
-                    utf16Length: nsRange.length,
-                    quote: surface,
-                    paragraphText: context
+        for match in text.matches(of: timeRegex) {
+            let range = match.range
+            let surface = String(text[range])
+            let nsRange = NSRange(range, in: text)
+            let context = surroundingClause(in: nsText, around: nsRange)
+            let span = TextSpanAnchor.make(
+                pageIndex: pageIndex,
+                utf16Start: baseUTF16Offset + nsRange.location,
+                utf16Length: nsRange.length,
+                quote: surface,
+                paragraphText: context
+            )
+            anchors.append(
+                MechanicalAnchor(
+                    id: anchorID(kind: .timeMarker, utf16Start: span.utf16Start, surface: surface),
+                    kind: .timeMarker,
+                    surfaceText: surface,
+                    canonicalEntityID: nil,
+                    span: span
                 )
-                anchors.append(
-                    MechanicalAnchor(
-                        id: anchorID(kind: .timeMarker, utf16Start: span.utf16Start, surface: surface),
-                        kind: .timeMarker,
-                        surfaceText: surface,
-                        canonicalEntityID: nil,
-                        span: span
-                    )
-                )
-            }
+            )
         }
 
         var seen = Set<String>()

@@ -202,14 +202,19 @@ struct StoryGraph: Codable, Hashable {
         )
         guard !toRemove.isEmpty else { return [] }
 
-        var expanded = true
-        while expanded {
-            expanded = false
-            for node in nodes.values where node.id != rootNodeID && !toRemove.contains(node.id) {
-                if let parentID = node.parentID, toRemove.contains(parentID) {
-                    toRemove.insert(node.id)
-                    expanded = true
-                }
+        var childrenByParent: [String: [String]] = [:]
+        for node in nodes.values {
+            guard let parentID = node.parentID else { continue }
+            childrenByParent[parentID, default: []].append(node.id)
+        }
+        var pendingParents = Array(toRemove)
+        var parentIndex = 0
+        while parentIndex < pendingParents.count {
+            let parentID = pendingParents[parentIndex]
+            parentIndex += 1
+            for childID in childrenByParent[parentID] ?? [] {
+                guard childID != rootNodeID, toRemove.insert(childID).inserted else { continue }
+                pendingParents.append(childID)
             }
         }
 
@@ -319,7 +324,7 @@ struct StoryGraph: Codable, Hashable {
             return nil
         }
         let cleanSummary = node.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanSummary.isEmpty, cleanSummary != "初始节点" else { return nil }
+        guard !cleanSummary.isEmpty, cleanSummary != "故事起点" else { return nil }
         return cleanSummary
     }
 
@@ -347,7 +352,7 @@ struct StoryGraph: Codable, Hashable {
         var seen = Set<String>()
         for node in ordered where node.id != rootNodeID && node.id != targetID {
             let cleanSummary = node.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleanSummary.isEmpty, cleanSummary != "初始节点" else { continue }
+            guard !cleanSummary.isEmpty, cleanSummary != "故事起点" else { continue }
             let formatted: String
             if let quote = node.manuscriptAnchor?.quote.trimmingCharacters(in: .whitespacesAndNewlines),
                !quote.isEmpty {

@@ -2,33 +2,35 @@ import CoreContextKit
 import CoreModelKit
 import Foundation
 
-/// Anthropic Messages API 客户端（`/v1/messages`）。
+/// Anthropic Messages API 纯编解码器（`/v1/messages`）。
 ///
 /// 鉴权：默认 `x-api-key`（兼容端点按配置改用 `Authorization: Bearer`）+ `anthropic-version: 2026-10-21`。
 /// 流式：SSE `content_block_delta`（`text_delta` / `thinking_delta`）、
 /// `message_delta`（`stop_reason`）与 `message_stop`。
-final class AnthropicClient: LLMClient {
-    private static let apiVersion = "2026-10-21"
+struct AnthropicClient: LLMWireCodec {
+    static let apiVersion = "2026-10-21"
+    static let minimumCacheTokens = 512
 
     private let baseURL: String
     private let apiKey: String
-    private let provider: ProviderSetting
-    private let onUsage: (@Sendable (LLMUsageRecord) -> Void)?
+    let provider: ProviderSetting
 
-    private var session: URLSession { OpenAICompatibleClient.sharedSession }
-
-    static let minimumCacheTokens = 512
+    var probeFallbackModel: String? {
+        provider.kind == .anthropic
+            ? (ModelCatalog.latest(for: .anthropic) ?? "claude-opus-5-5")
+            : nil
+    }
+    var probeMaxTokens: Int { 16 }
+    var emptyResponseDetail: String { "Anthropic 未返回任何文本块" }
 
     init(
         baseURL: String,
         apiKey: String,
-        provider: ProviderSetting,
-        onUsage: (@Sendable (LLMUsageRecord) -> Void)? = nil
+        provider: ProviderSetting
     ) {
         self.baseURL = baseURL
         self.apiKey = apiKey
         self.provider = provider
-        self.onUsage = onUsage
     }
 
     // MARK: - URL 与请求头
@@ -61,6 +63,31 @@ final class AnthropicClient: LLMClient {
             authHeader: authHeader,
             extraHeaders: ["anthropic-version": Self.apiVersion],
             provider: provider
+        )
+    }
+
+    func makeStreamRequest(for request: LLMRequest) throws -> URLRequest {
+        try makeRequest(
+            v1Subpath: "/messages",
+            body: Self.requestBody(for: request, provider: provider),
+            accept: "text/event-stream",
+            attemptId: request.attemptId
+        )
+    }
+
+    func makeCompleteRequest(for request: LLMRequest) throws -> URLRequest {
+        try makeRequest(
+            v1Subpath: "/messages",
+            body: Self.requestBody(for: request, provider: provider),
+            attemptId: request.attemptId
+        )
+    }
+
+    func makeModelsRequest() throws -> URLRequest {
+        try makeRequest(
+            v1Subpath: "/models",
+            base: provider.modelsBaseURL,
+            body: nil
         )
     }
 
@@ -196,104 +223,25 @@ final class AnthropicClient: LLMClient {
         return nil
     }
 
-    // MARK: - 流式
+    // MARK: - 流式编解码
 
-    func stream(_ request: LLMRequest) -> AsyncThrowingStream<LLMStreamEvent, Error> {
-        LLMHTTPTransport.makeStream { continuation in
-            await self.runStream(request, continuation: continuation)
-        }
+    fileprivate struct PendingToolCall {
+        var id: String
+        var name: String
+        var json: String
     }
 
-    private func runStream(
-        _ request: LLMRequest,
-        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
-    ) async {
-        await LLMHTTPTransport.runStream(continuation: continuation) {
-            var req = request
-            req.stream = true
-            do {
-                let urlRequest = try makeRequest(
-                    v1Subpath: "/messages",
-                    body: Self.requestBody(for: req, provider: provider),
-                    accept: "text/event-stream",
-                    attemptId: req.attemptId
-                )
-                let bytes = try await LLMHTTPTransport.openBytes(urlRequest, session: session)
-                try await consumeStream(
-                    bytes,
-                    request: req,
-                    startsInsideThink: false,
-                    continuation: continuation
-                )
-            } catch let LLMError.http(status, body)
-                where !req.omitThinking
-                    && Self.isUnsupportedThinking(status: status, body: body) {
-                req.omitThinking = true
-                req.attemptId = (req.attemptId ?? UUID().uuidString) + "-omit-thinking"
-                let retryRequest = try makeRequest(
-                    v1Subpath: "/messages",
-                    body: Self.requestBody(for: req, provider: provider),
-                    accept: "text/event-stream",
-                    attemptId: req.attemptId
-                )
-                let retryBytes = try await LLMHTTPTransport.openBytes(retryRequest, session: session)
-                try await consumeStream(
-                    retryBytes,
-                    request: req,
-                    startsInsideThink: false,
-                    continuation: continuation
-                )
-            }
-        }
+    struct StreamState {
+        fileprivate var pendingToolCalls: [Int: PendingToolCall] = [:]
     }
 
-    private func consumeStream(
-        _ bytes: URLSession.AsyncBytes,
-        request: LLMRequest,
-        startsInsideThink: Bool,
-        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
-    ) async throws {
-        var collector = LLMStreamCollector(startsInsideThink: startsInsideThink)
-        var pendingToolCalls: [Int: (id: String, name: String, json: String)] = [:]
-        let decoder = JSONDecoder()
-        defer {
-            collector.reportUsageIfNeeded(
-                providerKind: provider.kind.rawValue,
-                request: request,
-                onUsage: onUsage
-            )
-        }
+    func makeStreamState() -> StreamState {
+        StreamState()
+    }
 
-        for try await line in bytes.lines {
-            if Task.isCancelled {
-                continuation.finish(throwing: LLMError.cancelled)
-                return
-            }
-            collector.recordRawLine(line)
-            switch LLMHTTPTransport.parseSSELine(line) {
-            case .ignore:
-                continue
-            case .done:
-                collector.sawDone = true
-                break
-            case .payload(let payload):
-                guard let data = payload.data(using: .utf8),
-                      let event = autoreleasepool(invoking: { try? decoder.decode(StreamEvent.self, from: data) }) else {
-                    collector.noteUndecodableLine()
-                    continue
-                }
-                try handleStreamEvent(
-                    event,
-                    collector: &collector,
-                    pendingToolCalls: &pendingToolCalls,
-                    continuation: continuation
-                )
-            }
-            if collector.sawDone { break }
-        }
-
-        let finalizedCalls: [LLMToolCall] = pendingToolCalls.keys.sorted().compactMap { idx in
-            guard let item = pendingToolCalls[idx], !item.name.isEmpty else { return nil }
+    func finalizedToolCalls(state: StreamState) -> [LLMToolCall] {
+        state.pendingToolCalls.keys.sorted().compactMap { idx in
+            guard let item = state.pendingToolCalls[idx], !item.name.isEmpty else { return nil }
             let trimmed = item.json.trimmingCharacters(in: .whitespacesAndNewlines)
             return LLMToolCall(
                 id: item.id,
@@ -301,16 +249,33 @@ final class AnthropicClient: LLMClient {
                 arguments: trimmed.isEmpty ? "{}" : item.json
             )
         }
-        try collector.finishStream(
-            continuation: continuation,
-            pendingToolCalls: finalizedCalls
+    }
+
+    func consumeStreamPayload(
+        _ payload: Data,
+        event: String?,
+        state: inout StreamState,
+        collector: inout LLMStreamCollector,
+        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
+    ) throws -> Bool {
+        guard let decoded = try? JSONDecoder().decode(StreamEvent.self, from: payload) else {
+            return false
+        }
+        try handleStreamEvent(
+            decoded,
+            eventName: event,
+            collector: &collector,
+            pendingToolCalls: &state.pendingToolCalls,
+            continuation: continuation
         )
+        return true
     }
 
     private func handleStreamEvent(
         _ event: StreamEvent,
+        eventName: String?,
         collector: inout LLMStreamCollector,
-        pendingToolCalls: inout [Int: (id: String, name: String, json: String)],
+        pendingToolCalls: inout [Int: PendingToolCall],
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) throws {
         if let error = event.error {
@@ -328,13 +293,13 @@ final class AnthropicClient: LLMClient {
                 useMaxForCompletion: true
             )
         }
-        switch event.type {
+        switch event.type ?? eventName ?? "" {
         case "content_block_start":
             guard event.content_block?.type == "tool_use" else { return }
             let idx = event.index ?? pendingToolCalls.count
             let id = event.content_block?.id ?? UUID().uuidString
             let name = event.content_block?.name ?? ""
-            pendingToolCalls[idx] = (id: id, name: name, json: "")
+            pendingToolCalls[idx] = PendingToolCall(id: id, name: name, json: "")
             collector.noteEmitted()
         case "content_block_delta":
             if let thinking = event.delta?.thinking {
@@ -362,125 +327,52 @@ final class AnthropicClient: LLMClient {
         }
     }
 
-    // MARK: - 非流式
+    // MARK: - 非流式解码
 
-    func complete(_ request: LLMRequest) async throws -> String {
-        let response = try await sendMessage(request)
-        if request.failOnLength, response.stop_reason == "max_tokens" {
-            throw LLMError.truncated(detail: "finish_reason=max_tokens")
-        }
-        let rawText = response.content?
-            .filter { $0.type == "text" }
-            .compactMap(\.text)
-            .joined() ?? ""
-        let split = ThinkTagStreamSplitter.stripThinkTags(
-            from: rawText,
-            startsInsideThink: false
-        )
-        let text = split.prose
-        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if !split.reasoning.isEmpty {
-                throw LLMError.emptyResponse(
-                    detail: "仅返回思考内容（\(split.reasoning.count) 字），正文为空。"
-                )
-            }
-            throw LLMError.emptyResponse(detail: "Anthropic 未返回任何文本块")
-        }
-        return text
-    }
-
-    private func sendMessage(_ request: LLMRequest) async throws -> MessageResponse {
-        var req = request
-        req.stream = false
-        var data = Data()
-        do {
-            let urlRequest = try makeRequest(
-                v1Subpath: "/messages",
-                body: Self.requestBody(for: req, provider: provider),
-                attemptId: req.attemptId
-            )
-            data = try await performData(urlRequest)
-        } catch let LLMError.http(status, body)
-            where !req.omitThinking
-                && Self.isUnsupportedThinking(status: status, body: body) {
-            req.omitThinking = true
-            req.attemptId = (req.attemptId ?? UUID().uuidString) + "-omit-thinking"
-            let retryRequest = try makeRequest(
-                v1Subpath: "/messages",
-                body: Self.requestBody(for: req, provider: provider),
-                attemptId: req.attemptId
-            )
-            data = try await performData(retryRequest)
-        }
-        let decoded: MessageResponse
-        do {
-            decoded = try JSONDecoder().decode(MessageResponse.self, from: data)
-        } catch {
-            throw LLMError.decoding(error.localizedDescription)
-        }
+    func decodeCompletion(from data: Data) throws -> LLMCompletionPayload {
+        let decoded = try LLMHTTPTransport.decode(MessageResponse.self, from: data)
         if let error = decoded.error {
             throw LLMError.streamError(detail: error.detail)
         }
-        let u = decoded.usage
-        let promptTokens = (u?.input_tokens ?? 0)
-            + (u?.cache_creation_input_tokens ?? 0)
-            + (u?.cache_read_input_tokens ?? 0)
-        let completionTokens = u?.output_tokens ?? 0
-        let outputText = (decoded.content ?? [])
+        let content = decoded.content ?? []
+        let outputText = content
             .filter { $0.type == "text" }
             .compactMap(\.text)
             .joined()
-        let reasoningText = (decoded.content ?? [])
+        let reasoningText = content
             .filter { $0.type == "thinking" }
             .compactMap { $0.thinking ?? $0.text }
             .joined()
-        let toolCalls: [LLMToolCall] = (decoded.content ?? []).compactMap { block in
+        let toolCalls: [LLMToolCall] = content.compactMap { block in
             guard block.type == "tool_use", let name = block.name else { return nil }
             let args = block.input?.jsonString() ?? "{}"
             return LLMToolCall(id: block.id ?? "", functionName: name, arguments: args)
         }
-        let hasPayload = !outputText.isEmpty
-            || !reasoningText.isEmpty
-            || !toolCalls.isEmpty
-            || promptTokens > 0
-            || completionTokens > 0
-        LLMTokenUsage.recordAndReport(
-            providerKind: provider.kind.rawValue,
-            reportedPrompt: promptTokens,
-            reportedCompletion: completionTokens,
-            reportedTotal: nil,
-            reportedCached: u?.cache_read_input_tokens ?? 0,
-            request: req,
-            outputText: outputText,
-            reasoningText: reasoningText,
+        let usage = decoded.usage
+        let promptTokens = (usage?.input_tokens ?? 0)
+            + (usage?.cache_creation_input_tokens ?? 0)
+            + (usage?.cache_read_input_tokens ?? 0)
+        let completionTokens = usage?.output_tokens ?? 0
+        return LLMCompletionPayload(
+            text: outputText,
+            reasoning: reasoningText,
             toolCalls: toolCalls,
-            emittedAnything: hasPayload,
-            onUsage: onUsage
-        )
-        return decoded
-    }
-
-    // MARK: - 模型列表与连通性测试
-
-    func listModels() async throws -> [String] {
-        let urlRequest = try makeRequest(
-            v1Subpath: "/models",
-            base: provider.modelsBaseURL,
-            body: nil
-        )
-        let data = try await performData(urlRequest)
-        return try RemoteModelMetadataExtractor.parseOpenAIStyleModels(from: data, providerID: provider.id)
-    }
-
-    func testConnection() async throws {
-        try await probeConnection(
-            provider: provider,
-            fallbackModel: provider.kind == .anthropic ? (ModelCatalog.latest(for: .anthropic) ?? "claude-opus-5-5") : nil,
-            maxTokens: 16
+            finishReason: decoded.stop_reason == "max_tokens" ? "length" : decoded.stop_reason,
+            promptTokens: promptTokens > 0 ? promptTokens : nil,
+            completionTokens: completionTokens > 0 ? completionTokens : nil,
+            totalTokens: nil,
+            cachedTokens: usage?.cache_read_input_tokens
         )
     }
 
-    private func performData(_ urlRequest: URLRequest) async throws -> Data {
-        try await LLMHTTPTransport.performData(urlRequest, session: session).0
+    func decodeModels(from data: Data) throws -> [String] {
+        try RemoteModelMetadataExtractor.parseOpenAIStyleModels(
+            from: data,
+            providerID: provider.id
+        )
+    }
+
+    func shouldRetryWithoutThinking(status: Int, body: String) -> Bool {
+        Self.isUnsupportedThinking(status: status, body: body)
     }
 }

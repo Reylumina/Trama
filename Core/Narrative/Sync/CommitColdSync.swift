@@ -60,7 +60,8 @@ extension CommitCoordinator {
         pageIndex: Int,
         baseUTF16Offset: Int,
         session: ProjectSession,
-        store: AppStore
+        store: AppStore,
+        commitGeneration: UInt64
     ) {
         let projectID = session.project.id
         Task {
@@ -70,21 +71,34 @@ extension CommitCoordinator {
                 backgroundTaskName: "NarrativeCommitSync"
             ) {
                 guard !Task.isCancelled else { return }
+                guard NarrativeSyncGate.isCurrentCommitGeneration(
+                    commitGeneration,
+                    for: projectID
+                ) else { return }
                 guard let context = try? WorldRequestContext.makeForNarrativeSync(store: store) else {
                     return
                 }
 
-                await NarrativeSyncGate.shared.withLock(projectID: projectID) {
-                    guard !Task.isCancelled else { return }
-                    await processColdSyncQueue(
-                        triggerNodeID: nodeID,
-                        excerpt: excerpt,
-                        pageIndex: pageIndex,
-                        baseUTF16Offset: baseUTF16Offset,
-                        context: context,
-                        session: session,
-                        store: store
-                    )
+                do {
+                    try await NarrativeSyncGate.shared.withLock(projectID: projectID) {
+                        guard !Task.isCancelled else { return }
+                        guard NarrativeSyncGate.isCurrentCommitGeneration(
+                            commitGeneration,
+                            for: projectID
+                        ) else { return }
+                        await processColdSyncQueue(
+                            triggerNodeID: nodeID,
+                            excerpt: excerpt,
+                            pageIndex: pageIndex,
+                            baseUTF16Offset: baseUTF16Offset,
+                            context: context,
+                            session: session,
+                            store: store,
+                            commitGeneration: commitGeneration
+                        )
+                    }
+                } catch {
+                    return
                 }
             }
         }
@@ -97,14 +111,20 @@ extension CommitCoordinator {
         baseUTF16Offset: Int,
         context: WorldRequestContext,
         session: ProjectSession,
-        store: AppStore
+        store: AppStore,
+        commitGeneration: UInt64
     ) async {
         do {
+            let projectID = session.project.id
             // 按入队顺序清空待同步队列，防止连续采纳 A -> B 时取消 A 导致 A 被永久跳过。
             let queuedIDs = session.narrativeState?.pendingSyncNodeIDs ?? []
             let targets = queuedIDs.contains(triggerNodeID) ? queuedIDs : (queuedIDs + [triggerNodeID])
             for targetID in targets {
                 try Task.checkCancellation()
+                guard NarrativeSyncGate.isCurrentCommitGeneration(
+                    commitGeneration,
+                    for: projectID
+                ) else { return }
                 guard let currentWorkspace = session.narrativeState,
                       let targetNode = currentWorkspace.storyGraph.nodes[targetID]
                 else {
@@ -119,7 +139,8 @@ extension CommitCoordinator {
                         baseUTF16Offset: baseUTF16Offset,
                         context: context,
                         session: session,
-                        store: store
+                        store: store,
+                        commitGeneration: commitGeneration
                     )
                     continue
                 }
@@ -134,9 +155,14 @@ extension CommitCoordinator {
                     baseUTF16Offset: slice.baseUTF16Offset,
                     context: context,
                     session: session,
-                    store: store
+                    store: store,
+                    commitGeneration: commitGeneration
                 )
             }
+            guard NarrativeSyncGate.isCurrentCommitGeneration(
+                commitGeneration,
+                for: projectID
+            ) else { return }
             await PyramidConsolidator.consolidatePyramidIfNeeded(
                 context: context,
                 session: session
@@ -154,8 +180,14 @@ extension CommitCoordinator {
         baseUTF16Offset: Int,
         context: WorldRequestContext,
         session: ProjectSession,
-        store: AppStore
+        store: AppStore,
+        commitGeneration: UInt64? = nil
     ) async throws {
+        let projectID = session.project.id
+        if let commitGeneration,
+           !NarrativeSyncGate.isCurrentCommitGeneration(commitGeneration, for: projectID) {
+            return
+        }
         guard let currentWorkspace = session.narrativeState,
               currentWorkspace.storyGraph.nodes[nodeID] != nil
         else {
@@ -184,6 +216,10 @@ extension CommitCoordinator {
             temperature: NarrativeConfig.Sync.deltaTemperature
         )
         try Task.checkCancellation()
+        if let commitGeneration,
+           !NarrativeSyncGate.isCurrentCommitGeneration(commitGeneration, for: projectID) {
+            return
+        }
 
         guard var latestWorkspace = session.narrativeState,
               var targetNode = latestWorkspace.storyGraph.nodes[nodeID]

@@ -73,10 +73,7 @@ extension DeltaExtractor {
                 continue
             }
 
-            guard let canonicalAttr = WorldFactEvent.canonicalAttribute(
-                item.attribute,
-                entityKind: resolved.kind
-            ) else {
+            guard let canonicalAttr = WorldFactEvent.canonicalAttribute(item.attribute) else {
                 continue
             }
 

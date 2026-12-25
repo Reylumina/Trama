@@ -171,6 +171,7 @@ extension NarrativeStore {
             || previous?.pendingSyncNodeIDs != workspace.pendingSyncNodeIDs
             || previous?.syncedManuscriptUTF16Offset != workspace.syncedManuscriptUTF16Offset
             || previous?.activePOVCharacterID != workspace.activePOVCharacterID
+            || previous?.revision != workspace.revision
         let entityIndexChanged = entitiesChanged
             && (previous.map { Set($0.entityPages.keys) != Set(workspace.entityPages.keys) } ?? true)
         guard !ctx.canDiff || manifestFieldChanged || entityIndexChanged else { return }
@@ -183,7 +184,8 @@ extension NarrativeStore {
             entityIDs: sortedEntityIDs,
             pendingSyncNodeIDs: workspace.pendingSyncNodeIDs,
             syncedManuscriptUTF16Offset: workspace.syncedManuscriptUTF16Offset,
-            activePOVCharacterID: workspace.activePOVCharacterID
+            activePOVCharacterID: workspace.activePOVCharacterID,
+            revision: workspace.revision
         )
         try fileStore.writeEncrypted(
             try ctx.encoder.encode(manifest),
