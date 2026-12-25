@@ -246,7 +246,7 @@ final class WriterController: WriterStreamingHost {
         snapshot: WriterPromptSnapshot,
         resolution: InlineManuscriptResolution,
         cachedBM25: ManuscriptIndex.IncrementalBM25Index?,
-        domainTerms: [String],
+        domainTerms: Set<String>,
         isRetry: Bool,
         preparation: Preparation,
         session: ProjectSession,
