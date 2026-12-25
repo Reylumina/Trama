@@ -1,0 +1,28 @@
+# 本地输出与工具缓存
+out/
+out-*/
+.ryugi/
+.archify/
+.agents/
+
+# Xcode
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.xcworkspace/xcshareddata/IDEWorkspaceChecks.plist
+*.xcodeproj/xcuserdata/
+*.ipa
+*.xcarchive
+*.dSYM.zip
+
+# Python
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store
+
+# 本地密钥
+*.secrets
+.env

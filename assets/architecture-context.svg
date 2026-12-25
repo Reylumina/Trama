@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 328" width="100%" height="100%">
+  <defs>
+    <style>
+      .bg { fill: #F8FAFC; }
+      .panel { fill: #FFFFFF; stroke: #E2E8F0; stroke-width: 1.5; rx: 12; }
+      .header { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 15px; font-weight: 600; fill: #0F172A; }
+      .sub { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 12px; fill: #64748B; }
+      .tier0 { fill: #ECFDF5; stroke: #A7F3D0; stroke-width: 1.2; rx: 8; }
+      .tier1 { fill: #EFF6FF; stroke: #BFDBFE; stroke-width: 1.2; rx: 8; }
+      .tier2 { fill: #EEF2FF; stroke: #C7D2FE; stroke-width: 1.2; rx: 8; }
+      .tool-card { fill: #F1F5F9; stroke: #CBD5E1; stroke-width: 1.2; rx: 8; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 13.5px; font-weight: 600; fill: #1E293B; }
+      .desc { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 12px; fill: #475569; }
+      .code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; font-weight: 600; fill: #1D4ED8; }
+    </style>
+  </defs>
+
+  <rect width="1120" height="328" rx="16" class="bg"/>
+
+  <!-- Left Panel: 三段式上下文窗口 -->
+  <rect x="20" y="18" width="664" height="292" class="panel"/>
+  <text x="38" y="45" class="header">三段式上下文窗口</text>
+  <text x="174" y="45" class="sub">固定前部内容以复用服务端缓存，将动态状态放在末尾</text>
+
+  <rect x="38" y="60" width="628" height="68" class="tier0"/>
+  <text x="54" y="83" class="title">Tier 0 · 冻结静态前缀（System · 跨轮次字节恒定）</text>
+  <text x="54" y="105" class="desc">系统指令、常驻世界观、共享世界书、文风静态模板与只读工具定义</text>
+
+  <rect x="38" y="140" width="628" height="68" class="tier1"/>
+  <text x="54" y="163" class="title">Tier 1 · 非破坏性滑窗对话流（ReFold · 128K+ 限 12K / 500K+ 限 16K）</text>
+  <text x="54" y="185" class="desc">保留近期完整对话与工具记录；超窗早期对话折叠为单条区间边界，重复工具输出自动去重</text>
+
+  <rect x="38" y="220" width="628" height="72" class="tier2"/>
+  <text x="54" y="243" class="title">Tier 2 · 尾部动态工作区（紧贴最新指令）</text>
+  <text x="54" y="264" class="desc">全书卷纲与目录（有工具时 ≤80 行）+ 逐字规则 + 在场/一跳实体 + POV 盲区隔离</text>
+  <text x="54" y="281" class="desc">全书指纹质心语域范例（条件对白基线纠偏）+ 场次正文窗口（2K/6K/12K，含换场防回流）</text>
+
+  <!-- Right Panel: 只读工具与本地回退 -->
+  <rect x="704" y="18" width="396" height="292" class="panel"/>
+  <text x="722" y="45" class="header">BM25F 预检与可选只读工具</text>
+  <text x="898" y="45" class="sub">默认单轮直出，按实验开关开启工具</text>
+
+  <rect x="722" y="60" width="360" height="68" class="tool-card"/>
+  <text x="738" y="82" class="code">grep_manuscript(pattern, regex)</text>
+  <text x="738" y="102" class="desc">检索全书分页原稿，受续写锚点因果截断限制</text>
+  <text x="738" y="118" class="desc">（续写锚点之后的章节不可见）</text>
+
+  <rect x="722" y="140" width="360" height="68" class="tool-card"/>
+  <text x="738" y="162" class="code">read_entity_page(entityId, section)</text>
+  <text x="738" y="182" class="desc">按需读取未在场的人物、地点、物件或世界观</text>
+  <text x="738" y="198" class="desc">独立档案页全文及原文引文位置</text>
+
+  <rect x="722" y="220" width="360" height="72" class="tool-card"/>
+  <text x="738" y="242" class="code">restore_turn(stepRange)</text>
+  <text x="738" y="262" class="desc">从无损历史展开滑出窗口的对话（回看页统计缓存命中）</text>
+  <text x="738" y="278" class="desc">默认经本地 BM25F 多字段检索与锚点预检（按 utf16Start 升序）</text>
+</svg>

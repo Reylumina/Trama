@@ -1,0 +1,61 @@
+# Muse
+
+面向中文短篇创作的独立 iOS SwiftUI 应用，与 Trama 共享纸感视觉系统、加密存储与多协议 LLM 底层。应用聚焦「灵感」对话、正文召回与纯正文阅读，不包含世界档案与语料库模块。
+
+## 主要功能
+
+- **灵感**：流式生成、思考过程折叠、多版本切换、正文全屏阅读与编辑、章节跳转、选区改写、撤销重做、提示词回看、模型切换与续写锚点。
+- **正文发送范围**：可选「发全文 / 4K / 8K / 16K / 32K / 64K / 128K / 256K / 512K / 1M」，默认 4,000 字；超出范围时仅发尾段并自动启用正文召回。
+- **场景级正文召回**：
+  - 按章节内场景分隔符切分索引，结合 BM25F 与短语共现打分，连续桥接同场景命中区间，不跨场景泄露；同章不连续块之间插入省略标记。
+  - 优先保证尾段预算：工具模式首轮预检上限 `3,200` tokens，无工具模式段落召回上限 `12,000` tokens。
+  - 支持 `search_manuscript`、`read_manuscript` 与 `restore_turn` 三个只读查阅工具，最多 6 轮，单次精读上限 8,000 字，已读段落跨轮自动折叠。
+- **ReFold 历史折叠**：历史超出预算时按固定 4 条步长与 65% 低水位可逆折叠，保护前缀缓存，历史变更时自动失效。
+- **阅读**：正文分页按需解密，支持全文搜索高亮、章节目录、上下章跳转、书签与正文导出。
+- **书架与设置**：书架支持新建、重命名、简介、封面、平行分支与回收站；设置覆盖连接与模型、提示词与召回、存档与备份、存储与用量、外观与交互及关于。
+- **导入导出**：支持 `.txt`、`.text`、`.md`、`.markdown` 导入导出，JSON 存档使用独立 Muse 格式。
+
+## 目录结构
+
+```text
+../Shared/              与 Trama 共用的多协议 LLM、加密底座、设计系统与通用组件
+App/                    应用入口、三个一级 Tab（灵感 / 阅读 / 设置）与署名
+Core/
+  Archive/              Muse 存档编解码与恢复
+  Models/               书稿、对话与设置模型
+  Prompts/              提示词模板与历史消息转换
+  Recall/               场景索引、正文召回、ReFold、只读工具与提示词装配
+  Store/                全局状态、加密存储、文本编解码与 Session/（单书会话、正文与对话）
+Features/
+  Library/              书架与回收站
+  PromptManager/        全局预设与技能管理
+  Reader/               纯正文阅读、目录与搜索
+  Settings/             六类设置页
+  Writer/               灵感页、正文编辑、改写与流式渲染
+SelfCheck/              Debug 运行时自检
+script/                 静态检查脚本
+Muse.xcodeproj/         Xcode 工程与共享 Scheme
+```
+
+## 构建与验证
+
+要求 macOS、Xcode 16 及以上与 iOS 18 及以上。
+
+```bash
+xcodebuild -project Muse.xcodeproj -scheme Muse \
+  -destination 'generic/platform=iOS Simulator' build
+```
+
+Debug 构建可用启动参数 `-runSelfCheck` 运行纯逻辑自检。静态检查命令（`Taskfile.yml` 汇总了以下检查与 `swiftc -parse`）：
+
+```bash
+uv run python script/swift_check.py .
+uv run python script/design_check.py .
+uv run python script/prose_check.py .
+```
+
+## 数据隔离
+
+- 本地数据根目录：`Application Support/Muse/`
+- Keychain service：`com.muse.app.apikey`、`com.muse.app.payload`
+- 存档格式前缀：`muse-project-backup`、`muse-full-backup`

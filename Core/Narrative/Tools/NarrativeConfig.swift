@@ -1,0 +1,58 @@
+import Foundation
+
+/// 叙事抽取、状态归约与同步调度的集中命名常量，消除各文件散落的魔法数字。
+enum NarrativeConfig {
+
+    /// 实体档案各文本字段最大长度（字符数）。
+    enum EntityFieldLimit {
+        static let identity = 160
+        static let summary = 240
+        static let voiceProfile = 140
+        static let directoryBrief = 36
+        static let threadGoalBrief = 60
+    }
+
+    /// 提示词注入已知实体的按类独立保底配额。
+    enum EntityPromptQuota {
+        static let byKind: [EntityKind: Int] = [
+            .character: 30,
+            .location: 12,
+            .artifact: 10,
+            .lore: 10,
+        ]
+        static let focusedKindMinimum = 40
+        static let factsPerEntity = 8
+        static let deltaFactsPerEntity = 6
+        static let beliefsPerCharacter = 4
+        static let activeEvents = 12
+        static let recentResolvedEvents = 4
+        static let consolidationEntities = 12
+    }
+
+    /// 提示词事件摘要截断长度。
+    enum EventPromptClip {
+        static let cause = 56
+        static let development = 80
+    }
+
+    /// 全书与增量同步切块、前情重叠与采样参数。
+    enum Sync {
+        static let chunkTargetUTF16 = 3_500
+        static let chunkMinBoundaryRatio = 0.65
+        static let leadingContextUTF16 = 600
+        static let paragraphAlignWindowUTF16 = 120
+        static let commitMinimumChars = 40
+        static let deltaTemperature = 0.15
+        static let dedupeTemperature = 0.1
+        static let stageMaxTokens = 4_096
+        static let dedupeMaxTokens = 2_048
+        static let debounceNanoseconds: UInt64 = 1_500_000_000
+    }
+
+    /// 终态档案整理触发阈值。
+    enum Consolidation {
+        static let minTouchCount = 2
+        static let minFactCount = 4
+        static let summaryTriggerLength = 220
+    }
+}

@@ -1,0 +1,44 @@
+import SwiftUI
+import UIKit
+
+@main
+struct TramaApp: App {
+    @State private var store: AppStore = {
+        #if DEBUG
+        let mockStream = LaunchArguments.mockStream
+        #else
+        let mockStream = false
+        #endif
+        return AppStore(installMockProvider: mockStream)
+    }()
+
+    var body: some Scene {
+        WindowGroup {
+#if DEBUG
+            if SelfCheck.isRequested {
+                // CI 通过 `-runSelfCheck` 参数启动执行纯逻辑自检，将结果输出至日志后退出。
+                Color.clear
+                    .onAppear {
+                        let code = SelfCheck.run()
+                        exit(code)
+                    }
+            } else {
+                mainContent
+            }
+#else
+            mainContent
+#endif
+        }
+    }
+
+    @ViewBuilder
+    private var mainContent: some View {
+        let palette = EditorialPalette.palette(for: store.settings.lightPaperTheme)
+        RootView()
+            .environment(store)
+            .environment(\.editorialPalette, palette)
+            .tint(palette.accent)
+            .preferredColorScheme(store.settings.theme.colorScheme)
+    }
+}
+
