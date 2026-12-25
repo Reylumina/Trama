@@ -222,10 +222,8 @@ enum ExtractionSchema {
         }
 
         var speculativeCount: Int {
-            (todo?.count ?? 0) + (todos?.count ?? 0)
-                + (nextStep?.count ?? 0) + (nextSteps?.count ?? 0)
-                + (plan?.count ?? 0) + (plans?.count ?? 0)
-                + (futurePlans?.count ?? 0) + (suggestions?.count ?? 0)
+            [todo, todos, nextStep, nextSteps, plan, plans, futurePlans, suggestions]
+                .reduce(0) { $0 + ($1?.count ?? 0) }
         }
 
         var newEntities: [EntityItemDTO] { rawNewEntities?.compactMap(\.value) ?? [] }

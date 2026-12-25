@@ -175,7 +175,7 @@ enum CommitCoordinator {
         if firstLine.hasPrefix("# ") {
             return true
         }
-        return chapterBreakRegex.firstMatch(in: firstLine) != nil
+        return firstLine.firstMatch(of: chapterBreakRegex) != nil
     }
 
     /// 重做对应采纳提交：将已撤销的剧情节拍放回图谱、恢复机械锚点，并在增量尚未抽取时重新入队待同步。

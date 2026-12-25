@@ -405,7 +405,7 @@ enum ManuscriptSyncEngine {
             workingWorkspace.applyLedgerDelta(stage1Delta, sourceNodeID: nodeID)
         }
         return Stage1Output(
-            result: stage1Result,
+            result: (upserts: stage1Result.upserts, factEvents: stage1Result.factEvents),
             existingEntityIDs: existingEntityIDs,
             entitiesBeforeByID: stateBefore.entityPages,
             workingWorkspace: workingWorkspace

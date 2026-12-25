@@ -257,7 +257,7 @@ extension WindowedManuscriptSession {
         bodyLoaded = true
         manuscriptCharacterCount = text.count
         if payload.chapters.isEmpty, !text.isEmpty {
-            scanChaptersIfNeeded(text)
+            scanChaptersIfNeeded(text, updatesCharacterCount: false)
         }
     }
 
