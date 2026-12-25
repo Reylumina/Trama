@@ -40,7 +40,7 @@ final class ModelThinkingCache: @unchecked Sendable {
         replaceProvider: Bool = true
     ) {
         let prefix = "\(providerID)|"
-        let snapshot: [String: RemoteThinkingSpec]? = specMap.withLock { map in
+        specMap.withLock { map in
             var changed = false
             if replaceProvider {
                 let previousCount = map.count
@@ -57,12 +57,8 @@ final class ModelThinkingCache: @unchecked Sendable {
                 }
             }
             if changed {
-                return map
+                enqueuePersist(map)
             }
-            return nil
-        }
-        if let snapshot {
-            enqueuePersist(snapshot)
         }
     }
 
@@ -86,7 +82,7 @@ final class ModelThinkingCache: @unchecked Sendable {
         return directory.appendingPathComponent(fileName)
     }
 
-    /// 在锁外派发后台串行写盘；快照已拷贝，写盘期间不持有 `specMap` 锁。
+    /// 持锁按状态变更顺序派发后台串行写盘；快照已拷贝，实际写盘不持有 `specMap` 锁。
     private func enqueuePersist(_ snapshot: [String: RemoteThinkingSpec]) {
         let url = fileURL
         ioQueue.async {

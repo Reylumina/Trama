@@ -1,7 +1,19 @@
 name: Simulator Setup & Build
-description: Configure Xcode, boot an available iPhone simulator, and build Trama for iOS Simulator.
+description: Configure Xcode, boot an available iPhone simulator, and build a target app for iOS Simulator.
 
 inputs:
+  project:
+    description: Path to .xcodeproj relative to repository root
+    required: false
+    default: Trama.xcodeproj
+  scheme:
+    description: Xcode scheme to build
+    required: false
+    default: Trama
+  app-name:
+    description: Built .app bundle filename
+    required: false
+    default: Trama.app
   extra-build-args:
     description: Extra arguments appended to xcodebuild
     required: false
@@ -16,7 +28,7 @@ outputs:
     description: Booted simulator UDID
     value: ${{ steps.boot.outputs.device }}
   app-path:
-    description: Built Trama.app path
+    description: Built .app bundle path
     value: ${{ steps.build.outputs.app-path }}
 
 runs:
@@ -30,6 +42,7 @@ runs:
       shell: bash
       run: |
         xcodebuild -version
+        xcrun --sdk iphonesimulator --show-sdk-version
         if [ "${{ inputs.show-devices }}" = "true" ]; then
           xcrun simctl list devices available | head -30
         fi
@@ -50,15 +63,19 @@ runs:
       id: build
       shell: bash
       run: |
-        set -o pipefail
+        set -euo pipefail
         # 模拟器构建需保留 ad-hoc 签名以提供 application-identifier，否则 Keychain 返回 -34018。
         xcodebuild \
-          -project Trama.xcodeproj \
-          -scheme Trama \
+          -project "${{ inputs.project }}" \
+          -scheme "${{ inputs.scheme }}" \
           -configuration Debug \
           -destination "id=$DEVICE" \
           -derivedDataPath "$RUNNER_TEMP/DerivedData" \
           ${{ inputs.extra-build-args }} \
           build
-        APP="$(find "$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator" -maxdepth 1 -name "Trama.app")"
+        APP="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/${{ inputs.app-name }}"
+        if [ ! -d "$APP" ]; then
+          echo "Expected simulator app bundle not found: $APP" >&2
+          exit 1
+        fi
         echo "app-path=$APP" >> "$GITHUB_OUTPUT"

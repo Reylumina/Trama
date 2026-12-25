@@ -2,17 +2,17 @@ import Foundation
 
 /// 全局设置。落盘到 `Application Support/Muse/settings.json`。
 struct AppSettings: Codable {
-    var providers: [ProviderSetting]
-    var activeProviderID: String
+    @DefaultEmptyArray<ProviderSetting> var providers: [ProviderSetting]
+    @DefaultEmptyString var activeProviderID: String
     /// 默认是否使用流式输出；关闭时走一次性请求。
-    var streamByDefault: Bool
+    @DefaultTrue var streamByDefault: Bool
 
     // MARK: 提示词与技能
 
     /// 全局预设。正文原样注入，不加任何前后缀。
-    var globalPreset: String
+    @DefaultEmptyString var globalPreset: String
     /// 去 AI 味规则。渲染成「用户确认的写作偏好：\n<内容>」。
-    var aiFlavorRules: String
+    @Default<AIFlavorRulesDefault> var aiFlavorRules: String
     /// 出厂默认去 AI 味规则。
     static let defaultAIFlavorRules: String = """
     去AI味约束
@@ -23,22 +23,22 @@ struct AppSettings: Codable {
     5. 心理：避免“他感到一阵复杂的情绪”“空气仿佛凝固了”等抽离画面的总结式旁白，以具体举动、感官细节与即时反应呈现内心变化。
     """
     /// 是否在末尾注入「尾段风格锚定」。
-    var reinforceStyleAtTail: Bool
+    @DefaultTrue var reinforceStyleAtTail: Bool
     /// 历史思维链回灌策略。
-    var reasoningContextPolicy: ReasoningContextPolicy
+    @Default<ReasoningPolicyDefault> var reasoningContextPolicy: ReasoningContextPolicy
     /// 长文是否允许模型调用原生只读全文精读工具；关闭后走高预算段落召回保底。
-    var enableRecallTools: Bool
+    @DefaultTrue var enableRecallTools: Bool
     /// 技能列表。启用的每条渲染成 `# <技能名>\n<内容>`。
-    var skills: [Skill]
+    @Default<SkillsDefault> var skills: [Skill]
 
     // MARK: 外观
 
     /// 主题。设置页用 `.preferredColorScheme` 立刻生效。
-    var theme: AppTheme
+    @Default<AppThemeDefault> var theme: AppTheme
     /// 浅色纸感杂志主题（同时联动暗黑策展深色态的暖墨与印章强调色）。
-    var lightPaperTheme: LightPaperTheme
+    @Default<LightPaperThemeDefault> var lightPaperTheme: LightPaperTheme
     /// 正文字号（pt）。灵感页正文与气泡渲染时读它；设置页负责写入和预览。
-    var bodyFontSize: Double
+    @Default<BodyFontSizeDefault> var bodyFontSize: Double
 
     // MARK: 长上下文预算
 
@@ -48,22 +48,54 @@ struct AppSettings: Codable {
 
     /// 上下文窗口大小（token）。默认按 `TokenEstimator.contextWindow(for:)` 的
     /// 估计值；用户改过就以这里的值为准。
-    var contextWindowTokens: Int
+    @DefaultZero var contextWindowTokens: Int
     /// 输入预算（token），出厂 32768。
-    var inputBudgetTokens: Int
+    @Default<InputBudgetDefault> var inputBudgetTokens: Int
     /// 给输出预留的 token。预算 = 窗口 − 预留 − 安全余量。
-    var reservedOutputTokens: Int
+    @Default<ReservedOutputDefault> var reservedOutputTokens: Int
 
     // MARK: 界面
 
     /// 把界面动画限制到 60 帧（省电、降发热）。
-    var limitAnimationFrameRate: Bool
-    var hapticsEnabled: Bool
+    @DefaultFalse var limitAnimationFrameRate: Bool
+    @DefaultTrue var hapticsEnabled: Bool
 
     // MARK: 用量
 
     /// 累计 token 消耗（估算）。
-    var tokenUsageTotal: Int
+    @DefaultZero var tokenUsageTotal: Int
+
+    enum AIFlavorRulesDefault: DefaultValueProvider {
+        static let defaultValue = AppSettings.defaultAIFlavorRules
+    }
+
+    enum ReasoningPolicyDefault: DefaultValueProvider {
+        static let defaultValue: ReasoningContextPolicy = .none
+    }
+
+    enum SkillsDefault: DefaultValueProvider {
+        static var defaultValue: [Skill] { Skill.defaults }
+    }
+
+    enum AppThemeDefault: DefaultValueProvider {
+        static let defaultValue: AppTheme = .system
+    }
+
+    enum LightPaperThemeDefault: DefaultValueProvider {
+        static let defaultValue: LightPaperTheme = .oatPaper
+    }
+
+    enum BodyFontSizeDefault: DefaultValueProvider {
+        static let defaultValue: Double = 17
+    }
+
+    enum InputBudgetDefault: DefaultValueProvider {
+        static let defaultValue = AppSettings.defaultInputBudgetTokens
+    }
+
+    enum ReservedOutputDefault: DefaultValueProvider {
+        static let defaultValue = AppSettings.defaultReservedOutputTokens
+    }
 
     init(
         providers: [ProviderSetting]? = nil,

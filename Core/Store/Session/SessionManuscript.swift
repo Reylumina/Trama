@@ -4,6 +4,18 @@ extension ProjectSession {
 
     // MARK: - 正文
 
+    private func bodyPageIndex(forUTF16Offset offset: Int) -> Int {
+        guard bodyPageCount > 0 else {
+            return max(0, offset / max(1, FileStore.bodyPageSize))
+        }
+        return FileStore.BodyMeta.pageIndex(
+            forUTF16Offset: offset,
+            pageStartOffsets: bodyPageStartOffsets,
+            pageCount: bodyPageCount,
+            pageSize: FileStore.bodyPageSize
+        )
+    }
+
     /// 章节扫描防抖并在后台执行，避免长文敲字时主线程正则卡顿。
     func updateManuscript(_ text: String) {
         let previousText = payload.manuscript
@@ -76,13 +88,12 @@ extension ProjectSession {
             workspaceChanged = true
         }
 
-        let safePageSize = max(1, FileStore.bodyPageSize)
         var updatedNodes = workspace.storyGraph.nodes
         var nodesChanged = false
         for (nodeID, var node) in updatedNodes {
             guard var anchor = node.manuscriptAnchor, anchor.utf16Start > globalPrefix else { continue }
             anchor.utf16Start = shift(anchor.utf16Start)
-            anchor.pageIndex = anchor.utf16Start / safePageSize
+            anchor.pageIndex = bodyPageIndex(forUTF16Offset: anchor.utf16Start)
             node.manuscriptAnchor = anchor
             updatedNodes[nodeID] = node
             nodesChanged = true
@@ -405,7 +416,7 @@ extension ProjectSession {
         guard var workspace = narrativeState else { return }
         workspace.latestStyleLint = nil
         let knownEntities = workspace.currentState().entityPages.values.sorted { $0.id < $1.id }
-        let pageIndex = max(0, range.location / max(1, FileStore.bodyPageSize))
+        let pageIndex = bodyPageIndex(forUTF16Offset: range.location)
         AnchorExtractor.appendPage(
             replacement,
             pageIndex: pageIndex,

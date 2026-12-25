@@ -343,9 +343,11 @@ extension WriterPane {
             forMessageIDs: Set(removedSlice.map(\.id)),
             removedUserContents: removedSlice.filter { $0.role == .user }.map(\.content)
         )
-        store.showToast(restoredInstruction)
-            ? "已回退指令，指令已放回输入框"
-            : "已删除此气泡及后续对话"
+        store.showToast(
+            restoredInstruction
+                ? "已回退指令，指令已放回输入框"
+                : "已删除此气泡及后续对话"
+        )
     }
 
     func beginSelection(_ messageID: String) {

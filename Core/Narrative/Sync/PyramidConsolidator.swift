@@ -12,6 +12,7 @@ enum PyramidConsolidator {
         let retainedCount: Int
         let fallbackMaxChars: Int
         let buildMessages: ([String]) -> [LLMMessage]
+        let makePatch: (String, Int) -> NarrativePyramidPatch
 
         func needsRollup(in root: Root) -> Bool {
             root[keyPath: source].count >= threshold
@@ -49,7 +50,13 @@ enum PyramidConsolidator {
         threshold: NarrativeConfig.Pyramid.sceneCardRollupThreshold,
         retainedCount: NarrativeConfig.Pyramid.retainedRecentSceneCards,
         fallbackMaxChars: NarrativeConfig.Pyramid.sceneSummaryMaxChars,
-        buildMessages: { PyramidConsolidator.buildSceneRollupMessages(cards: $0) }
+        buildMessages: { PyramidConsolidator.buildSceneRollupMessages(cards: $0) },
+        makePatch: { summary, consumedCount in
+            NarrativePyramidPatch(
+                addedClosedPlotlines: [summary],
+                consumedRecentSceneCardsCount: consumedCount
+            )
+        }
     )
 
     private static let volumeRule = RollupRule<NarrativePyramid>(
@@ -58,7 +65,13 @@ enum PyramidConsolidator {
         threshold: NarrativeConfig.Pyramid.plotlineRollupThreshold,
         retainedCount: NarrativeConfig.Pyramid.retainedRecentPlotlines,
         fallbackMaxChars: NarrativeConfig.Pyramid.volumeSummaryMaxChars,
-        buildMessages: { PyramidConsolidator.buildVolumeRollupMessages(plotlines: $0) }
+        buildMessages: { PyramidConsolidator.buildVolumeRollupMessages(plotlines: $0) },
+        makePatch: { summary, consumedCount in
+            NarrativePyramidPatch(
+                addedVolumeOneLiners: [summary],
+                consumedClosedPlotlinesCount: consumedCount
+            )
+        }
     )
 
     private static let rollupRules: [RollupRule<NarrativePyramid>] = [
@@ -173,12 +186,15 @@ extension PyramidConsolidator {
             fallbackMaxChars: rule.fallbackMaxChars,
             context: context
         )
-        guard !Task.isCancelled, var latest = session.narrativeState else { return }
+        let cleanSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !Task.isCancelled, !cleanSummary.isEmpty, var latest = session.narrativeState else { return }
         let currentPrefix = Array(latest.pyramid[keyPath: rule.source].prefix(items.count))
         guard currentPrefix == items else { return }
 
-        rule.apply(summary: summary, consumedCount: items.count, to: &latest.pyramid)
-        session.noteNarrativeStateUpdated(latest)
+        let patch = rule.makePatch(cleanSummary, items.count)
+        if (try? latest.amendHeadLedger(PlotNodeDelta(pyramidPatch: patch))) != nil {
+            session.noteNarrativeStateUpdated(latest)
+        }
     }
 
     private static func rollupSummary(

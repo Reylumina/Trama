@@ -262,7 +262,12 @@ final class ProjectSession: WindowedManuscriptSession {
     }
 
     /// 两段正文从哪一页开始不同；只在后台写盘时调用。
-    private nonisolated static func changedPageIndex(previous: String?, current: String) -> Int {
+    private nonisolated static func changedPageIndex(
+        previous: String?,
+        current: String,
+        pageStartOffsets: [Int],
+        pageCount: Int
+    ) -> Int {
         guard let previous else { return 0 }
         let old = previous as NSString
         let new = current as NSString
@@ -274,7 +279,27 @@ final class ProjectSession: WindowedManuscriptSession {
         if index < shared {
             index = UTF16Boundary.alignBackward(index, in: new)
         }
-        return index / FileStore.bodyPageSize
+        return pageIndex(
+            forUTF16Offset: index,
+            pageStartOffsets: pageStartOffsets,
+            pageCount: pageCount
+        )
+    }
+
+    private nonisolated static func pageIndex(
+        forUTF16Offset offset: Int,
+        pageStartOffsets: [Int],
+        pageCount: Int
+    ) -> Int {
+        guard pageCount > 0, pageStartOffsets.count == pageCount else {
+            return max(0, offset / max(1, FileStore.bodyPageSize))
+        }
+        return FileStore.BodyMeta.pageIndex(
+            forUTF16Offset: offset,
+            pageStartOffsets: pageStartOffsets,
+            pageCount: pageCount,
+            pageSize: FileStore.bodyPageSize
+        )
     }
 
     private func flushSave(bypassQuiesce: Bool = false) {
@@ -314,6 +339,8 @@ final class ProjectSession: WindowedManuscriptSession {
         let hasPersistedBodyPages = bodyPageCount > 0 || lastSavedManuscript != nil
         let store = self.store
         let previousManuscript = lastSavedManuscript
+        let previousPageStartOffsets = bodyPageStartOffsets
+        let previousPageCount = bodyPageCount
         // 先保留 dirty，等编码真正结束再清；期间界面显示“保存中”是对的。
         Task.detached(priority: .utility) { [weak self] in
             let writeResult = Self.performDiskWrite(
@@ -324,6 +351,8 @@ final class ProjectSession: WindowedManuscriptSession {
                 windowSnapshot: windowSnapshot,
                 bodySnapshot: bodySnapshot,
                 previousManuscript: previousManuscript,
+                previousPageStartOffsets: previousPageStartOffsets,
+                previousPageCount: previousPageCount,
                 hasPersistedBodyPages: hasPersistedBodyPages
             )
             await MainActor.run {
@@ -363,6 +392,8 @@ final class ProjectSession: WindowedManuscriptSession {
         windowSnapshot: WindowedEditorState?,
         bodySnapshot: String?,
         previousManuscript: String?,
+        previousPageStartOffsets: [Int],
+        previousPageCount: Int,
         hasPersistedBodyPages: Bool
     ) -> FlushWriteResult {
         var projectSnapshot = baseProject
@@ -386,7 +417,9 @@ final class ProjectSession: WindowedManuscriptSession {
             chapters: payloadSnapshot.chapters,
             windowSnapshot: windowSnapshot,
             bodySnapshot: bodySnapshot,
-            previousManuscript: previousManuscript
+            previousManuscript: previousManuscript,
+            previousPageStartOffsets: previousPageStartOffsets,
+            previousPageCount: previousPageCount
         )
         result.savedBody = bodyWrite.saved
         result.savedMeta = bodyWrite.meta
@@ -435,7 +468,9 @@ final class ProjectSession: WindowedManuscriptSession {
         chapters: [Chapter],
         windowSnapshot: WindowedEditorState?,
         bodySnapshot: String?,
-        previousManuscript: String?
+        previousManuscript: String?,
+        previousPageStartOffsets: [Int],
+        previousPageCount: Int
     ) -> BodyWriteOutcome {
         var outcome = BodyWriteOutcome()
         do {
@@ -455,7 +490,9 @@ final class ProjectSession: WindowedManuscriptSession {
                     projectID: projectID,
                     changedFromPage: changedPageIndex(
                         previous: previousManuscript,
-                        current: bodySnapshot
+                        current: bodySnapshot,
+                        pageStartOffsets: previousPageStartOffsets,
+                        pageCount: previousPageCount
                     )
                 )
             } else {

@@ -173,6 +173,20 @@ extension ManuscriptRecallIndex {
         let cooccurrenceTerms: [String]
     }
 
+    private static let quotePhraseRegexes: [NSRegularExpression] = [
+        "“([^”]{1,60})”",
+        "‘([^’]{1,60})’",
+        "「([^」]{1,60})」",
+        "『([^』]{1,60})』",
+        "《([^》]{1,60})》",
+        "〈([^〉]{1,60})〉",
+        "【([^】]{1,60})】",
+        "\\[([^\\[\\]]{1,60})\\]",
+        "［([^［］]{1,60})］",
+        "\"([^\"]{1,60})\"",
+        "'([^']{1,60})'",
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
     private static func recallSignals(in query: String) -> RecallSignals {
         var phrases: [String] = []
         var seen = Set<String>()
@@ -200,21 +214,7 @@ extension ManuscriptRecallIndex {
 
         let ns = query as NSString
         let fullRange = NSRange(location: 0, length: ns.length)
-        let patterns = [
-            "“([^”]{1,60})”",
-            "‘([^’]{1,60})’",
-            "「([^」]{1,60})」",
-            "『([^』]{1,60})』",
-            "《([^》]{1,60})》",
-            "〈([^〉]{1,60})〉",
-            "【([^】]{1,60})】",
-            "\\[([^\\[\\]]{1,60})\\]",
-            "［([^［］]{1,60})］",
-            "\"([^\"]{1,60})\"",
-            "'([^']{1,60})'",
-        ]
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+        for regex in Self.quotePhraseRegexes {
             for match in regex.matches(in: query, range: fullRange) where match.numberOfRanges > 1 {
                 let captured = ns.substring(with: match.range(at: 1))
                 appendPhrase(captured)

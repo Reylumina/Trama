@@ -2,8 +2,8 @@
 
 [![Platform](https://img.shields.io/badge/Platform-iOS_18.0%2B-black?style=flat-square&logo=apple)](https://developer.apple.com/ios/)
 [![Swift](https://img.shields.io/badge/Swift-5.10%2B-F05138?style=flat-square&logo=swift&logoColor=white)](https://swift.org)
-[![iOS Build](https://github.com/Reylumina/Trama/actions/workflows/ios.yml/badge.svg)](https://github.com/Reylumina/Trama/actions/workflows/ios.yml)
-[![Muse iOS Build](https://github.com/Reylumina/Trama/actions/workflows/muse-ios.yml/badge.svg)](https://github.com/Reylumina/Trama/actions/workflows/muse-ios.yml)
+[![CI](https://github.com/Reylumina/Trama/actions/workflows/ci.yml/badge.svg)](https://github.com/Reylumina/Trama/actions/workflows/ci.yml)
+[![Release Unsigned IPA](https://github.com/Reylumina/Trama/actions/workflows/release-ipa.yml/badge.svg)](https://github.com/Reylumina/Trama/actions/workflows/release-ipa.yml)
 
 **Trama** 是一款原生 iOS 长篇小说写作应用，核心包含叙事档案、端侧多字段检索与三层缓存上下文编排。仓库的 `Muse/` 目录同时维护面向短篇创作的独立应用 **[Muse](Muse/README.md)**，专注灵感对话、正文召回与纯正文阅读。
 
@@ -66,7 +66,7 @@
 ## 5. 项目结构
 
 ```text
-.github/workflows/ ios.yml（Trama 构建）、muse-ios.yml（Muse 构建）
+.github/workflows/ ci.yml（模拟器编译与 SelfCheck）、release-ipa.yml（未签名 IPA 打包）
 assets/            架构图 SVG
 App/               应用入口、根导航与署名
 SelfCheck/         运行时自检（仅 Debug）
@@ -105,7 +105,7 @@ Info.plist
   xcodebuild -project Muse/Muse.xcodeproj -scheme Muse \
     -destination 'generic/platform=iOS Simulator' build
   ```
-- **未签名安装包**：`.github/workflows/ios.yml` 构建 `Trama-unsigned.ipa`，`.github/workflows/muse-ios.yml` 构建 `Muse-unsigned.ipa`，可通过 AltStore、SideStore、Sideloadly 或 TrollStore 安装。
+- **未签名安装包**：`.github/workflows/release-ipa.yml`（按 `target` 选择 `all` / `trama` / `muse`）构建 `Trama-unsigned.ipa` 与 `Muse-unsigned.ipa`，可通过 AltStore、SideStore、Sideloadly 或 TrollStore 安装。
 
 ---
 

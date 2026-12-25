@@ -24,8 +24,12 @@ struct AppToast: Equatable {
     }
 }
 
-extension AppToast: ExpressibleByStringLiteral {
+extension AppToast: ExpressibleByStringInterpolation {
     init(stringLiteral value: String) {
         self.init(message: value)
+    }
+
+    init(stringInterpolation: DefaultStringInterpolation) {
+        self.init(message: String(stringInterpolation: stringInterpolation))
     }
 }

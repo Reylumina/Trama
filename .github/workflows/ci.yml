@@ -1,0 +1,83 @@
+name: CI
+run-name: "CI #${{ github.run_number }}"
+
+# 每次推送 main 与 PR 自动执行：Trama 与 Muse 模拟器完整编译与 -runSelfCheck 断言。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-selfcheck:
+    name: Build & SelfCheck (${{ matrix.name }})
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Trama
+            project: Trama.xcodeproj
+            scheme: Trama
+            app-name: Trama.app
+            bundle-id: com.reylumina.trama
+            pass-marker: "=== ALL PASS ==="
+          - name: Muse
+            project: Muse/Muse.xcodeproj
+            scheme: Muse
+            app-name: Muse.app
+            bundle-id: com.muse.app
+            pass-marker: "[SELF CHECK] ALL PASS"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build simulator app
+        id: sim
+        uses: ./.github/actions/sim-build
+        with:
+          project: ${{ matrix.project }}
+          scheme: ${{ matrix.scheme }}
+          app-name: ${{ matrix.app-name }}
+
+      - name: Run SelfCheck on simulator
+        run: |
+          set -euo pipefail
+          LOG="$RUNNER_TEMP/${{ matrix.name }}-selfcheck.log"
+          xcrun simctl install "${{ steps.sim.outputs.device }}" "${{ steps.sim.outputs.app-path }}"
+          set +e
+          xcrun simctl launch --console-pty \
+            "${{ steps.sim.outputs.device }}" \
+            "${{ matrix.bundle-id }}" \
+            -runSelfCheck 2>&1 | tee "$LOG"
+          LAUNCH_EXIT=${PIPESTATUS[0]}
+          set -e
+          if [ "$LAUNCH_EXIT" -ne 0 ]; then
+            echo "SelfCheck exited with code $LAUNCH_EXIT" >&2
+            exit "$LAUNCH_EXIT"
+          fi
+          if ! grep -Fq "${{ matrix.pass-marker }}" "$LOG"; then
+            echo "SelfCheck output missing pass marker: ${{ matrix.pass-marker }}" >&2
+            exit 1
+          fi
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}-ci-logs
+          path: |
+            ${{ runner.temp }}/${{ matrix.name }}-selfcheck.log
+            ${{ runner.temp }}/DerivedData/Logs/Build
+          if-no-files-found: ignore
+          retention-days: 7

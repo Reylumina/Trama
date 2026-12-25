@@ -263,45 +263,49 @@ enum MuseRecallTools {
 
     // MARK: - 参数与文本边界
 
-    private static func parseArguments(_ raw: String) -> [String: Any] {
-        guard let data = raw.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data),
-              let dict = object as? [String: Any]
-        else { return [:] }
-        return dict
+    private static func parseArguments(_ raw: String) -> JSONValue? {
+        JSONValue.parse(raw)
     }
 
-    private static func stringArgument(_ args: [String: Any], keys: [String]) -> String {
+    private static func stringArgument(_ args: JSONValue?, keys: [String]) -> String {
         for key in keys {
-            if let value = args[key] as? String { return value }
+            guard let raw = args?[key]?.stringValue else { continue }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
         }
         return ""
     }
 
-    private static func intArgument(_ args: [String: Any], keys: [String]) -> Int? {
+    private static func intArgument(_ args: JSONValue?, keys: [String]) -> Int? {
         for key in keys {
-            guard let raw = args[key] else { continue }
-            if let number = raw as? NSNumber { return number.intValue }
-            if let value = raw as? Int { return value }
-            if let text = raw as? String, let value = Int(text) { return value }
+            guard let value = args?[key] else { continue }
+            if let intValue = value.intValue { return intValue }
+            if let doubleValue = value.doubleValue,
+               doubleValue.isFinite,
+               doubleValue >= Double(Int.min),
+               doubleValue < Double(Int.max) {
+                return Int(doubleValue)
+            }
+            if let text = value.stringValue,
+               let intValue = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                return intValue
+            }
         }
         return nil
     }
 
-    private static func boolArgument(_ args: [String: Any], keys: [String]) -> Bool? {
+    private static func boolArgument(_ args: JSONValue?, keys: [String]) -> Bool? {
         for key in keys {
-            guard let raw = args[key] else { continue }
-            if let value = raw as? Bool { return value }
-            if let number = raw as? NSNumber { return number.boolValue }
-            if let text = raw as? String {
-                switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-                case "true", "1", "yes", "是":
-                    return true
-                case "false", "0", "no", "否":
-                    return false
-                default:
-                    continue
-                }
+            guard let value = args?[key] else { continue }
+            if let boolValue = value.boolValue { return boolValue }
+            guard let text = value.stringValue else { continue }
+            switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "1", "yes", "是":
+                return true
+            case "false", "0", "no", "否":
+                return false
+            default:
+                continue
             }
         }
         return nil

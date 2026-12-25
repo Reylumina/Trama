@@ -272,9 +272,11 @@ extension WriterPane {
             restoredInstruction = true
         }
         session.rollbackToMessage(messages[cutIndex].id)
-        store.showToast(restoredInstruction)
-            ? "已回退指令，指令已放回输入框"
-            : "已删除此气泡及后续对话"
+        store.showToast(
+            restoredInstruction
+                ? "已回退指令，指令已放回输入框"
+                : "已删除此气泡及后续对话"
+        )
     }
 
     func beginSelection(_ messageID: String) {
