@@ -10,7 +10,7 @@ extension ManuscriptSyncEngine {
         metrics: inout ChunkSyncMetrics,
         session: ProjectSession,
         context: WorldRequestContext,
-        onProgress: (@MainActor (ManuscriptSyncProgress) -> Void)?
+        onProgress: (@MainActor @Sendable (ManuscriptSyncProgress) -> Void)?
     ) async -> ManuscriptSyncResult {
         if !metrics.newlyCreatedEntityIDs.isEmpty {
             onProgress?(

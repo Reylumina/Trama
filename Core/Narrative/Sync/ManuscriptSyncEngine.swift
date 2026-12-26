@@ -144,7 +144,7 @@ enum ManuscriptSyncEngine {
         store: AppStore,
         rescanFromStart: Bool = false,
         targetChunkUTF16: Int = 3_500,
-        onProgress: (@MainActor (ManuscriptSyncProgress) -> Void)? = nil
+        onProgress: (@MainActor @Sendable (ManuscriptSyncProgress) -> Void)? = nil
     ) async throws -> ManuscriptSyncResult {
         let context = try WorldRequestContext.makeForNarrativeSync(store: store)
 
@@ -226,7 +226,7 @@ enum ManuscriptSyncEngine {
         context: WorldRequestContext,
         rescanFromStart: Bool,
         targetChunkUTF16: Int,
-        onProgress: (@MainActor (ManuscriptSyncProgress) -> Void)?
+        onProgress: (@MainActor @Sendable (ManuscriptSyncProgress) -> Void)?
     ) async throws -> ManuscriptSyncResult {
         var workspace = session.ensureNarrativeState()
         if rescanFromStart {
@@ -288,7 +288,7 @@ enum ManuscriptSyncEngine {
         context: WorldRequestContext,
         pageSize: Int,
         metrics: inout ChunkSyncMetrics,
-        onProgress: (@MainActor (ManuscriptSyncProgress) -> Void)?
+        onProgress: (@MainActor @Sendable (ManuscriptSyncProgress) -> Void)?
     ) async throws {
         let nodeID = "sync_\(UUID().uuidString)"
         let pageIndex = max(0, chunk.utf16Start / pageSize)

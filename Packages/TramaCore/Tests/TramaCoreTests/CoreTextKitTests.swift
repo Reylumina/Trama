@@ -1,21 +1,21 @@
 import CoreTextKit
 import Foundation
-import XCTest
+import Testing
 
-final class CoreTextKitTests: XCTestCase {
+@Suite("CoreTextKit")
+struct CoreTextKitTests {
 
-    func testUTF16BoundarySurrogateAndTail() {
+    @Test func utf16BoundarySurrogateAndTail() {
         let emoji = "甲😀乙"
         let ns = NSString(string: emoji)
-        // '甲'(1) + '😀'(2) + '乙'(1) = 4 UTF-16 code units
-        XCTAssertEqual(ns.length, 4)
-        XCTAssertEqual(UTF16Boundary.alignBackward(2, in: ns), 1)
-        XCTAssertEqual(UTF16Boundary.alignForward(2, in: ns), 3)
-        XCTAssertEqual(UTF16Boundary.alignEndExcludingDanglingLead(2, in: ns), 1)
-        XCTAssertEqual(UTF16Boundary.codePointTail("甲乙丙丁戊", limit: 3), "丙丁戊")
+        #expect(ns.length == 4)
+        #expect(UTF16Boundary.alignBackward(2, in: ns) == 1)
+        #expect(UTF16Boundary.alignForward(2, in: ns) == 3)
+        #expect(UTF16Boundary.alignEndExcludingDanglingLead(2, in: ns) == 1)
+        #expect(UTF16Boundary.codePointTail("甲乙丙丁戊", limit: 3) == "丙丁戊")
     }
 
-    func testChapterScannerAndBodyBlocks() {
+    @Test func chapterScannerAndBodyBlocks() {
         let manuscript = """
         第一章 雨夜车站
 
@@ -26,16 +26,16 @@ final class CoreTextKitTests: XCTestCase {
         钟楼的指针停在午夜前五分。
         """
         let chapters = ChapterScanner.scan(manuscript)
-        XCTAssertEqual(chapters.map(\.title), ["第一章 雨夜车站", "Chapter 2 The Clocktower"])
+        #expect(chapters.map(\.title) == ["第一章 雨夜车站", "Chapter 2 The Clocktower"])
 
         let blocks = BodyBlockIndex.blocks(from: manuscript)
-        XCTAssertEqual(blocks.count, 4)
+        #expect(blocks.count == 4)
         let ns = NSString(string: manuscript)
-        XCTAssertEqual(ns.substring(with: blocks[0].range), "第一章 雨夜车站")
-        XCTAssertEqual(ns.substring(with: blocks[3].range), "钟楼的指针停在午夜前五分。")
+        #expect(ns.substring(with: blocks[0].range) == "第一章 雨夜车站")
+        #expect(ns.substring(with: blocks[3].range) == "钟楼的指针停在午夜前五分。")
     }
 
-    func testBM25FEngineRanksFieldWeightHigher() {
+    @Test func bm25fEngineRanksFieldWeightHigher() {
         let specs = [
             BM25FEngine.FieldSpec(name: "title", weight: 3.0, b: 0.35),
             BM25FEngine.FieldSpec(name: "body", weight: 1.0, b: 0.75),
@@ -51,29 +51,29 @@ final class CoreTextKitTests: XCTestCase {
             minScore: 0.01,
             limit: 2
         )
-        XCTAssertEqual(hits.first?.id, "titleHit")
+        #expect(hits.first?.id == "titleHit")
     }
 
-    func testNarrativeTextUtilitiesDeduplicationAndTrimming() {
+    @Test func narrativeTextUtilitiesDeduplicationAndTrimming() {
         let merged = NarrativeTextUtilities.appendUniqueSentences(
             "林渊站在旧钟楼下。雨水打湿了风衣。",
             "雨水打湿了风衣！他握紧铜钥匙。",
             separator: ""
         )
-        XCTAssertEqual(merged, "林渊站在旧钟楼下。雨水打湿了风衣。\n他握紧铜钥匙。")
+        #expect(merged == "林渊站在旧钟楼下。雨水打湿了风衣。\n他握紧铜钥匙。")
 
         let trimmed = NarrativeTextUtilities.trimToSentenceBoundary(
             "林渊站在旧钟楼下。雨水打湿了风衣。他握紧铜钥匙。",
             maxLength: 18
         )
-        XCTAssertEqual(trimmed, "林渊站在旧钟楼下。雨水打湿了风衣。")
+        #expect(trimmed == "林渊站在旧钟楼下。雨水打湿了风衣。")
     }
 
-    func testPromptTemplateSinglePassAvoidsDoubleSubstitution() {
+    @Test func promptTemplateSinglePassAvoidsDoubleSubstitution() {
         let rendered = PromptTemplate.render(
             "A={{a}} B={{b}}",
             ["a": "{{b}}", "b": "REAL"]
         )
-        XCTAssertEqual(rendered, "A={{b}} B=REAL")
+        #expect(rendered == "A={{b}} B=REAL")
     }
 }

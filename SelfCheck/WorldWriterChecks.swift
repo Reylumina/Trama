@@ -244,7 +244,6 @@ extension SelfCheck {
         }
 
         runContextEngineChecks()
-        runLLMProtocolChecks()
         runNarrativeChecks()
 
         // 提示词回看：大型快照按 token 总量控制，小型快照仍保留 30 条上限

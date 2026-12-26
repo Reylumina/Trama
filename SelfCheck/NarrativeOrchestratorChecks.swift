@@ -125,23 +125,22 @@ extension SelfCheck {
             let idxInstr = noToolsMerged.range(of: instruction)?.lowerBound
             let sceneCardCount = noToolsMerged.components(separatedBy: "林昭茶楼试探沈清秋").count - 1
 
-            try expect(
-                !noToolsMerged.contains("【全书实体与伏笔索引目录")
-                    && !noToolsMerged.contains(lin.id)
-                    && !noToolsMerged.contains("location=")
-                    && noToolsMerged.contains("位置：茶室")
-                    && noToolsMerged.contains("与沈清秋关系：高度警惕")
-                    && sceneCardCount == 1
-                    && !noToolsMerged.contains("性格与背景：\(longSummary)")
-                    && noToolsMerged.contains("核心性格冷静克制")
-                    && noToolsMerged.contains("屏息躲在茶楼暗格后")
-                    && idxPrefetch != nil && idxStyle != nil && idxBody != nil && idxBeat != nil && idxInstr != nil
-                    && idxPrefetch! < idxStyle!
-                    && idxStyle! < idxBody!
-                    && idxBody! < idxBeat!
-                    && idxBeat! < idxInstr!,
-                "无工具模式应移除工具目录与机器 ID、汉化事实键、去重场景卡，并将参考资料前置、待写目标置后紧贴指令"
-            )
+            try expect(!noToolsMerged.contains("【全书实体与伏笔索引目录"), "无工具模式应移除工具目录")
+            try expect(!noToolsMerged.contains(lin.id), "无工具模式应移除内部实体 ID")
+            try expect(!noToolsMerged.contains("location="), "无工具模式应汉化事实键 location=")
+            try expect(noToolsMerged.contains("位置：茶室"), "无工具模式应包含汉化事实「位置：茶室」")
+            try expect(noToolsMerged.contains("与沈清秋关系：高度警惕"), "无工具模式应包含关系事实")
+            try expectEqual(sceneCardCount, 1, "场景卡与因果祖先重复时应去重")
+            try expect(!noToolsMerged.contains("性格与背景：\(longSummary)"), "超长简介应按预算裁剪")
+            try expect(noToolsMerged.contains("核心性格冷静克制"), "裁剪后应保留开头核心性格")
+            try expect(noToolsMerged.contains("屏息躲在茶楼暗格后"), "裁剪后应保留末尾近况")
+            try expect(idxPrefetch != nil && idxStyle != nil && idxBody != nil && idxBeat != nil && idxInstr != nil, "提示词各关键块应全部存在")
+            if let idxPrefetch, let idxStyle, let idxBody, let idxBeat, let idxInstr {
+                try expect(idxPrefetch < idxStyle, "预检块应在文风块之前")
+                try expect(idxStyle < idxBody, "文风块应在正文块之前")
+                try expect(idxBody < idxBeat, "正文块应在待写目标之前")
+                try expect(idxBeat < idxInstr, "待写目标应紧贴指令之前")
+            }
 
             let withToolsPrompt = ContextOrchestrator.compose(
                 workspace: ws,
@@ -263,7 +262,6 @@ extension SelfCheck {
             repeatedLines.append("尾声：林昭终于找到半截青铜令牌。")
             let pageOne = repeatedLines.joined(separator: "\n")
             let futurePage = "未来章节：林昭飞升仙界。"
-            let fullBody = pageOne + "\n" + futurePage
             let sameLoc = EntityPage(id: "loc_tea", kind: .location, name: "听雨阁（南区）", identity: "隐秘茶肆", updatedAt: t0)
             let sameLore = EntityPage(id: "lore_tea", kind: .lore, name: "听雨阁", aliases: ["茶肆旧盟"], identity: "江湖情报组织", updatedAt: t0.addingTimeInterval(10))
             let toolState = NarrativeSnapshot(
@@ -308,19 +306,16 @@ extension SelfCheck {
                 call: LLMToolCall(id: "tc4", functionName: NarrativeReadTools.readEntityPageName, arguments: #"{"entity_id":"旧契失窃案"}"#),
                 context: toolCtx
             )
-            try expect(
-                freqGrep.output.contains("共命中 13 处")
-                    && freqGrep.output.contains("第1页开端")
-                    && freqGrep.output.contains("青铜令牌")
-                    && !freqGrep.output.contains("仙界")
-                    && invalidRegexGrep.output.contains("语法无效")
-                    && multiTermGrep.output.contains("BM25相关段落")
-                    && multiTermGrep.output.contains("青铜令牌")
-                    && fuzzyEntityRead.output.contains("江湖情报组织")
-                    && fuzzyEntityRead.output.contains("隐秘茶肆")
-                    && eventFallbackRead.output.contains("旧契失窃案"),
-                "只读工具应汇报命中总数并支持早晚分布采样、显式正则错误、多词降级 BM25、模糊/同名异类档案合并及事件伏笔兜底"
-            )
+            try expect(freqGrep.output.contains("共命中 13 处"), "freqGrep 应汇报共命中 13 处")
+            try expect(freqGrep.output.contains("第1页开端"), "freqGrep 应覆盖早段开端")
+            try expect(freqGrep.output.contains("青铜令牌"), "freqGrep 应覆盖尾段青铜令牌")
+            try expect(!freqGrep.output.contains("仙界"), "freqGrep 严守因果截断")
+            try expect(invalidRegexGrep.output.contains("语法无效"), "无效正则应返回显式错误")
+            try expect(multiTermGrep.output.contains("BM25相关段落"), "多词检索应降级 BM25")
+            try expect(multiTermGrep.output.contains("青铜令牌"), "BM25 降级应命中青铜令牌")
+            try expect(fuzzyEntityRead.output.contains("江湖情报组织"), "同名异类实体应包含 lore 档案")
+            try expect(fuzzyEntityRead.output.contains("隐秘茶肆"), "同名异类实体应包含 location 档案")
+            try expect(eventFallbackRead.output.contains("旧契失窃案"), "实体未命中时应兜底返回事件")
 
             let segmentedWords = ManuscriptIndex.tokenize("林昭在城隍庙找到青铜令牌")
             let segmentedSentences = EntityResolver.splitSentences("核心性格冷静。他低声道：“你敢么？”说罢起身离开。")

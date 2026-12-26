@@ -253,7 +253,7 @@ extension SelfCheck {
                     )
                 ]
             )
-            var graph = StoryGraph.makeInitial(rootID: "root", initialDelta: rootDelta, now: t0)
+            let graph = StoryGraph.makeInitial(rootID: "root", initialDelta: rootDelta, now: t0)
 
             let centroid = CorpusEntry(
                 id: "ex_centroid",
@@ -389,7 +389,7 @@ extension SelfCheck {
         // 验证三项只读工具执行器与无工具渠道 BM25 降级预补检，以及 WriterPromptBuilder 入口路由。
         check("narrative.readOnlyToolsAndFallback") {
             let page0 = "第一章 雨港\n栈桥下栓着一艘黑漆铁锚，锚爪刻着三道云纹。\n沈默记下了暗纹位置。"
-            let currentSeg = "\n第五章 夜谈\n林昭问起港口旧事。"
+            let currentSeg = "\n第五章 夜谈\n林昭问起港口旧事。" + String(repeating: "夜色压在港湾水面上，潮声一下一下拍打着旧石堤。", count: 14)
             let spoilerSeg = "\n第十章剧透\n那只黑漆铁锚其实是皇室沉银信物。"
             let fullBody = page0 + currentSeg + spoilerSeg
             let cutoff = (page0 + currentSeg as NSString).length
@@ -482,13 +482,10 @@ extension SelfCheck {
                 )
             )
             let mergedFallbackText = preparedFallback.messages.map(\.content).joined(separator: "\n")
-            try expect(
-                preparedFallback.tools.isEmpty
-                    && preparedFallback.sourceIds.contains("narrative:fallback-bm25")
-                    && mergedFallbackText.contains("三道云纹")
-                    && !mergedFallbackText.contains("沉银信物"),
-                "OpenCode 网关应自动关闭工具声明、启用本地 BM25 回填且严守因果截断"
-            )
+            try expect(preparedFallback.tools.isEmpty, "OpenCode 网关应自动关闭工具声明")
+            try expect(preparedFallback.sourceIds.contains("narrative:fallback-bm25"), "应启用本地 BM25 回填来源")
+            try expect(mergedFallbackText.contains("三道云纹"), "本地 BM25 回填应命中早期正文细节")
+            try expect(!mergedFallbackText.contains("沉银信物"), "本地 BM25 回填不得泄露未来剧透")
             return "三项只读工具 + 无工具网关自动退化本地 BM25 ok"
         }
 
@@ -558,10 +555,20 @@ extension SelfCheck {
             try files.saveBody(initialPage0, chapters: [], projectID: project.id)
 
             let session = store.openSession(for: project)
+            let linEntity = EntityPage(id: "c_lin", kind: .character, name: "林昭", identity: "守码头人")
             _ = try session.commitNarrativeDelta(
-                PlotNodeDelta(entityPageUpserts: [EntityPage(id: "c_lin", kind: .character, name: "林昭", identity: "守码头人")]),
+                PlotNodeDelta(entityPageUpserts: [linEntity]),
                 summary: "初始化人物"
             )
+            var seeded = session.ensureNarrativeState()
+            AnchorExtractor.appendPage(
+                initialPage0,
+                pageIndex: 0,
+                baseUTF16Offset: 0,
+                knownEntities: [linEntity],
+                to: &seeded.anchorIndex
+            )
+            session.noteNarrativeStateUpdated(seeded, persistSynchronously: true)
             let baseline = session.ensureNarrativeState()
             let baselineNodeCount = baseline.storyGraph.nodes.count
             let baselineHead = baseline.storyGraph.headNodeID
@@ -587,13 +594,10 @@ extension SelfCheck {
 
             let committedWS = session.narrativeState
             let anchorEntities = committedWS?.anchorIndex.anchors.compactMap(\.canonicalEntityID) ?? []
-            try expect(
-                committedWS?.storyGraph.nodes.count == baselineNodeCount + 1
-                    && committedWS?.storyGraph.headNodeID == commitReceipt.committedNodeID
-                    && anchorEntities.count >= 2
-                    && (committedWS?.latestStyleLint?.flaggedSpans.isEmpty == false),
-                "采纳提交后应追加剧情节点、保留同页既有机械锚点并记录旁白文风体检结果"
-            )
+            try expectEqual(committedWS?.storyGraph.nodes.count, baselineNodeCount + 1, "采纳提交后应追加剧情节点")
+            try expectEqual(committedWS?.storyGraph.headNodeID, commitReceipt.committedNodeID, "headNodeID 应指向新提交节点")
+            try expect(anchorEntities.count >= 2, "应保留同页既有机械锚点并追加新锚点 (actual=\(anchorEntities.count))")
+            try expect(committedWS?.latestStyleLint?.flaggedSpans.isEmpty == false, "应记录旁白文风体检结果")
 
             if case .loaded(let reloaded) = files.narrative.loadWorkspaceState(projectID: project.id) {
                 try expect(

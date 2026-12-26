@@ -592,21 +592,18 @@ extension SelfCheck {
             )
             let shenCreated = parsed1.delta.entityPageUpserts.first { $0.name == "沈清秋" }
             let chenMerged = parsed1.delta.entityPageUpserts.first { $0.id == chenOld.id }
-            try expect(
-                shenCreated != nil
-                    && !(shenCreated?.aliases.contains("黑衣人") ?? true)
-                    && chenMerged != nil
-                    && (chenMerged?.aliases.contains("陈远山") ?? false)
-                    && parsed1.delta.entityPageUpserts.count == 2
-                    && !parsed1.delta.entityPageUpserts.contains(where: { $0.name == "黑衣人" })
-                    && parsed1.delta.factEvents.count == 2
-                    && parsed1.delta.factEvents.contains(where: { $0.entityID == lin.id && $0.value == "已转交铜牌" })
-                    && parsed1.delta.factEvents.contains(where: { $0.entityID == shenCreated?.id && $0.value == "取得铜牌" })
-                    && parsed1.delta.epistemicBeliefs.first?.characterID == shenCreated?.id
-                    && parsed1.delta.episodicEvents.first?.id == ongoingEvent.id
-                    && parsed1.delta.episodicEvents.first?.participantEntityIDs == [lin.id, shenCreated?.id ?? ""],
-                "短编号与 NEW: 应正确映射且不产生幽灵卡，反向别名应回填原卡，泛称不得建卡或入别名，带引号引用应放行"
-            )
+            try expect(shenCreated != nil, "应新建沈清秋实体")
+            try expect(!(shenCreated?.aliases.contains("黑衣人") ?? true), "泛称黑衣人不得写入别名")
+            try expect(chenMerged != nil, "反向别名老陈应命中已有实体 chenOld")
+            try expect(chenMerged?.aliases.contains("陈远山") ?? false, "反向别名应回填陈远山")
+            try expectEqual(parsed1.delta.entityPageUpserts.count, 2, "应只产生沈清秋与老陈两条 upsert")
+            try expect(!parsed1.delta.entityPageUpserts.contains(where: { $0.name == "黑衣人" }), "泛称黑衣人不得建卡")
+            try expectEqual(parsed1.delta.factEvents.count, 2, "幽灵实体事实应被过滤")
+            try expect(parsed1.delta.factEvents.contains(where: { $0.entityID == lin.id && $0.value == "已转交铜牌" }), "带引号引用事实应放行")
+            try expect(parsed1.delta.factEvents.contains(where: { $0.entityID == shenCreated?.id && $0.value == "取得铜牌" }), "NEW: 映射事实应落到沈清秋")
+            try expectEqual(parsed1.delta.epistemicBeliefs.first?.characterID, shenCreated?.id, "认知应映射到沈清秋")
+            try expectEqual(parsed1.delta.episodicEvents.first?.id, ongoingEvent.id, "事件应匹配已有 ID")
+            try expectEqual(parsed1.delta.episodicEvents.first?.participantEntityIDs, [lin.id, shenCreated?.id ?? ""], "事件参与者应完成短编号与 NEW: 映射")
 
             // 2. 归约器孤儿防线与事件因果追加不覆盖
             var state = NarrativeSnapshot(

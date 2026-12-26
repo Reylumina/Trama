@@ -392,7 +392,7 @@ final class NarrativeCoordinator {
             preservedStyle: StyleDistillation(),
             hasLiveLedgers: true
         )
-        try? workspace.synchronizeMaterializedHead()
+        _ = try? workspace.synchronizeMaterializedHead()
         return workspace
     }
 

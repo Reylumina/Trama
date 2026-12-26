@@ -5,14 +5,7 @@ import CoreModelKit
 import CoreTextKit
 import Foundation
 
-/// 运行时自检。
-///
-/// 通过启动参数 `-runSelfCheck` 触发，执行完成后将结果输出至标准输出并退出。
-/// CI 的 `xcrun simctl launch --console-pty` 会把输出抓下来，所以这是
-/// **「业务逻辑实际执行」**的验证，而非仅验证「可编译」。
-///
-/// 仅测试纯业务逻辑，不依赖网络与用户数据，覆盖静态检查无法验证的运行时行为。
-/// 提示词块顺序、token 估算数值、预算推导、JSON 存档往返。
+/// 运行时自检入口：通过 `-runSelfCheck` 启动参数执行纯业务逻辑断言并输出 PASS/FAIL。
 enum SelfCheck {
 
     static var isRequested: Bool {
@@ -41,19 +34,30 @@ enum SelfCheck {
 
     static func expect(
         _ condition: Bool,
-        _ message: @autoclosure () -> String
+        _ message: @autoclosure () -> String,
+        file: StaticString = #fileID,
+        line: UInt = #line
     ) throws {
-        if !condition { throw Failure(message: message()) }
+        if !condition { throw Failure(message: "[\(file):\(line)] \(message())") }
+    }
+
+    static func expectEqual<T: Equatable>(
+        _ actual: T,
+        _ expected: T,
+        _ message: @autoclosure () -> String = "",
+        file: StaticString = #fileID,
+        line: UInt = #line
+    ) throws {
+        guard actual != expected else { return }
+        let label = message()
+        let prefix = label.isEmpty ? "" : "\(label) — "
+        throw Failure(message: "[\(file):\(line)] \(prefix)actual=\(String(describing: actual)) expected=\(String(describing: expected))")
     }
 
     /// 异步自检的结果。只在主线程读写，`checkAsync` 泵 RunLoop 等它落值。
     private static var asyncResult: Result<String, Error>?
 
-    /// 异步自检：把 body 交给 MainActor 任务后泵主线程，等它真正完成。
-    ///
-    /// `saveNowAndWait()` 要等后台写盘，写盘完成回调又回到 MainActor；同步的
-    /// `check` 为同步方法无法直接 await，若直接阻塞主线程会导致死锁。此处让出主线程调度（RunLoop
-    /// 会处理 MainActor 上的任务），最多等 15 秒。
+    /// 在 MainActor 任务中运行异步自检并泵主线程 RunLoop 等待完成（最多 15 秒）。
     static func checkAsync(
         _ name: String,
         _ body: @escaping @MainActor () async throws -> String

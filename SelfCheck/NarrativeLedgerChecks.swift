@@ -89,7 +89,7 @@ extension SelfCheck {
         // 验证回退历史后 ReFold 存根清理及叙事状态超预算重试裁剪至预算内。
         check("narrative.budgetTrimmingAndStubCleanup") {
             let t0 = Date(timeIntervalSince1970: 1_795_800_000)
-            var graph = StoryGraph.makeInitial(rootID: "root", summary: "开篇", now: t0)
+            let graph = StoryGraph.makeInitial(rootID: "root", summary: "开篇", now: t0)
             var workspace = NarrativeState(storyGraph: graph)
             try workspace.synchronizeMaterializedHead()
 

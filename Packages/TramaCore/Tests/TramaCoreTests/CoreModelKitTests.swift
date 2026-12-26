@@ -1,8 +1,9 @@
 import CoreModelKit
 import Foundation
-import XCTest
+import Testing
 
-final class CoreModelKitTests: XCTestCase {
+@Suite("CoreModelKit")
+struct CoreModelKitTests {
 
     private struct SampleConfig: Codable, Equatable {
         @DefaultTrue var enabled: Bool
@@ -11,37 +12,43 @@ final class CoreModelKitTests: XCTestCase {
         @DelimitedStringList var aliases: [String]
     }
 
-    func testCodableWrappersDefaultsAndLossyDecoding() throws {
+    @Test func codableWrappersDefaultsAndLossyDecoding() throws {
         let json = Data(#"{"tags":["a", 123, "b"], "aliases":"阿渊、林师兄，阿渊"}"#.utf8)
         let decoded = try JSONDecoder().decode(SampleConfig.self, from: json)
-        XCTAssertTrue(decoded.enabled)
-        XCTAssertEqual(decoded.label, "")
-        XCTAssertEqual(decoded.tags, ["a", "b"])
-        XCTAssertEqual(decoded.aliases, ["阿渊", "林师兄"])
+        #expect(decoded.enabled)
+        #expect(decoded.label.isEmpty)
+        #expect(decoded.tags == ["a", "b"])
+        #expect(decoded.aliases == ["阿渊", "林师兄"])
     }
 
-    func testJSONValueDistinguishesBoolFromInt() {
+    @Test func jsonValueDistinguishesBoolFromInt() {
         let parsed = JSONValue.parse(#"{"flag":true,"count":42,"ratio":1.5,"name":"muse"}"#)
-        XCTAssertEqual(parsed?["flag"]?.boolValue, true)
-        XCTAssertNil(parsed?["flag"]?.intValue)
-        XCTAssertEqual(parsed?["count"]?.intValue, 42)
-        XCTAssertNil(parsed?["count"]?.boolValue)
-        XCTAssertEqual(parsed?["ratio"]?.doubleValue, 1.5)
-        XCTAssertEqual(parsed?["name"]?.stringValue, "muse")
+        #expect(parsed?["flag"]?.boolValue == true)
+        #expect(parsed?["flag"]?.intValue == nil)
+        #expect(parsed?["count"]?.intValue == 42)
+        #expect(parsed?["count"]?.boolValue == nil)
+        #expect(parsed?["ratio"]?.doubleValue == 1.5)
+        #expect(parsed?["name"]?.stringValue == "muse")
     }
 
-    func testAppToastSupportsStringLiteralAndInterpolation() {
+    @Test func appToastSupportsStringLiteralAndInterpolation() {
         let count = 3
         let toast: AppToast = "已删除 \(count) 条记录"
-        XCTAssertEqual(toast.message, "已删除 3 条记录")
+        #expect(toast.message == "已删除 3 条记录")
     }
 
-    func testTokenUsageLedgerAggregatesAndClampsCachedTokens() {
+    @Test func tokenUsageLedgerAggregatesAndClampsCachedTokens() {
         var ledger = TokenUsageLedger()
-        ledger.record(provider: "deepseek", model: "deepseek-flash", promptTokens: 1000, completionTokens: 200, cachedTokens: 1500)
-        XCTAssertEqual(ledger.totalPromptTokens, 1000)
-        XCTAssertEqual(ledger.totalCompletionTokens, 200)
-        XCTAssertEqual(ledger.totalCachedTokens, 1000)
-        XCTAssertEqual(ledger.totalRequests, 1)
+        ledger.record(
+            provider: "deepseek",
+            model: "deepseek-flash",
+            promptTokens: 1_000,
+            completionTokens: 200,
+            cachedTokens: 1_500
+        )
+        #expect(ledger.totalPromptTokens == 1_000)
+        #expect(ledger.totalCompletionTokens == 200)
+        #expect(ledger.totalCachedTokens == 1_000)
+        #expect(ledger.totalRequests == 1)
     }
 }

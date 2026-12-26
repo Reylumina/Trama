@@ -1,10 +1,6 @@
 name: CI
 run-name: "CI #${{ github.run_number }}"
 
-# 手动触发执行（发布前或显式验收时运行，常规提交推送不自动跑 CI）：
-# 1. Linux 验证纯 Swift 6 核心包（Packages/TramaCore）完整编译、严格并发与单元测试；
-# 2. macOS 15 矩阵验证 Trama 与 Muse 模拟器完整编译与 -runSelfCheck 断言。
-
 on:
   workflow_dispatch:
 

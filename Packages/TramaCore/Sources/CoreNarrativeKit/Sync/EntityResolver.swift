@@ -197,7 +197,8 @@ public enum EntityResolver {
                 return resolveWithExpectedKind(
                     expectedKind: expectedKind,
                     effectiveName: effectiveName,
-                    nameKey: nameKey
+                    nameKey: nameKey,
+                    aliases: aliases
                 )
             }
 
@@ -219,7 +220,8 @@ public enum EntityResolver {
         private func resolveWithExpectedKind(
             expectedKind: EntityKind,
             effectiveName: String,
-            nameKey: String
+            nameKey: String,
+            aliases: [String]
         ) -> EntityLookupResult {
             guard !nameKey.isEmpty else { return .notFound }
             if let nameHits = byNormalizedName[expectedKind]?[nameKey], !nameHits.isEmpty {
@@ -230,7 +232,20 @@ public enum EntityResolver {
                !aliasHits.isEmpty {
                 return uniqueOrAmbiguous(aliasHits)
             }
-            // 不使用 incoming aliases 反查已有实体，避免共享称谓把不同人物强行合并。
+            // 仅当入参别名非泛称且在同类别下唯一命中已有正名或别名时，才允许反向归并。
+            var candidateByID: [String: EntityPage] = [:]
+            for rawAlias in aliases where !EntityResolver.isGenericRoleTerm(rawAlias) {
+                let aliasKey = EntityResolver.normalizeName(rawAlias)
+                guard !aliasKey.isEmpty else { continue }
+                if let nameHits = byNormalizedName[expectedKind]?[aliasKey], nameHits.count == 1 {
+                    candidateByID[nameHits[0].id] = nameHits[0]
+                } else if let aliasHits = byNormalizedAlias[expectedKind]?[aliasKey], aliasHits.count == 1 {
+                    candidateByID[aliasHits[0].id] = aliasHits[0]
+                }
+            }
+            if candidateByID.count == 1, let only = candidateByID.values.first {
+                return .matched(only)
+            }
             return .notFound
         }
 

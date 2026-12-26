@@ -1,3 +1,4 @@
+import CoreContextKit
 import CoreLLMKit
 import CoreModelKit
 import Foundation
@@ -229,5 +230,171 @@ struct CoreLLMKitTests {
         #expect(!first.isEmpty)
         #expect(first == second)
         #expect(first != other)
+    }
+
+    @Test("预设域名反推严格匹配 host 与 OpenCode /go 路径")
+    func presetHostMatching() {
+        #expect(OpenAICompatiblePreset.match(baseURL: "https://api.kimi.com/coding/v1") == .custom)
+        #expect(OpenAICompatiblePreset.match(baseURL: "https://api.moonshot.cn/v1") == .kimi)
+        #expect(OpenAICompatiblePreset.match(baseURL: "https://open.bigmodel.cn/api/paas/v4") == .zai)
+        #expect(OpenAICompatiblePreset.match(baseURL: "https://opencode.ai/zen/go/v1") == .openCodeGo)
+        #expect(OpenAICompatiblePreset.match(baseURL: "https://opencode.ai/zen/v1") == .custom)
+    }
+
+    @Test("Gemini 域名规范化、默认模型与思考温度策略")
+    func geminiProtocolAndNormalization() throws {
+        #expect(GeminiClient.normalizedBaseURL("https://generativelanguage.googleapis.com/v1beta/") == "https://generativelanguage.googleapis.com")
+        #expect(ProviderKind.gemini.defaultBaseURL == "https://generativelanguage.googleapis.com")
+        #expect(ModelCatalog.latest(for: .gemini) == "gemini-4-carbon")
+
+        let provider = ProviderSetting(kind: .gemini, model: "gemini-4-carbon", thinkingLevel: .high)
+        let withThinking = try JSONDecoder().decode(
+            JSONValue.self,
+            from: GeminiClient.requestBody(
+                for: LLMRequest(
+                    model: "gemini-4-carbon",
+                    messages: [.system("系统设定"), .user("第一句"), .assistant("回复")],
+                    stream: true,
+                    temperature: 0.7,
+                    maxTokens: 2048
+                ),
+                provider: provider
+            )
+        )
+        #expect(withThinking["systemInstruction"] != nil)
+        #expect(withThinking["cachedContent"] == nil)
+        #expect(withThinking["generationConfig"]?["temperature"] == nil)
+        #expect(withThinking["generationConfig"]?["thinkingConfig"] != nil)
+
+        let withoutThinking = try JSONDecoder().decode(
+            JSONValue.self,
+            from: GeminiClient.requestBody(
+                for: LLMRequest(
+                    model: "gemini-4-carbon",
+                    messages: [.system("系统设定"), .user("第一句")],
+                    stream: true,
+                    temperature: 0.7,
+                    maxTokens: 2048,
+                    omitThinking: true
+                ),
+                provider: provider
+            )
+        )
+        #expect(withoutThinking["generationConfig"]?["temperature"] != nil)
+        #expect(withoutThinking["generationConfig"]?["thinkingConfig"] == nil)
+    }
+
+    @Test("Responses developer 前缀与 Anthropic 512/1h 缓存断点协议")
+    func flagshipKVCacheProtocol() throws {
+        let responsesProvider = ProviderSetting(
+            kind: .openAICompatible,
+            model: "gpt-6.2",
+            wireProtocol: .responses
+        )
+        let responsesBody = try JSONDecoder().decode(
+            JSONValue.self,
+            from: OpenAIResponsesClient.requestBody(
+                for: LLMRequest(
+                    model: "gpt-6.2",
+                    messages: [.system("STATIC_SYSTEM_PREFIX"), .user("question")],
+                    stream: false,
+                    temperature: 0.4,
+                    maxTokens: 256,
+                    ephemeralTailInstruction: "TAIL_INSTRUCTION",
+                    promptCacheKey: "trama-book-fixed"
+                ),
+                provider: responsesProvider
+            )
+        )
+        let firstInput = responsesBody["input"]?.arrayValue?.first
+        #expect(firstInput?["role"]?.stringValue == "developer")
+        #expect(firstInput?["content"]?.arrayValue?.first?["text"]?.stringValue == "STATIC_SYSTEM_PREFIX")
+        #expect(responsesBody["instructions"]?.stringValue == "TAIL_INSTRUCTION")
+        #expect(responsesBody["prompt_cache_key"]?.stringValue == "trama-book-fixed")
+
+        let plainResponses = try JSONDecoder().decode(
+            JSONValue.self,
+            from: OpenAIResponsesClient.requestBody(
+                for: LLMRequest(model: "gpt-6.2", messages: [.system("STATIC_ONLY"), .user("hello")], stream: false),
+                provider: responsesProvider
+            )
+        )
+        #expect(plainResponses["instructions"] == nil)
+
+        let longSystem = String(repeating: "雨", count: 520)
+        #expect(AnthropicClient.minimumCacheTokens == 512)
+        #expect(TokenEstimator.estimate(longSystem) >= 512)
+        #expect(TokenEstimator.estimate(longSystem) < 1024)
+
+        let anthropicBody = try JSONDecoder().decode(
+            JSONValue.self,
+            from: AnthropicClient.requestBody(
+                for: LLMRequest(
+                    model: "claude-opus-5-5",
+                    messages: [.system(longSystem), .user("后续")],
+                    stream: false,
+                    extendedCacheTTL: true
+                ),
+                provider: ProviderSetting(kind: .anthropic, model: "claude-opus-5-5")
+            )
+        )
+        let cacheControl = anthropicBody["system"]?.arrayValue?.first?["cache_control"]
+        #expect(cacheControl?["type"]?.stringValue == "ephemeral")
+        #expect(cacheControl?["ttl"]?.stringValue == "1h")
+    }
+
+    @Test("ThinkingLevel 7 级枚举顺序稳定")
+    func thinkingLevelCases() {
+        #expect(ThinkingLevel.allCases == [.off, .minimal, .low, .medium, .high, .xhigh, .max])
+    }
+
+    @Test("ModelThinkingCache 按服务商整包替换、跨服务商隔离并原子落盘重载")
+    func modelThinkingCachePersistence() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("model-thinking-cache-\(UUID().uuidString)")
+        let cacheURL = directory.appendingPathComponent("trama_model_thinking_specs.json")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let cache = ModelThinkingCache(fileURL: cacheURL)
+        let current = RemoteThinkingSpec(supportsReasoning: true, levels: [.low, .high], canDisable: true)
+        let retired = RemoteThinkingSpec(supportsReasoning: false, levels: nil, canDisable: nil)
+        let other = RemoteThinkingSpec(supportsReasoning: true, levels: [.medium], canDisable: false)
+
+        cache.recordBatch(providerID: "provider-a", specs: ["old-model": retired, "drop-model": retired])
+        cache.record(providerID: "provider-a", model: "kept-model", spec: current)
+        cache.recordBatch(providerID: "provider-b", specs: ["other-model": other])
+        #expect(cache.spec(providerID: "provider-a", model: "old-model") == retired)
+        #expect(cache.spec(providerID: "provider-a", model: "kept-model") == current)
+
+        cache.recordBatch(providerID: "provider-a", specs: ["new-model": current])
+        #expect(cache.spec(providerID: "provider-a", model: "new-model") == current)
+        #expect(cache.spec(providerID: "provider-a", model: "old-model") == nil)
+        #expect(cache.spec(providerID: "provider-a", model: "drop-model") == nil)
+        #expect(cache.spec(providerID: "provider-a", model: "kept-model") == nil)
+        #expect(cache.spec(providerID: "provider-b", model: "other-model") == other)
+        #expect(cache.hasCachedSpecs(providerID: "provider-b"))
+
+        let expected: [String: RemoteThinkingSpec] = [
+            "provider-a|new-model": current,
+            "provider-b|other-model": other,
+        ]
+        let deadline = Date().addingTimeInterval(3)
+        var persisted = false
+        while Date() < deadline {
+            if let data = try? Data(contentsOf: cacheURL),
+               let decoded = try? JSONDecoder().decode([String: RemoteThinkingSpec].self, from: data),
+               decoded == expected {
+                persisted = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        #expect(persisted)
+
+        let reloaded = ModelThinkingCache(fileURL: cacheURL)
+        #expect(reloaded.spec(providerID: "provider-a", model: "new-model") == current)
+        #expect(reloaded.spec(providerID: "provider-a", model: "old-model") == nil)
+        #expect(reloaded.spec(providerID: "provider-b", model: "other-model") == other)
     }
 }
