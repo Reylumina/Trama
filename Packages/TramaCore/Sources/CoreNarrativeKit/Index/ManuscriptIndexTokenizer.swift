@@ -6,10 +6,10 @@ extension ManuscriptIndex {
     // MARK: - 中文分词、领域专名保护与查询词归一化
 
     /// 中文高频单字与常见小说双字停用词，降低虚词对 BM25F 长度归一化与打分的污染。
-    static let stopTokens: Set<String> = CJKTokenizerCore.baseStopTokens
+    public static let stopTokens: Set<String> = CJKTokenizerCore.baseStopTokens
 
     /// 将领域专名词典预处理为小写且按长度降序的稳定列表，避免在每个句窗内重复排序。
-    static func sortedDomainTerms(_ domainTerms: Set<String>) -> [String] {
+    public static func sortedDomainTerms(_ domainTerms: Set<String>) -> [String] {
         guard !domainTerms.isEmpty else { return [] }
         return Array(
             Set(
@@ -24,11 +24,11 @@ extension ManuscriptIndex {
     }
 
     /// 统计文本中命中的领域专名（按最长匹配不重叠计真实频次），防止「青云宗」与「青云」子串重叠虚计。
-    static func extractDomainTermMatches(in text: String, domainTerms: Set<String>) -> [String] {
+    public static func extractDomainTermMatches(in text: String, domainTerms: Set<String>) -> [String] {
         extractDomainTermMatches(in: text, sortedTerms: sortedDomainTerms(domainTerms))
     }
 
-    static func extractDomainTermMatches(in text: String, sortedTerms: [String]) -> [String] {
+    public static func extractDomainTermMatches(in text: String, sortedTerms: [String]) -> [String] {
         guard !text.isEmpty, !sortedTerms.isEmpty else { return [] }
         let lowerText = text.lowercased()
         var occupied: [Range<String.Index>] = []
@@ -51,7 +51,7 @@ extension ManuscriptIndex {
 
     /// 中文友好分词（`NLTokenizer(.word)` + 简体语言锁定 + 领域专名真实频次 + 碎片单字 Bigram + 中数混排保留）：
     /// 构造双字段 BM25F 文档时，`body` 字段传 `includeDomainMatches: false` 以避免与 `entities` 字段双重计分。
-    static func tokenize(
+    public static func tokenize(
         _ text: String,
         domainTerms: Set<String> = [],
         includeDomainMatches: Bool = true
@@ -63,15 +63,15 @@ extension ManuscriptIndex {
         return CJKTokenizerCore.tokenize(text, stopTokens: stopTokens, leadingTokens: leading)
     }
 
-    static func fallbackBigramTokens(_ text: String) -> [String] {
+    public static func fallbackBigramTokens(_ text: String) -> [String] {
         CJKTokenizerCore.fallbackBigramTokens(text, stopTokens: stopTokens)
     }
 
-    static func containsCJK(_ text: String) -> Bool {
+    public static func containsCJK(_ text: String) -> Bool {
         CJKTokenizerCore.containsCJK(text)
     }
 
-    static func isCJK(_ ch: Character) -> Bool {
+    public static func isCJK(_ ch: Character) -> Bool {
         CJKTokenizerCore.isCJK(ch)
     }
 }

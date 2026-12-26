@@ -5,6 +5,7 @@ import CoreModelKit
 import Foundation
 import Observation
 import CoreLLMKit
+import CoreNarrativeKit
 
 /// 码字机一次生成的完整流程。
 ///

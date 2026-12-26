@@ -7,17 +7,17 @@ import Foundation
 ///
 /// 仅在存在「未被当前发送窗口覆盖的早期正文」时工作，用于找回长篇早期（15%–30%）
 /// 确立但已滑出编辑末尾窗口的地理、时间、物件与设定细节。
-enum ManuscriptIndex {
+public enum ManuscriptIndex {
 
     /// 正文句窗双字段 BM25F 规格：窗口内命中的领域专名（`entities`）权重高于常规正文（`body`）；
     /// `entities` 为稀疏字段，采用较低长度归一化系数（`b = 0.15`）避免含多个专名的窗口被过度惩罚。
-    static let windowFieldSpecs: [BM25FEngine.FieldSpec] = [
+    public static let windowFieldSpecs: [BM25FEngine.FieldSpec] = [
         BM25FEngine.FieldSpec(name: "entities", weight: 3.5, b: 0.15),
         BM25FEngine.FieldSpec(name: "body", weight: 1.0, b: 0.75),
     ]
 
     /// 构造带查询侧权重的词元：用户指令线索词（`1.5`）高于高频在场实体名（`0.8`），避免主角名淹没指令核心线索。
-    static func weightedQueryTerms(
+    public static func weightedQueryTerms(
         queryTerms: [String],
         instructionText: String,
         domainTerms: Set<String>
@@ -59,7 +59,7 @@ enum ManuscriptIndex {
     }
 
     /// 相邻重叠窗去重（NMS）+ Token 预算裁剪：防止 3 句滑窗的共享高分句同时霸占全部召回名额。
-    static func selectExcerptsWithNMS(
+    public static func selectExcerptsWithNMS(
         from scored: [Excerpt],
         maxResults: Int,
         maxTokens: Int
@@ -88,34 +88,62 @@ enum ManuscriptIndex {
         return selected
     }
 
-    struct Excerpt: Equatable {
-        let index: Int
-        let text: String
-        let score: Double
+    public struct Excerpt: Equatable, Sendable {
+        public let index: Int
+        public let text: String
+        public let score: Double
+
+        public init(index: Int, text: String, score: Double) {
+            self.index = index
+            self.text = text
+            self.score = score
+        }
     }
 
-    struct SentenceWindow: Equatable {
-        let text: String
-        let utf16Start: Int
-        let utf16Length: Int
+    public struct SentenceWindow: Equatable, Sendable {
+        public let text: String
+        public let utf16Start: Int
+        public let utf16Length: Int
+
+        public init(text: String, utf16Start: Int, utf16Length: Int) {
+            self.text = text
+            self.utf16Start = utf16Start
+            self.utf16Length = utf16Length
+        }
     }
 
-    struct GrepMatch: Equatable {
-        let pageIndex: Int
-        let lineNumber: Int
-        let utf16Start: Int
-        let utf16Length: Int
-        let matchedText: String
-        let contextSnippet: String
+    public struct GrepMatch: Equatable, Sendable {
+        public let pageIndex: Int
+        public let lineNumber: Int
+        public let utf16Start: Int
+        public let utf16Length: Int
+        public let matchedText: String
+        public let contextSnippet: String
+
+        public init(
+            pageIndex: Int,
+            lineNumber: Int,
+            utf16Start: Int,
+            utf16Length: Int,
+            matchedText: String,
+            contextSnippet: String
+        ) {
+            self.pageIndex = pageIndex
+            self.lineNumber = lineNumber
+            self.utf16Start = utf16Start
+            self.utf16Length = utf16Length
+            self.matchedText = matchedText
+            self.contextSnippet = contextSnippet
+        }
     }
 
-    struct GrepSearchResult: Equatable {
-        let matches: [GrepMatch]
-        let totalMatchCount: Int
-        let regexError: String?
-        let pageDistributionSummary: String
+    public struct GrepSearchResult: Equatable, Sendable {
+        public let matches: [GrepMatch]
+        public let totalMatchCount: Int
+        public let regexError: String?
+        public let pageDistributionSummary: String
 
-        init(
+        public init(
             matches: [GrepMatch],
             totalMatchCount: Int,
             regexError: String?,
@@ -130,8 +158,8 @@ enum ManuscriptIndex {
 
     /// 按页缓存分词、句窗、双字段（`entities` + `body`）与文档频率的增量 BM25F 索引：
     /// 正文尾页改动时仅重算受影响页，其余页直接命中缓存。
-    struct IncrementalBM25Index {
-        private struct CachedPage {
+    public struct IncrementalBM25Index: Sendable {
+        private struct CachedPage: Sendable {
             let pageIndex: Int
             let contentHash: String
             let domainHash: String
@@ -148,12 +176,14 @@ enum ManuscriptIndex {
 
         private var cachedPages: [Int: CachedPage] = [:]
 
-        var cachedPageCount: Int { cachedPages.count }
+        public init() {}
+
+        public var cachedPageCount: Int { cachedPages.count }
 
         /// 返回 `true` 表示该页内容、偏移或专名词典发生变更并已重算；返回 `false` 表示命中缓存跳过重分词。
         /// 正文未变而仅 `domainTerms` 变更时，复用已分词的 `windows` 与 `windowBodyTokens`，仅重扫轻量专名字段，避免全书重分词雪崩。
         @discardableResult
-        mutating func updatePage(
+        public mutating func updatePage(
             index: Int,
             text: String,
             utf16Start: Int,
@@ -250,13 +280,13 @@ enum ManuscriptIndex {
             return (windowEntityTokens, pageDF, pageEntityTokenCount, pageNonEmptyEntityWindows)
         }
 
-        mutating func removePages(from startIndex: Int) {
+        public mutating func removePages(from startIndex: Int) {
             for key in cachedPages.keys where key >= startIndex {
                 cachedPages.removeValue(forKey: key)
             }
         }
 
-        func recall(
+        public func recall(
             queryTerms: [String],
             instructionText: String = "",
             domainTerms: Set<String> = [],
@@ -451,7 +481,7 @@ enum ManuscriptIndex {
     }
 
     /// 从完整正文中扣除已被 `activeWindowText` 覆盖的末尾部分，并遵循 `causalLimit` 截断未来剧情，使用 BM25F 检索最相关的早期句窗。
-    static func recallHistoricalExcerpts(
+    public static func recallHistoricalExcerpts(
         fullManuscript: String,
         activeWindowText: String,
         queryTerms: [String],
@@ -513,7 +543,7 @@ enum ManuscriptIndex {
     }
 
     /// 将正文切分为重叠的 3 句滑动窗口并记录精确 UTF-16 起止范围；无句读长段回退为定长字符窗口。
-    static func buildSentenceWindows(
+    public static func buildSentenceWindows(
         from text: String,
         windowSentences: Int = 3,
         stride: Int = 2
@@ -616,7 +646,7 @@ enum ManuscriptIndex {
     }
 
     /// 无索引直查分页原稿：在匹配与提取上下文前按 `causalLimit` 截断，避免泄露后续章节正文。
-    static func grepManuscript(
+    public static func grepManuscript(
         pages: [String],
         pattern: String,
         contextLines: Int = 1,

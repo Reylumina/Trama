@@ -1,0 +1,104 @@
+import CoreModelKit
+import CoreNarrativeKit
+import Foundation
+import Testing
+
+@Suite("CoreManuscriptIndex")
+struct CoreManuscriptIndexTests {
+
+    @Test("中文分词、断句、80行目录索引预留伏笔与中文查询召回")
+    func tokenizerSentencesIndexAndChineseRecall() {
+        let t0 = Date(timeIntervalSince1970: 1_795_970_000)
+        let segmentedWords = ManuscriptIndex.tokenize("林昭在城隍庙找到青铜令牌")
+        let segmentedSentences = EntityResolver.splitSentences("核心性格冷静。他低声道：“你敢么？”说罢起身离开。")
+        let denseIndexState = NarrativeSnapshot(
+            atNodeID: "root",
+            pathNodeIDs: ["root"],
+            entityPages: Dictionary(uniqueKeysWithValues: (1...90).map { idx in
+                let longBio = String(repeating: "旧案追踪线索详情第\(idx)段。", count: 8)
+                return ("idx_\(idx)", EntityPage(id: "idx_\(idx)", kind: .character, name: "甲\(idx)", summary: longBio, updatedAt: t0.addingTimeInterval(TimeInterval(idx))))
+            }),
+            threads: [
+                "th_keep": ProspectiveThread(
+                    id: "th_keep",
+                    goal: "城隍庙地下暗门尚未开启",
+                    state: .ready,
+                    plantedAtNodeID: "root",
+                    updatedAtNodeID: "root",
+                    updatedAt: t0
+                )
+            ]
+        )
+        let boundedIndex = denseIndexState.bookIndexLines(maxLines: 80)
+        let middleFiller = String(repeating: "城外雨声渐密，石板路泛起微光，茶棚檐角滴水不断。", count: 5)
+        let chineseQueryRecall = ManuscriptIndex.recallHistoricalExcerpts(
+            fullManuscript: "第一章：老城隍庙的青铜香炉底座刻着一道暗门机关。\n\n\(middleFiller)\n\n第五章：街上行人匆匆走过。",
+            activeWindowText: "街上行人匆匆走过。",
+            queryTerms: [],
+            instructionText: "请紧接写他去城隍庙找暗门机关",
+            maxResults: 2,
+            maxTokens: 300
+        )
+
+        #expect(segmentedSentences.count >= 2)
+        #expect(boundedIndex.count == 80)
+        #expect(boundedIndex.contains(where: { $0.contains("城隍庙地下暗门尚未开启") }))
+        #expect(boundedIndex.allSatisfy { $0.count <= 95 })
+        #expect(chineseQueryRecall.contains(where: { $0.text.contains("青铜香炉") }))
+        // Linux 无 NLTokenizer，bigram 回退至少应保留「城隍」「隍庙」等连续词元。
+        #expect(segmentedWords.contains { $0.contains("城隍") || $0.contains("隍庙") })
+    }
+
+    @Test("grepManuscriptDetailed 固定保留最早与最新命中，并准确报告正则错误")
+    func grepTimeBucketPinsEndpointsAndReportsRegexError() {
+        var lines = ["第1页开端：林昭初入茶馆。"]
+        for idx in 2...12 {
+            lines.append("第\(idx)段：林昭翻看泛黄卷宗第\(idx)页。")
+        }
+        lines.append("尾声：林昭终于找到半截青铜令牌。")
+        let pageOne = lines.joined(separator: "\n")
+        let futurePage = "未来章节：林昭飞升仙界。"
+
+        let result = ManuscriptIndex.grepManuscriptDetailed(
+            pages: [pageOne, futurePage],
+            pattern: "林昭",
+            contextLines: 1,
+            regex: false,
+            causalLimit: (pageOne as NSString).length,
+            maxMatches: 8
+        )
+        #expect(result.totalMatchCount == 13)
+        #expect(result.matches.count == 8)
+        #expect(result.matches.first?.contextSnippet.contains("第1页开端") == true)
+        #expect(result.matches.last?.contextSnippet.contains("青铜令牌") == true)
+        #expect(result.matches.allSatisfy { !$0.contextSnippet.contains("仙界") })
+
+        let invalid = ManuscriptIndex.grepManuscriptDetailed(
+            pages: [pageOne],
+            pattern: "[unclosed",
+            regex: true
+        )
+        #expect(invalid.regexError != nil)
+        #expect(invalid.matches.isEmpty)
+    }
+
+    @Test("IncrementalBM25Index 按页增量更新并严格遵守 causalLimit")
+    func incrementalBM25RespectsCausalLimit() {
+        var index = ManuscriptIndex.IncrementalBM25Index()
+        let p0 = "第一章：栈桥下栓着一艘黑漆铁锚，锚爪刻着三道云纹。"
+        let p1 = "第十章剧透：那只黑漆铁锚其实是皇室沉银信物。"
+        index.updatePage(index: 0, text: p0, utf16Start: 0)
+        index.updatePage(index: 1, text: p1, utf16Start: (p0 as NSString).length)
+        #expect(index.cachedPageCount == 2)
+
+        let recalled = index.recall(
+            queryTerms: ["黑漆铁锚"],
+            instructionText: "黑漆铁锚云纹",
+            causalLimit: (p0 as NSString).length,
+            maxResults: 2,
+            maxTokens: 300
+        )
+        #expect(recalled.contains { $0.text.contains("三道云纹") })
+        #expect(recalled.allSatisfy { !$0.text.contains("沉银信物") })
+    }
+}

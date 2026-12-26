@@ -15,7 +15,7 @@ extension ManuscriptIndex {
     }
 
     /// 详细正文检索：保留全量命中计数、显式正则错误、实体别名展开、多词共现、时间分桶均衡取样与页段分布统计。
-    static func grepManuscriptDetailed(
+    public static func grepManuscriptDetailed(
         pages: [String],
         pattern: String,
         contextLines: Int = 1,
@@ -104,7 +104,7 @@ extension ManuscriptIndex {
         )
     }
 
-    static func grepManuscript(
+    public static func grepManuscript(
         fullManuscript: String,
         pattern: String,
         contextLines: Int = 1,

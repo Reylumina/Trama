@@ -322,41 +322,8 @@ extension SelfCheck {
             try expect(eventFallbackRead.output.contains("旧契失窃案"), "实体未命中时应兜底返回事件")
 
             let segmentedWords = ManuscriptIndex.tokenize("林昭在城隍庙找到青铜令牌")
-            let segmentedSentences = EntityResolver.splitSentences("核心性格冷静。他低声道：“你敢么？”说罢起身离开。")
-            let denseIndexState = NarrativeSnapshot(
-                atNodeID: "root",
-                pathNodeIDs: ["root"],
-                entityPages: Dictionary(uniqueKeysWithValues: (1...90).map { idx in
-                    let longBio = String(repeating: "旧案追踪线索详情第\(idx)段。", count: 8)
-                    return ("idx_\(idx)", EntityPage(id: "idx_\(idx)", kind: .character, name: "甲\(idx)", summary: longBio, updatedAt: t0.addingTimeInterval(TimeInterval(idx))))
-                }),
-                threads: [
-                    "th_keep": ProspectiveThread(
-                        id: "th_keep",
-                        goal: "城隍庙地下暗门尚未开启",
-                        state: .ready,
-                        plantedAtNodeID: "root",
-                        updatedAtNodeID: "root",
-                        updatedAt: t0
-                    )
-                ]
-            )
-            let boundedIndex = denseIndexState.bookIndexLines(maxLines: 80)
-            let chineseQueryRecall = ManuscriptIndex.recallHistoricalExcerpts(
-                fullManuscript: "第一章：老城隍庙的青铜香炉底座刻着一道暗门机关。\n\n第五章：街上行人匆匆走过。",
-                activeWindowText: "街上行人匆匆走过。",
-                queryTerms: [],
-                instructionText: "请紧接写他去城隍庙找暗门机关",
-                maxResults: 2,
-                maxTokens: 300
-            )
-            try expect(segmentedWords.contains("城隍庙"), "中文分词应包含「城隍庙」(actual=\(segmentedWords))")
-            try expect(!segmentedWords.contains("庙找"), "中文分词不应产生跨词伪 bigram「庙找」")
-            try expect(segmentedSentences.count >= 2, "断句应至少切分出 2 句 (actual=\(segmentedSentences.count))")
-            try expectEqual(boundedIndex.count, 80, "目录索引应严格限制为 80 行")
-            try expect(boundedIndex.contains(where: { $0.contains("城隍庙地下暗门尚未开启") }), "目录索引应为未决伏笔预留名额")
-            try expect(boundedIndex.allSatisfy { $0.count <= 95 }, "目录索引单行长度应 <= 95")
-            try expect(chineseQueryRecall.contains(where: { $0.text.contains("青铜香炉") }), "中文查询应召回包含青铜香炉的早期段落")
+            try expect(segmentedWords.contains("城隍庙"), "Apple NLTokenizer 分词应包含「城隍庙」(actual=\(segmentedWords))")
+            try expect(!segmentedWords.contains("庙找"), "Apple NLTokenizer 分词不应产生跨词伪 bigram「庙找」")
 
             return "抽取端 20 实体上限 + grounding + 事件相关性排序 + 工具加固 ok"
         }
