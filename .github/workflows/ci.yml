@@ -12,6 +12,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  static-checks:
+    name: Static Checks (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run architecture, design, and prose checks
+        run: |
+          set -euo pipefail
+          python3 script/swift_check.py .
+          python3 script/design_check.py .
+          python3 script/prose_check.py --strict .
+          python3 script/swift_check.py Muse
+          python3 script/design_check.py Muse
+          python3 script/prose_check.py --strict Muse
+
   swift-packages:
     name: Swift 6 Package Tests (Linux)
     runs-on: ubuntu-latest

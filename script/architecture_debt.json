@@ -1,0 +1,27 @@
+{
+  "muse": [
+    "no-core-userdefaults|Core/Store/Session/SessionManuscript.swift|direct UserDefaults.standard in Core",
+    "no-facade-protocol|Shared/Core/Store/SessionWindowedBody.swift|protocol WindowedManuscriptSession has no polymorphic consumer or external extension",
+    "shared-core-depends-on-app|Shared/Core/Archive/ArchiveError.swift|references AppRuntimeIdentity",
+    "shared-core-depends-on-app|Shared/Core/Store/FileStore.swift|references AppRuntimeIdentity",
+    "shared-core-depends-on-app|Shared/Core/Store/FileStore.swift|references AppSettings",
+    "shared-core-depends-on-app|Shared/Core/Store/FileStore.swift|references ProjectPayload",
+    "shared-core-depends-on-app|Shared/Core/Store/Keychain.swift|references AppRuntimeIdentity",
+    "shared-core-depends-on-app|Shared/Core/Store/PayloadCipher.swift|references AppRuntimeIdentity",
+    "shared-core-depends-on-app|Shared/Core/Store/SessionWindowedBody.swift|references ProjectPayload",
+    "shared-core-depends-on-app|Shared/Core/Store/TextFileCodec.swift|references ProjectSession"
+  ],
+  "trama": [
+    "no-core-userdefaults|Core/Store/Session/SessionChat.swift|direct UserDefaults.standard in Core",
+    "no-core-userdefaults|Core/Store/Session/SessionManuscript.swift|direct UserDefaults.standard in Core",
+    "no-facade-protocol|Shared/Core/Store/SessionWindowedBody.swift|protocol WindowedManuscriptSession has no polymorphic consumer or external extension",
+    "shared-core-depends-on-app|Shared/Core/Archive/ArchiveError.swift|references AppRuntimeIdentity",
+    "shared-core-depends-on-app|Shared/Core/Store/FileStore.swift|references AppRuntimeIdentity",
+    "shared-core-depends-on-app|Shared/Core/Store/FileStore.swift|references AppSettings",
+    "shared-core-depends-on-app|Shared/Core/Store/FileStore.swift|references ProjectPayload",
+    "shared-core-depends-on-app|Shared/Core/Store/Keychain.swift|references AppRuntimeIdentity",
+    "shared-core-depends-on-app|Shared/Core/Store/PayloadCipher.swift|references AppRuntimeIdentity",
+    "shared-core-depends-on-app|Shared/Core/Store/SessionWindowedBody.swift|references ProjectPayload",
+    "shared-core-depends-on-app|Shared/Core/Store/TextFileCodec.swift|references ProjectSession"
+  ]
+}

@@ -1,0 +1,110 @@
+version: '3'
+
+silent: true
+
+tasks:
+  default:
+    desc: Trama 静态检查与语法解析
+    cmds:
+      - task: check
+
+  test:
+    desc: 运行 Packages/TramaCore 单元测试
+    cmds:
+      - task: test:core
+
+  test:core:
+    desc: 运行 Packages/TramaCore 单元测试（WSL Swift 6）
+    cmds:
+      - uv run python script/wsl_typecheck.py packages
+
+  lint:
+    desc: Trama 与 Muse 严格静态检查与语法解析
+    cmds:
+      - task: check:strict
+      - task: check:muse
+
+  typecheck:
+    desc: TramaCore 单测与双端非 UI 类型检查
+    cmds:
+      - uv run python script/wsl_typecheck.py all
+
+  typecheck:trama:
+    desc: TramaCore 单测与 Trama 非 UI 类型检查
+    cmds:
+      - uv run python script/wsl_typecheck.py trama
+
+  typecheck:muse:
+    desc: TramaCore 单测与 Muse 非 UI 类型检查
+    cmds:
+      - uv run python script/wsl_typecheck.py muse
+
+  check:
+    desc: Trama 静态检查与语法解析
+    cmds:
+      - task: _check-target
+        vars: { TARGET_DIR: '.', STRICT: '' }
+
+  check:strict:
+    desc: Trama 严格静态检查与语法解析
+    cmds:
+      - task: _check-target
+        vars: { TARGET_DIR: '.', STRICT: '--strict' }
+
+  check:muse:
+    desc: Muse 严格静态检查与语法解析
+    cmds:
+      - task: _check-target
+        vars: { TARGET_DIR: 'Muse', STRICT: '--strict' }
+
+  check:all:
+    desc: 执行 lint 与 typecheck
+    cmds:
+      - task: lint
+      - task: typecheck
+
+  swift-check:
+    desc: Trama 架构依赖守卫
+    cmds:
+      - uv run python script/swift_check.py .
+
+  design-check:
+    desc: Trama DESIGN.md 自查
+    cmds:
+      - uv run python script/design_check.py .
+
+  prose-check:
+    desc: Trama 表述规范检查
+    cmds:
+      - uv run python script/prose_check.py .
+
+  prose-check:strict:
+    desc: Trama 表述规范严格检查
+    cmds:
+      - uv run python script/prose_check.py --strict .
+
+  swift-parse:
+    desc: Trama Swift 语法解析（WSL Swift 6）
+    cmds:
+      - task: _swift-parse
+        vars: { TARGET_DIR: '.' }
+
+  hooks:install:
+    desc: 启用本地 Git pre-push 钩子
+    cmds:
+      - git config core.hooksPath script/githooks
+      - echo "Git hooks enabled at script/githooks"
+
+  _check-target:
+    internal: true
+    cmds:
+      - uv run python script/swift_check.py {{.TARGET_DIR}}
+      - uv run python script/design_check.py {{.TARGET_DIR}}
+      - uv run python script/prose_check.py {{.STRICT}} {{.TARGET_DIR}}
+      - task: _swift-parse
+        vars: { TARGET_DIR: '{{.TARGET_DIR}}' }
+
+  _swift-parse:
+    internal: true
+    cmds:
+      - uv run python script/wsl_typecheck.py parse {{.TARGET_DIR}}
