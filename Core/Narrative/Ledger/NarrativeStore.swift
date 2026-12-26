@@ -28,7 +28,7 @@ final class NarrativeProjectGate: @unchecked Sendable {
     }
 }
 
-/// 按 projectID 管理同步闸门的注册表；锁与写令牌不再由调用方手工维护。
+/// 按 projectID 管理叙事同步闸门的注册表。
 enum NarrativeProjectRegistry {
     private static let gates = LockedState<[String: NarrativeProjectGate]>(initialState: [:])
 

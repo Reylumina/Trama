@@ -105,7 +105,7 @@ extension StyleDistiller {
         let trimmedQuery = queryText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !trimmedQuery.isEmpty || !trimmedInstruction.isEmpty else { return samples }
 
-        // 仅用本轮指令做关键词匹配，避免正文高频词锁死特定样本；无独立指令时回退兼容 queryText。
+        // 优先用本轮指令分词匹配，无独立指令时回退 queryText。
         let keywordSource = instructionText != nil ? trimmedInstruction : trimmedQuery
         let queryTokens = keywordSource.isEmpty ? [] : Set(ManuscriptIndex.tokenize(keywordSource))
         let fingerprintSource = trimmedQuery.isEmpty ? trimmedInstruction : trimmedQuery

@@ -5,7 +5,7 @@ import NaturalLanguage
 
 /// 与领域无关的中文分句、句级去重与长度裁剪工具。
 ///
-/// 独立沉淀在 `CoreTextKit`，供账本归约、同步解析与审计工具共同复用，避免底层反依赖同步层。
+/// 叙事文本切句、合并去重与长度裁剪工具。
 public enum NarrativeTextUtilities {
     private static let comparisonPunctuation = Set("，,。；;：:！？!?、·•・\"'“”‘’「」『』（）()【】[]—-… \t\r\n")
     private static let sentenceTerminators: Set<Character> = ["。", "！", "？", "!", "?", "；", ";"]

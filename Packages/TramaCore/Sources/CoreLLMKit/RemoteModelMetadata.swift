@@ -22,7 +22,7 @@ public final class ModelThinkingCache: Sendable {
         initialState: "model_thinking_specs.json"
     )
 
-    /// `queueLabel` 保留应用层既有配置签名；落盘改由后台 `Task` 串行排空，不再创建专用串行队列。
+    /// 配置持久化缓存文件名。
     public static func configure(fileName: String, queueLabel: String) {
         _ = queueLabel
         configuredFileName.withLock { $0 = fileName }

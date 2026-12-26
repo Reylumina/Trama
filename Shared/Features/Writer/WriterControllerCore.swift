@@ -49,25 +49,17 @@ protocol WriterStreamingHost: AnyObject {
 /// 双端写作台共享的预算与准备状态类型。
 enum WriterStreamingShared {
     /// 预算不足时挂起的发送。
-    ///
-    /// 用户气泡在弹窗期间保留在会话中，仅在取消或重试失败时收回；
-    /// 「查看提示词回看」只是离开弹窗，挂起状态原样保留，回来后再弹一次确认。
     struct SuspendedSend {
         let action: PendingAction
-        /// 已经落盘的用户气泡；重试时复用它，不再加第二条。
         let userMessageID: String?
-        /// 弹窗内容，回看结束后重新弹出时用同一份。
         let alert: BudgetAlert
     }
 
     /// 预算弹窗的关闭方式。
     enum BudgetDismissal {
-        /// 先去看提示词回看：挂起的发送和用户气泡都保留。
         case inspectPrompt
-        /// 用户明确取消：收回用户气泡，把指令还给输入框。
         case cancel
 
-        /// 是否收回已经落盘的用户气泡。只有明确取消才收。
         var retractsUserMessage: Bool { self == .cancel }
     }
 

@@ -304,7 +304,7 @@ final class ProjectSession: WindowedManuscriptSession {
         let previousManuscript = lastSavedManuscript
         let previousPageStartOffsets = bodyPageStartOffsets
         let previousPageCount = bodyPageCount
-        // 先保留 dirty，等编码真正结束再清；期间界面显示“保存中”是对的。
+        // 编码结束后再清除 isDirty，期间保持保存中状态。
         Task.detached(priority: .utility) { [weak self] in
             let writeResult = Self.performDiskWrite(
                 store: store,
@@ -509,7 +509,7 @@ final class ProjectSession: WindowedManuscriptSession {
         }
         payloadSaveChannel.endInFlight()
         if let firstError = writeResult.firstError {
-            // 保持 dirty，但不再自动重试：磁盘满时每 2 秒重试只会更糟。
+            // 保留 dirty，避免磁盘满时高频重试。
             if hadBodyDirty { bodyDirty = true }
             isDirty = true
             payloadSaveChannel.clearQueued()

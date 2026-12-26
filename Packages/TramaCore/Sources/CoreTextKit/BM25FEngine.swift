@@ -68,7 +68,7 @@ public enum BM25FEngine {
     }
 
     /// 预建倒排索引：一次构建语料级 `docFreq`、各字段平均长度 `avgFieldLength` 与 `postings`，
-    /// 检索时仅遍历查询词命中的候选文档，不再全表扫描或重算 `CorpusStats`。
+    /// 预建倒排索引：检索时仅遍历查询词命中的候选文档。
     public struct InvertedIndex<ID: Hashable & Sendable>: Sendable {
         private struct MutablePostingList {
             var documentIndices: [Int] = []

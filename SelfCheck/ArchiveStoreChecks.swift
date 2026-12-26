@@ -157,7 +157,7 @@ extension SelfCheck {
                 throw Failure(message: "解密读回应成功")
             }
 
-            // 未加密文件不再自动迁移：应判定为损坏，且不改写原文件。
+            // 未加密明文按损坏处理且不改写原文件。
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
             let plainPayload = try encoder.encode(payload)
