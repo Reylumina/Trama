@@ -42,7 +42,7 @@ actor NarrativeSyncGate {
         currentCommitGeneration(for: projectID) == generation
     }
 
-    func withLock<T>(
+    func withLock<T: Sendable>(
         projectID: String,
         operation: @escaping @MainActor () async throws -> T
     ) async throws -> T {
