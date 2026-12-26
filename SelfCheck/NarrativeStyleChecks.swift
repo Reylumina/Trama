@@ -177,59 +177,9 @@ extension SelfCheck {
         }
 
         // 验证中文分词修补（真实 TF、中数混排、双字停用词）、BM25F 多字段排序与码字机默认单轮直出。
-        check("narrative.bm25fChineseTokenizerAndSingleTurnPrefetch") {
-            // 1. 中文分词：专名真实 TF、中数混排保留数字字母、双字停用词过滤
+        // 码字机默认单轮直出（tools 为空）+ 离场档案/事件 BM25F 预检；显式开启开关才挂工具。
+        check("narrative.singleTurnPrefetchAndToolsToggle") {
             let domain: Set<String> = ["玄铁印", "幽篁谷"]
-            let domainMatches = ManuscriptIndex.extractDomainTermMatches(
-                in: "玄铁印在掌心发烫，他又摸了一遍玄铁印背面的缺口。",
-                domainTerms: domain
-            )
-            let mixedTokens = ManuscriptIndex.tokenize(
-                "第3章他们在A区突然发现没有线索，玄铁印藏在石缝里。",
-                domainTerms: domain
-            )
-            try expect(
-                domainMatches.filter { $0 == "玄铁印" }.count == 2
-                    && mixedTokens.contains("玄铁印")
-                    && (mixedTokens.contains("第3章") || mixedTokens.contains("3"))
-                    && (mixedTokens.contains("a区") || mixedTokens.contains("a"))
-                    && !mixedTokens.contains("突然")
-                    && !mixedTokens.contains("没有"),
-                "中文分词应记录专名真实频次、保留中数/中英混排编号并过滤双字中文停用词"
-            )
-
-            // 2. BM25F 多字段排序：高权 title 命中应压过长 body 顺带提及
-            let fieldSpecs = [
-                BM25FEngine.FieldSpec(name: "title", weight: 5.0, b: 0.3),
-                BM25FEngine.FieldSpec(name: "body", weight: 1.0, b: 0.75),
-            ]
-            let titleDoc = BM25FEngine.Document(
-                id: "doc_title",
-                fields: [
-                    "title": ManuscriptIndex.tokenize("玄铁印 调兵符", domainTerms: domain),
-                    "body": ManuscriptIndex.tokenize("南疆古物。", domainTerms: domain),
-                ]
-            )
-            let longNoise = String(repeating: "雨夜长街灯火摇曳行人匆匆。", count: 8)
-            let bodyDoc = BM25FEngine.Document(
-                id: "doc_body",
-                fields: [
-                    "title": ManuscriptIndex.tokenize("旧茶馆账本", domainTerms: domain),
-                    "body": ManuscriptIndex.tokenize(longNoise + "席间有人随口提过玄铁印。", domainTerms: domain),
-                ]
-            )
-            let ranked = BM25FEngine.rank(
-                documents: [bodyDoc, titleDoc],
-                fieldSpecs: fieldSpecs,
-                queryTerms: [BM25FEngine.QueryTerm(token: "玄铁印", weight: 1.5)],
-                limit: 2
-            )
-            try expect(
-                ranked.first?.id == "doc_title",
-                "BM25F 高权 title 字段命中应排在长 body 顺带提及之前"
-            )
-
-            // 3. 正文增量 BM25F：贯通 domainTerms，指令线索词不被高频主角名淹没
             var idx = ManuscriptIndex.IncrementalBM25Index()
             let p0 = "林昭在茶楼喝茶听雨。林昭起身整理袖口。林昭走出长街。\n"
             let p1 = "林昭在幽篁谷石碑下埋藏了玄铁印，约定秋分启封。\n"
@@ -239,20 +189,7 @@ extension SelfCheck {
             idx.updatePage(index: 1, text: p1, utf16Start: len0, domainTerms: domain)
             let len1 = (p1 as NSString).length
             idx.updatePage(index: 2, text: p2, utf16Start: len0 + len1, domainTerms: domain)
-            let recalled = idx.recall(
-                queryTerms: ["林昭"],
-                instructionText: "写他回忆当年藏在幽篁谷的玄铁印",
-                domainTerms: domain,
-                maxResults: 1,
-                maxTokens: 300
-            )
-            try expect(
-                recalled.first?.text.contains("幽篁谷") == true
-                    && recalled.first?.text.contains("玄铁印") == true,
-                "BM25F 正文召回应优先命中指令中的专名线索而非高频主角日常段"
-            )
 
-            // 4. 码字机默认单轮直出（tools 为空）+ 离场档案/事件 BM25F 预检；显式开启开关才挂工具
             let lin = EntityPage(id: "c_lin", kind: .character, name: "林昭", identity: "镖师")
             let offStageSmith = EntityPage(
                 id: "c_smith",

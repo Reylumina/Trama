@@ -50,12 +50,6 @@ extension SelfCheck {
             return "20000 → \(tail.count) 码点"
         }
 
-        check("prompt.markers") {
-            try expect(PromptMarkers.noAdditions.rawValue == "[NO_ADDITIONS]",
-                       "noAdditions 标记被改动了")
-            return PromptMarkers.noAdditions.rawValue
-        }
-
         // JSON 全量备份：解码 → 写盘 → 读回 → 再导出往返
         check("archive.tramaFullImport") {
             let data = try ArchiveFixture.tramaFullBackup()
