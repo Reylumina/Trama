@@ -249,10 +249,10 @@ extension SelfCheck {
                 activeEvents: events
             )
             try expect(
-                stage2Payload.mapping.entities.count == 20
+                stage2Payload.mapping.entities.count == NarrativeConfig.EntityPromptQuota.byKind[.character, default: 30]
                     && stage2Payload.mapping.events.count == 12
                     && stage2Payload.mapping.events.shortID(for: "evt_old_lin") != nil,
-                "Stage 2 应控制实体上限为 20 且把命中本段实体与场景的早期进行中事件优先排入前 12"
+                "Stage 2 应控制实体上限在人物配额内且把命中本段实体与场景的早期进行中事件优先排入前 12"
             )
 
             // 验证只读工具：高频分布采样、多词空格降级 BM25、模糊/异类实体与事件回退匹配。

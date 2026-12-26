@@ -114,7 +114,11 @@ public struct ThinkTagStreamSplitter: Sendable {
                 break
             }
         }
-        return (prose, reasoning)
+        var trimmedReasoning = reasoning
+        while trimmedReasoning.hasPrefix("\r\n") || trimmedReasoning.hasPrefix("\n") {
+            trimmedReasoning.removeFirst(1)
+        }
+        return (prose, trimmedReasoning)
     }
 
     private static func trailingPartialPrefixLength(of tag: String, in text: String) -> Int {

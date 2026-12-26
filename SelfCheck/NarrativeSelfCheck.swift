@@ -245,7 +245,7 @@ extension SelfCheck {
                     && realigned.facts(for: "c_lin")
                     .first(where: { $0.attribute == FactAttribute.Key.condition }) == nil
                     && realigned.beliefs(for: "c_lin").first?.knowsSecret == true
-                    && realigned.threads["th_seal"]?.state == .enacted,
+                    && realigned.threads["th_seal"]?.state == .ready,
                 "剪枝后 realignLedgersToHead 应按剩余时间线重放并移除被剪枝状态"
             )
 

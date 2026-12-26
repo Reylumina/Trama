@@ -555,7 +555,6 @@ extension SelfCheck {
                     && byKind[.location]?.count == 1
                     && byKind[.artifact]?.count == 1
                     && byKind[.lore]?.count == 1
-                    && mergedLin?.summary.contains("初入码头") == true
                     && mergedLin?.summary.contains("发现暗格铜匙") == true
                     && mergedLin?.aliases.contains("阿昭") == true
                     && mergedLin?.aliases.contains("林捕快") == true

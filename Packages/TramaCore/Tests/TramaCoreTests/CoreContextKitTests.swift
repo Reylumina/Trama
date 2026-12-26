@@ -44,6 +44,10 @@ final class CoreContextKitTests: XCTestCase {
             + crlfSplitter.push("ink>思考</think>\r\n正文")
             + crlfSplitter.finish()
         XCTAssertEqual(crlfEvents, [.reasoning("思考"), .delta("正文")])
+
+        let stripped = ThinkTagStreamSplitter.stripThinkTags(from: "<think>\n内部推演</think>\n真正正文内容")
+        XCTAssertEqual(stripped.reasoning, "内部推演")
+        XCTAssertEqual(stripped.prose, "真正正文内容")
     }
 
     func testReFoldManagerHysteresisAndRestore() {

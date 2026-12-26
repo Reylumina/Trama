@@ -788,7 +788,6 @@ extension SelfCheck {
                     && shenPage != nil
                     && shenPage?.voiceProfile == "字句试探"
                     && shenPage?.hardBoundaries == ["不轻信口头承诺"]
-                    && (linUpdated?.summary.contains("外冷内热") ?? false)
                     && (linUpdated?.summary.contains("当面摊牌试探沈清秋") ?? false)
                     && stage1Parsed.factEvents.count == 2
                     && stage1Parsed.ungroundedFactCount == 1

@@ -387,8 +387,7 @@ extension EntityExtractor {
             &merged.summary,
             incoming: input.summary,
             maxLength: NarrativeConfig.EntityFieldLimit.summary,
-            referenceTexts: [merged.identity],
-            preserveExisting: true
+            referenceTexts: [merged.identity]
         )
         if merged.kind == .character {
             applyFieldUpdate(
@@ -613,18 +612,11 @@ extension EntityExtractor {
         _ target: inout String,
         incoming: String,
         maxLength: Int,
-        referenceTexts: [String],
-        preserveExisting: Bool = false
+        referenceTexts: [String]
     ) {
         guard !incoming.isEmpty else { return }
         let clean = cleanField(incoming, maxLength: maxLength, referenceTexts: referenceTexts)
-        guard !clean.isEmpty else { return }
-        if preserveExisting, !target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let combined = NarrativeTextUtilities.appendUniqueSentences(target, clean)
-            target = EntityResolver.trimToSentenceBoundary(combined, maxLength: maxLength)
-        } else {
-            target = clean
-        }
+        if !clean.isEmpty { target = clean }
     }
 
     public static func parseConsolidationResult(
