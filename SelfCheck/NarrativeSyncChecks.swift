@@ -762,7 +762,7 @@ extension SelfCheck {
             let stage1Raw = """
             {
               "entities": [
-                {"id": "\(linShort1)", "kind": "character", "name": "林昭", "summary": "当面摊牌试探沈清秋", "voice_profile": "语调沉冷"},
+                {"id": "\(linShort1)", "kind": "character", "name": "林昭", "summary": "外冷内热，行事慎密，当面摊牌试探沈清秋", "voice_profile": "语调沉冷"},
                 {"id": "", "kind": "character", "name": "沈清秋", "aliases": ["沈姑娘"], "identity": "南疆暗探", "summary": "城府深沉，此时略显动容", "voice_profile": "字句试探", "hard_boundaries": ["不轻信口头承诺"]}
               ],
               "facts": [

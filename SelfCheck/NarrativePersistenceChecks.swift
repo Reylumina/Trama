@@ -718,7 +718,7 @@ extension SelfCheck {
                 range: targetRange,
                 selection: targetText,
                 instruction: "写得更有压迫感",
-                settings: AppSettings()
+                settings: AppSettings(globalPreset: "保持克制冷峻")
             )
             let rewriteJoined = rewriteMessages.map(\.content).joined(separator: "\n")
             try expect(
