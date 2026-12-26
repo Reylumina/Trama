@@ -15,8 +15,11 @@ final class StorageMetricsViewModel {
         measured = true
     }
 
-    /// 非隔离 async 函数在 Swift 6 并发模型下离开主 Actor 执行，同时继承调用方取消状态。
     nonisolated private static func directoryBytesInBackground(_ root: URL) async -> Int64 {
+        computeDirectoryBytes(root)
+    }
+
+    nonisolated private static func computeDirectoryBytes(_ root: URL) -> Int64 {
         let keys: Set<URLResourceKey> = [
             .isRegularFileKey,
             .totalFileAllocatedSizeKey,

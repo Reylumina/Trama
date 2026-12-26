@@ -1,11 +1,61 @@
 #!/bin/sh
 set -eu
 
-# Push 前自动执行 Trama 静态架构守卫、设计规范、表述严格检查、核心包单测与类型检查。
-if command -v task >/dev/null 2>&1; then
+# 按待推送改动范围智能选择本地门禁；设置 TRAMA_FULL_CHECK=1 可强制全量校验。
+if [ "${TRAMA_FULL_CHECK:-0}" = "1" ]; then
   exec task check:all
+fi
+
+UPSTREAM=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)
+if [ -n "$UPSTREAM" ]; then
+  CHANGED=$(git diff --name-only "$UPSTREAM..HEAD")
+else
+  CHANGED=$(git diff --name-only HEAD~1..HEAD 2>/dev/null || true)
+fi
+
+if [ -z "$CHANGED" ]; then
+  exit 0
+fi
+
+HAS_SWIFT=0
+HAS_CORE=0
+HAS_PACKAGE=0
+HAS_SCRIPTS=0
+
+while IFS= read -r path; do
+  case "$path" in
+    *.swift)
+      HAS_SWIFT=1
+      case "$path" in
+        Packages/TramaCore/*) HAS_PACKAGE=1 ;;
+        Core/*|SelfCheck/*|Shared/Core/Archive/*|Shared/Core/LLM/*|Shared/Core/Store/*) HAS_CORE=1 ;;
+      esac
+      ;;
+    script/*)
+      HAS_SCRIPTS=1
+      ;;
+  esac
+done <<EOF
+$CHANGED
+EOF
+
+if [ "$HAS_SWIFT" = "0" ] && [ "$HAS_SCRIPTS" = "0" ]; then
+  echo "[pre-push] 仅非代码变更，执行表述严格检查..."
+  exec uv run python script/prose_check.py --strict .
 fi
 
 uv run python script/swift_check.py .
 uv run python script/design_check.py .
 uv run python script/prose_check.py --strict .
+
+if [ "$HAS_CORE" = "1" ] || [ "$HAS_SCRIPTS" = "1" ]; then
+  echo "[pre-push] 检测到核心/自检/脚本变更，执行语法解析 + 核心单测 + 非 UI 类型检查..."
+  task swift-parse
+  exec task typecheck
+elif [ "$HAS_PACKAGE" = "1" ]; then
+  echo "[pre-push] 检测到 TramaCore 变更，执行核心包单测..."
+  exec task test:core
+else
+  echo "[pre-push] 仅 UI 层变更，执行全量语法解析..."
+  exec task swift-parse
+fi

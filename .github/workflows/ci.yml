@@ -1,17 +1,30 @@
 name: CI
-run-name: "CI #${{ github.run_number }}"
+run-name: "CI (${{ inputs.target || 'trama' }} · ${{ inputs.scope || 'full' }}) #${{ github.run_number }}"
 
 on:
   workflow_dispatch:
     inputs:
       target:
-        description: iOS SelfCheck target
+        description: Target app
         type: choice
         default: trama
         options:
           - trama
           - muse
           - all
+      scope:
+        description: Validation scope (full / fast Linux-only / ios-only)
+        type: choice
+        default: full
+        options:
+          - full
+          - fast
+          - ios-only
+      selfcheck_only:
+        description: Optional SelfCheck prefix filter (e.g. archive. or narrative.)
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -66,6 +79,7 @@ jobs:
 
   swift-packages:
     name: Swift 6 Package Tests (Linux)
+    if: ${{ (inputs.scope || 'full') != 'ios-only' }}
     runs-on: ubuntu-latest
     container: swift:noble
     timeout-minutes: 10
@@ -80,6 +94,7 @@ jobs:
   ios-selfcheck:
     name: Build & SelfCheck (${{ matrix.name }})
     needs: [static-checks, swift-packages]
+    if: ${{ always() && (inputs.scope || 'full') != 'fast' && needs.static-checks.result == 'success' && (needs.swift-packages.result == 'success' || needs.swift-packages.result == 'skipped') }}
     runs-on: macos-15
     timeout-minutes: 30
     strategy:
@@ -104,11 +119,16 @@ jobs:
           set -euo pipefail
           LOG="$RUNNER_TEMP/${{ matrix.name }}-selfcheck.log"
           xcrun simctl install "${{ steps.sim.outputs.device }}" "${{ steps.sim.outputs.app-path }}"
+          ARGS=(-runSelfCheck)
+          ONLY="${{ inputs.selfcheck_only }}"
+          if [ -n "$ONLY" ]; then
+            ARGS+=("-only=$ONLY")
+          fi
           set +e
           xcrun simctl launch --console-pty \
             "${{ steps.sim.outputs.device }}" \
             "${{ matrix.bundle-id }}" \
-            -runSelfCheck 2>&1 | tee "$LOG"
+            "${ARGS[@]}" 2>&1 | tee "$LOG"
           LAUNCH_EXIT=${PIPESTATUS[0]}
           set -e
           if [ "$LAUNCH_EXIT" -ne 0 ]; then

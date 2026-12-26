@@ -1,10 +1,4 @@
-// 存档导入状态机：读文件、解码、写入与覆盖确认。
-//
-// 读文件、解码与写盘均放在 Task.detached 中执行，避免大备份阻塞主线程；
-// 主线程只更新进度和结果。
-//
-// 流程页由「存档与备份」页推进导航栈，不用 fullScreenCover：文件选取器收起与
-// 自定义弹窗转场并发时，后者可能被系统丢弃导致无响应。
+// 存档导入状态机：后台执行读文件、解码与写盘，主线程只更新进度与结果。
 
 import CoreModelKit
 import Foundation
@@ -236,15 +230,19 @@ final class ArchiveImportController {
             if accessed { url.stopAccessingSecurityScopedResource() }
         }
         try await ensureDownloaded(url)
-        let data = try await Task.detached(priority: .userInitiated) {
-            try ArchiveFileReader.read(url)
-        }.value
+        let data = try await Self.readArchiveData(url)
         try Task.checkCancellation()
         stage = .reading(size: data.count)
         stage = .decoding
-        return try await Task.detached(priority: .userInitiated) {
-            try Archive.openAny(data)
-        }.value
+        return try await Self.decodeArchive(data)
+    }
+
+    nonisolated private static func readArchiveData(_ url: URL) async throws -> Data {
+        try ArchiveFileReader.read(url)
+    }
+
+    nonisolated private static func decodeArchive(_ data: Data) async throws -> sending Archive.AnyArchive {
+        try Archive.openAny(data)
     }
 
     private enum DownloadWait {
