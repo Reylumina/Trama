@@ -41,9 +41,7 @@ public struct ThinkTagStreamSplitter: Sendable {
     private mutating func consumePostCloseNewlineIfNeeded() -> Bool {
         guard trimLeadingNewlineAfterClose else { return true }
         if buffer == "\r" { return false }
-        if buffer.hasPrefix("\r\n") {
-            buffer.removeFirst(2)
-        } else if buffer.hasPrefix("\n") {
+        if buffer.hasPrefix("\r\n") || buffer.hasPrefix("\n") {
             buffer.removeFirst(1)
         }
         trimLeadingNewlineAfterClose = false
@@ -57,9 +55,7 @@ public struct ThinkTagStreamSplitter: Sendable {
         }
         if buffer.hasPrefix(Self.openTag) {
             buffer.removeFirst(Self.openTag.count)
-            if buffer.hasPrefix("\r\n") {
-                buffer.removeFirst(2)
-            } else if buffer.hasPrefix("\n") {
+            if buffer.hasPrefix("\r\n") || buffer.hasPrefix("\n") {
                 buffer.removeFirst(1)
             }
         }

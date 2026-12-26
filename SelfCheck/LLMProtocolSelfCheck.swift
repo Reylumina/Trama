@@ -204,6 +204,7 @@ extension SelfCheck {
             let whitespaceScalars = whitespaceValues.compactMap { Unicode.Scalar($0) }
             let nonWhitespaceScalars = nonWhitespaceValues.compactMap { Unicode.Scalar($0) }
             let matchesCharacterSet = (whitespaceScalars + nonWhitespaceScalars)
+                .filter { $0.value != 0x200B }
                 .allSatisfy { scalar in
                     let isWhitespace = CharacterSet.whitespacesAndNewlines.contains(scalar)
                     return (TokenEstimator.weight(of: scalar) == 0.2) == isWhitespace

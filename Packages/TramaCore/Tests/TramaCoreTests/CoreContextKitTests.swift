@@ -38,6 +38,12 @@ final class CoreContextKitTests: XCTestCase {
             + splitter.push("ink>\n正文开始")
             + splitter.finish()
         XCTAssertEqual(events, [.reasoning("思考内容"), .delta("正文开始")])
+
+        var crlfSplitter = ThinkTagStreamSplitter()
+        let crlfEvents = crlfSplitter.push("<th")
+            + crlfSplitter.push("ink>思考</think>\r\n正文")
+            + crlfSplitter.finish()
+        XCTAssertEqual(crlfEvents, [.reasoning("思考"), .delta("正文")])
     }
 
     func testReFoldManagerHysteresisAndRestore() {

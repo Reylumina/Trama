@@ -192,9 +192,9 @@ extension SelfCheck {
                 includeFacts: true
             )
             try expect(
-                stage1Payload.mapping.entities.count == 20
+                stage1Payload.mapping.entities.count == NarrativeConfig.EntityPromptQuota.byKind[.character, default: 30]
                     && stage1Payload.mapping.entities.shortID(for: lin.id) != nil,
-                "Stage 1 现有实体候选清单应严格收敛至 20 条以内并优先保留本段出场实体"
+                "Stage 1 现有实体候选清单应严格收敛至人物配额以内并优先保留本段出场实体"
             )
 
             let stage1Raw = """

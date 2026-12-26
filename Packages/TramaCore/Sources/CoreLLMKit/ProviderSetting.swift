@@ -81,7 +81,20 @@ public enum ProviderBrand: String, Hashable, Sendable {
     }
 
     public static func matchingPreset(baseURL: String?) -> OpenAICompatiblePreset? {
-        matchingRule(baseURL: baseURL, presetOnly: true)?.preset
+        guard let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !raw.isEmpty else {
+            return nil
+        }
+        let host = URL(string: raw)?.host?.lowercased() ?? raw
+        for preset in OpenAICompatiblePreset.allCases where preset != .custom {
+            guard let presetHost = URL(string: preset.defaultBaseURL)?.host?.lowercased(),
+                  host == presetHost || host.hasSuffix("." + presetHost)
+            else { continue }
+            // OpenCode 同一主机下按量付费（Zen）与订阅（Go）路径不同，只有 /go 段归 Go。
+            if preset == .openCodeGo, !raw.contains("/go") { continue }
+            return preset
+        }
+        return nil
     }
 
     public static func brand(for preset: OpenAICompatiblePreset) -> ProviderBrand? {

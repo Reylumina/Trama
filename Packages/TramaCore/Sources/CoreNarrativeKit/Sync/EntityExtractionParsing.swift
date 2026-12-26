@@ -1,4 +1,5 @@
 ﻿import CoreModelKit
+import CoreTextKit
 import Foundation
 
 extension EntityExtractor {
@@ -386,7 +387,8 @@ extension EntityExtractor {
             &merged.summary,
             incoming: input.summary,
             maxLength: NarrativeConfig.EntityFieldLimit.summary,
-            referenceTexts: [merged.identity]
+            referenceTexts: [merged.identity],
+            preserveExisting: true
         )
         if merged.kind == .character {
             applyFieldUpdate(
@@ -431,20 +433,11 @@ extension EntityExtractor {
         let nextKeywords = EntityResolver.deduplicatedNonEmptyStrings(
             merged.triggerKeywords + input.triggerKeywords
         )
-        let incomingIdentity = input.identity.isEmpty ? input.summary : input.identity
-        let mergedIdentity = merged.identity.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? EntityResolver.trimToSentenceBoundary(
-                incomingIdentity,
-                maxLength: NarrativeConfig.EntityFieldLimit.identity
-            )
-            : merged.identity
         let changed = nextAliases != merged.aliases
             || nextKeywords != merged.triggerKeywords
-            || mergedIdentity != merged.identity
         if changed {
             merged.aliases = nextAliases
             merged.triggerKeywords = nextKeywords
-            merged.identity = mergedIdentity
             merged.updatedAt = now
             state.storeUpsert(merged, added: false)
         }
@@ -620,11 +613,18 @@ extension EntityExtractor {
         _ target: inout String,
         incoming: String,
         maxLength: Int,
-        referenceTexts: [String]
+        referenceTexts: [String],
+        preserveExisting: Bool = false
     ) {
         guard !incoming.isEmpty else { return }
         let clean = cleanField(incoming, maxLength: maxLength, referenceTexts: referenceTexts)
-        if !clean.isEmpty { target = clean }
+        guard !clean.isEmpty else { return }
+        if preserveExisting, !target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let combined = NarrativeTextUtilities.appendUniqueSentences(target, clean)
+            target = EntityResolver.trimToSentenceBoundary(combined, maxLength: maxLength)
+        } else {
+            target = clean
+        }
     }
 
     public static func parseConsolidationResult(
