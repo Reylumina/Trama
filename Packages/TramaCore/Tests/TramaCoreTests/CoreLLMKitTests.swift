@@ -232,13 +232,18 @@ struct CoreLLMKitTests {
         #expect(first != other)
     }
 
-    @Test("预设域名反推严格匹配 host 与 OpenCode /go 路径")
-    func presetHostMatching() {
-        #expect(OpenAICompatiblePreset.match(baseURL: "https://api.kimi.com/coding/v1") == .custom)
-        #expect(OpenAICompatiblePreset.match(baseURL: "https://api.moonshot.cn/v1") == .kimi)
-        #expect(OpenAICompatiblePreset.match(baseURL: "https://open.bigmodel.cn/api/paas/v4") == .zai)
-        #expect(OpenAICompatiblePreset.match(baseURL: "https://opencode.ai/zen/go/v1") == .openCodeGo)
-        #expect(OpenAICompatiblePreset.match(baseURL: "https://opencode.ai/zen/v1") == .custom)
+    @Test(
+        "预设域名反推严格匹配 host 与 OpenCode /go 路径",
+        arguments: [
+            ("https://api.kimi.com/coding/v1", OpenAICompatiblePreset.custom),
+            ("https://api.moonshot.cn/v1", .kimi),
+            ("https://open.bigmodel.cn/api/paas/v4", .zai),
+            ("https://opencode.ai/zen/go/v1", .openCodeGo),
+            ("https://opencode.ai/zen/v1", .custom),
+        ]
+    )
+    func presetHostMatching(baseURL: String, expected: OpenAICompatiblePreset) {
+        #expect(OpenAICompatiblePreset.match(baseURL: baseURL) == expected)
     }
 
     @Test("Gemini 域名规范化、默认模型与思考温度策略")

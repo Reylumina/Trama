@@ -6,12 +6,20 @@ import Testing
 @Suite("CoreContextKit")
 struct CoreContextKitTests {
 
-    @Test func tokenEstimatorMatchesExpectedFormula() {
-        #expect(TokenEstimator.estimate("你好") == 9)
-        #expect(TokenEstimator.estimate("abc") == 8)
-        #expect(TokenEstimator.estimate("") == 6)
-        #expect(TokenEstimator.contextWindow(for: "deepseek-flash") == 1_000_000)
-        #expect(TokenEstimator.contextWindow(for: "unknown-model") == 64_000)
+    @Test(
+        "TokenEstimator 按码点权重与固定开销估算",
+        arguments: [("你好", 9), ("abc", 8), ("", 6)]
+    )
+    func tokenEstimatorMatchesExpectedFormula(text: String, expected: Int) {
+        #expect(TokenEstimator.estimate(text) == expected)
+    }
+
+    @Test(
+        "TokenEstimator 返回已知与未知模型的默认上下文窗口",
+        arguments: [("deepseek-flash", 1_000_000), ("unknown-model", 64_000)]
+    )
+    func tokenEstimatorContextWindow(model: String, expected: Int) {
+        #expect(TokenEstimator.contextWindow(for: model) == expected)
     }
 
     @Test func tokenEstimatorScalarsAndSlices() {

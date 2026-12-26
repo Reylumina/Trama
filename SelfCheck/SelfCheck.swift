@@ -22,20 +22,34 @@ enum SelfCheck {
             .map { String($0.dropFirst(6)) }
     }()
 
-    private static var lines: [String] = []
-    private static var failures = 0
+    private struct RunReport {
+        var lines: [String] = []
+        var failureCount = 0
+
+        mutating func recordPass(_ name: String, detail: String) {
+            lines.append("PASS  \(name)  \(detail)")
+        }
+
+        mutating func recordFailure(_ name: String, message: String) {
+            failureCount += 1
+            lines.append("FAIL  \(name)  \(message)")
+        }
+    }
+
+    private final class AsyncOutcomeBox {
+        var result: Result<String, Error>?
+    }
+
+    private static var activeReport = RunReport()
 
     static func check(_ name: String, _ body: () throws -> String) {
         if let prefix = filterPrefix, !name.hasPrefix(prefix) { return }
         do {
-            let detail = try body()
-            lines.append("PASS  \(name)  \(detail)")
+            activeReport.recordPass(name, detail: try body())
         } catch let failure as Failure {
-            failures += 1
-            lines.append("FAIL  \(name)  \(failure.message)")
+            activeReport.recordFailure(name, message: failure.message)
         } catch {
-            failures += 1
-            lines.append("FAIL  \(name)  \(error.localizedDescription)")
+            activeReport.recordFailure(name, message: error.localizedDescription)
         }
     }
 
@@ -61,39 +75,34 @@ enum SelfCheck {
         throw Failure(message: "[\(file):\(line)] \(prefix)actual=\(String(describing: actual)) expected=\(String(describing: expected))")
     }
 
-    /// 异步自检的结果。只在主线程读写，`checkAsync` 泵 RunLoop 等它落值。
-    private static var asyncResult: Result<String, Error>?
-
     /// 在 MainActor 任务中运行异步自检并泵主线程 RunLoop 等待完成（最多 15 秒）。
     static func checkAsync(
         _ name: String,
         _ body: @escaping @MainActor () async throws -> String
     ) {
         if let prefix = filterPrefix, !name.hasPrefix(prefix) { return }
-        asyncResult = nil
+        let box = AsyncOutcomeBox()
         Task { @MainActor in
             do {
-                asyncResult = .success(try await body())
+                box.result = .success(try await body())
             } catch {
-                asyncResult = .failure(error)
+                box.result = .failure(error)
             }
         }
         let deadline = Date().addingTimeInterval(15)
-        while asyncResult == nil, Date() < deadline {
+        while box.result == nil, Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         }
-        guard let result = asyncResult else {
-            failures += 1
-            lines.append("FAIL  \(name)  等待主线程回调超时")
+        guard let result = box.result else {
+            activeReport.recordFailure(name, message: "等待主线程回调超时")
             return
         }
         switch result {
         case .success(let detail):
-            lines.append("PASS  \(name)  \(detail)")
+            activeReport.recordPass(name, detail: detail)
         case .failure(let error):
-            failures += 1
             let message = (error as? Failure)?.message ?? error.localizedDescription
-            lines.append("FAIL  \(name)  \(message)")
+            activeReport.recordFailure(name, message: message)
         }
     }
 
@@ -102,21 +111,8 @@ enum SelfCheck {
         #if DEBUG
         PayloadCipher.useSelfCheckKey()
         #endif
-        lines.append("=== SelfCheck ===")
-
-        // token 估算（校验码点加权规则与固定消息开销）
-        check("token.estimate") {
-            // "你好" = 2 个汉字 → 2.0 * 1.2 = 2.4 → ceil 3 → +6 = 9
-            let cjk = TokenEstimator.estimate("你好")
-            try expect(cjk == 9, "「你好」应为 9，实际 \(cjk)")
-            // "abc" = 3 个 ASCII 字母 → 0.84 * 1.2 = 1.008 → ceil 2 → +6 = 8
-            let ascii = TokenEstimator.estimate("abc")
-            try expect(ascii == 8, "「abc」应为 8，实际 \(ascii)")
-            // 空串至少是固定开销
-            let empty = TokenEstimator.estimate("")
-            try expect(empty == 6, "空串应为 6，实际 \(empty)")
-            return "cjk=\(cjk) ascii=\(ascii) empty=\(empty)"
-        }
+        activeReport = RunReport(lines: ["=== SelfCheck ==="])
+        defer { activeReport = RunReport() }
 
         // LLMTokenUsage 统计（优先采用服务端 usage，缺失时自动回退至本地 TokenEstimator）
         check("token.usageResolution") {
@@ -795,10 +791,11 @@ enum SelfCheck {
         runArchiveAndStoreChecks()
         runWorldAndWriterChecks()
 
-        lines.append("=== \(failures == 0 ? "ALL PASS" : "\(failures) FAILED") ===")
-        for line in lines { print(line) }
+        let failureCount = activeReport.failureCount
+        activeReport.lines.append("=== \(failureCount == 0 ? "ALL PASS" : "\(failureCount) FAILED") ===")
+        for line in activeReport.lines { print(line) }
         fflush(stdout)
-        return failures == 0 ? 0 : 1
+        return failureCount == 0 ? 0 : 1
     }
 }
 #endif
