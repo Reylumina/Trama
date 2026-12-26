@@ -9,11 +9,33 @@ import Foundation
 /// 确立但已滑出编辑末尾窗口的地理、时间、物件与设定细节。
 public enum ManuscriptIndex {
 
+    private enum Config {
+        static let entityFieldWeight = 3.5
+        static let entityFieldB = 0.15
+        static let bodyFieldWeight = 1.0
+        static let bodyFieldB = 0.75
+
+        static let instructionQueryWeight = 1.5
+        static let explicitTermWeightWithInstruction = 0.8
+        static let explicitTermWeightStandalone = 1.0
+
+        static let bm25K1 = 1.5
+        static let minScoreThreshold = 0.35
+
+        /// 超过此 UTF-16 长度的无标点长段拆分为重叠窗口，避免单窗口挤占预算。
+        static let longSpanThresholdUTF16 = 420
+        static let longSpanSliceUTF16 = 280
+        static let longSpanOverlapUTF16 = 40
+
+        /// 未覆盖的早期正文需超过此字符数才触发历史 BM25 召回。
+        static let minUncoveredHistoryChars = 80
+    }
+
     /// 正文句窗双字段 BM25F 规格：窗口内命中的领域专名（`entities`）权重高于常规正文（`body`）；
-    /// `entities` 为稀疏字段，采用较低长度归一化系数（`b = 0.15`）避免含多个专名的窗口被过度惩罚。
+    /// `entities` 为稀疏字段，采用较低长度归一化系数避免含多个专名的窗口被过度惩罚。
     public static let windowFieldSpecs: [BM25FEngine.FieldSpec] = [
-        BM25FEngine.FieldSpec(name: "entities", weight: 3.5, b: 0.15),
-        BM25FEngine.FieldSpec(name: "body", weight: 1.0, b: 0.75),
+        BM25FEngine.FieldSpec(name: "entities", weight: Config.entityFieldWeight, b: Config.entityFieldB),
+        BM25FEngine.FieldSpec(name: "body", weight: Config.bodyFieldWeight, b: Config.bodyFieldB),
     ]
 
     /// 构造带查询侧权重的词元：用户指令线索词（`1.5`）高于高频在场实体名（`0.8`），避免主角名淹没指令核心线索。
@@ -27,14 +49,14 @@ public enum ManuscriptIndex {
         let cleanInstruction = instructionText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanInstruction.isEmpty {
             for token in tokenize(cleanInstruction, domainTerms: domainTerms) {
-                weighted.append(BM25FEngine.QueryTerm(token: token, weight: 1.5))
+                weighted.append(BM25FEngine.QueryTerm(token: token, weight: Config.instructionQueryWeight))
             }
             for raw in cleanInstruction.components(
                 separatedBy: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
             ) {
                 let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 if lower.count >= 2 && lower.count <= 6 && !stopTokens.contains(lower) {
-                    weighted.append(BM25FEngine.QueryTerm(token: lower, weight: 1.5))
+                    weighted.append(BM25FEngine.QueryTerm(token: lower, weight: Config.instructionQueryWeight))
                 }
             }
         }
@@ -43,7 +65,9 @@ public enum ManuscriptIndex {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { $0.count >= 2 }
         if !explicitTerms.isEmpty {
-            let explicitWeight = cleanInstruction.isEmpty ? 1.0 : 0.8
+            let explicitWeight = cleanInstruction.isEmpty
+                ? Config.explicitTermWeightStandalone
+                : Config.explicitTermWeightWithInstruction
             for token in tokenize(explicitTerms.joined(separator: " "), domainTerms: domainTerms) {
                 weighted.append(BM25FEngine.QueryTerm(token: token, weight: explicitWeight))
             }
@@ -368,9 +392,6 @@ public enum ManuscriptIndex {
             )
         }
 
-        private static let bm25K1 = 1.5
-        private static let minScoreThreshold = 0.35
-
         private struct BM25ScanAccumulator {
             var totalDocCount = 0
             var totalBodyTokens = 0
@@ -472,8 +493,8 @@ public enum ManuscriptIndex {
                 queryTerms: weightedQuery,
                 stats: stats,
                 fieldSpecs: ManuscriptIndex.windowFieldSpecs,
-                k1: Self.bm25K1,
-                minScore: Self.minScoreThreshold,
+                k1: Config.bm25K1,
+                minScore: Config.minScoreThreshold,
                 recencyBias: recencyBias
             ) else { return nil }
             return Excerpt(index: item.globalIndex, text: item.text, score: score)
@@ -528,8 +549,8 @@ public enum ManuscriptIndex {
             documents: documents,
             fieldSpecs: windowFieldSpecs,
             queryTerms: weightedQuery,
-            k1: 1.5,
-            minScore: 0.35,
+            k1: Config.bm25K1,
+            minScore: Config.minScoreThreshold,
             limit: max(maxResults * 2, maxResults + 2)
         )
         guard !hits.isEmpty else { return [] }
@@ -592,19 +613,19 @@ public enum ManuscriptIndex {
         // 展平过长无标点段落，避免单个窗口过大挤占上下文预算。
         var normalizedSpans: [NSRange] = []
         for span in rawSpans {
-            if span.length <= 420 {
+            if span.length <= Config.longSpanThresholdUTF16 {
                 normalizedSpans.append(span)
             } else {
                 var offset = span.location
                 let endLimit = span.location + span.length
                 while offset < endLimit {
-                    var sliceLen = min(280, endLimit - offset)
+                    var sliceLen = min(Config.longSpanSliceUTF16, endLimit - offset)
                     if offset + sliceLen < endLimit, sliceLen > 1 {
                         sliceLen = max(1, UTF16Boundary.alignBackward(offset + sliceLen, in: nsText) - offset)
                     }
                     normalizedSpans.append(NSRange(location: offset, length: sliceLen))
                     if offset + sliceLen >= endLimit { break }
-                    let rawNext = offset + max(1, sliceLen - 40)
+                    let rawNext = offset + max(1, sliceLen - Config.longSpanOverlapUTF16)
                     offset = rawNext < endLimit
                         ? max(offset + 1, UTF16Boundary.alignBackward(rawNext, in: nsText))
                         : rawNext
@@ -684,7 +705,7 @@ public enum ManuscriptIndex {
         }
         let fullCount = causalText.count
         let activeCount = activeWindowText.count
-        guard fullCount > activeCount + 80 else { return "" }
+        guard fullCount > activeCount + Config.minUncoveredHistoryChars else { return "" }
         let endIndex = causalText.index(causalText.endIndex, offsetBy: -activeCount)
         return String(causalText[..<endIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
