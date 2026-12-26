@@ -3,6 +3,15 @@ run-name: "CI #${{ github.run_number }}"
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: iOS SelfCheck target
+        type: choice
+        default: trama
+        options:
+          - trama
+          - muse
+          - all
 
 permissions:
   contents: read
@@ -46,19 +55,22 @@ jobs:
 
   ios-selfcheck:
     name: Build & SelfCheck (${{ matrix.name }})
+    if: ${{ (inputs.target || 'trama') == 'all' || (inputs.target || 'trama') == matrix.key }}
     runs-on: macos-15
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: Trama
+          - key: trama
+            name: Trama
             project: Trama.xcodeproj
             scheme: Trama
             app-name: Trama.app
             bundle-id: com.reylumina.trama
             pass-marker: "=== ALL PASS ==="
-          - name: Muse
+          - key: muse
+            name: Muse
             project: Muse/Muse.xcodeproj
             scheme: Muse
             app-name: Muse.app
