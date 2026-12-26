@@ -68,7 +68,7 @@ public enum EntityActivationMode: String, Codable, Hashable, CaseIterable, Senda
 }
 
 /// 按单个实体拆分的独立档案页，支持按需按页读写。
-public struct EntityPage: Identifiable, Codable, Hashable {
+public struct EntityPage: Identifiable, Codable, Hashable, Sendable {
     public enum ActivationModeDefault: DefaultValueProvider {
         public static let defaultValue: EntityActivationMode = .mentioned
     }
@@ -296,7 +296,7 @@ public struct EntityPage: Identifiable, Codable, Hashable {
 }
 
 /// 关键事件状态：区分仍待推进的进行中事件与因果已闭合的完结事件。
-public enum EpisodicEventStatus: String, Codable, Hashable, CaseIterable {
+public enum EpisodicEventStatus: String, Codable, Hashable, CaseIterable, Sendable {
     case ongoing
     case resolved
 
@@ -309,7 +309,7 @@ public enum EpisodicEventStatus: String, Codable, Hashable, CaseIterable {
 }
 
 /// 结构化情节关键事件：桥接零散剧情节拍与高阶金字塔摘要，保留因果链、参与实体与故事线归属。
-public struct EpisodicEvent: Identifiable, Codable, Hashable {
+public struct EpisodicEvent: Identifiable, Codable, Hashable, Sendable {
     public var id: String
     public var title: String
     public var arcTitle: String
@@ -380,7 +380,7 @@ public struct EpisodicEvent: Identifiable, Codable, Hashable {
 }
 
 /// 分层叙事时间摘要：由远及近保留卷纲、跨场情节闭包与近期场次卡片。
-public struct NarrativePyramid: Codable, Hashable {
+public struct NarrativePyramid: Codable, Hashable, Sendable {
     public var volumeOneLiners: [String]
     public var closedPlotlines: [String]
     public var recentSceneCards: [String]
@@ -399,7 +399,7 @@ public struct NarrativePyramid: Codable, Hashable {
     }
 }
 
-public struct NarrativePyramidPatch: Codable, Hashable {
+public struct NarrativePyramidPatch: Codable, Hashable, Sendable {
     public var addedVolumeOneLiners: [String]
     public var addedClosedPlotlines: [String]
     public var addedRecentSceneCards: [String]
@@ -424,7 +424,7 @@ public struct NarrativePyramidPatch: Codable, Hashable {
     }
 }
 
-public enum AnchorKind: String, Codable, Hashable {
+public enum AnchorKind: String, Codable, Hashable, Sendable {
     case entityMention
     case location
     case artifactOrCount
@@ -432,7 +432,7 @@ public enum AnchorKind: String, Codable, Hashable {
 }
 
 /// 基于确定性规则抽取的原文细节定位点，不消耗模型请求。
-public struct MechanicalAnchor: Identifiable, Codable, Hashable {
+public struct MechanicalAnchor: Identifiable, Codable, Hashable, Sendable {
     public var id: String
     public var kind: AnchorKind
     public var surfaceText: String
@@ -455,7 +455,7 @@ public struct MechanicalAnchor: Identifiable, Codable, Hashable {
 }
 
 /// 原文机械定位索引，查询时严格遵守因果偏移截断以防泄露后续正文。
-public struct AnchorIndex: Codable, Hashable {
+public struct AnchorIndex: Codable, Hashable, Sendable {
     public var version: UInt64
     public var anchors: [MechanicalAnchor]
     public var indexedUTF16Length: Int

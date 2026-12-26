@@ -57,7 +57,7 @@ public enum AuthorityRank: Int, Codable, Hashable, Comparable, Sendable {
 }
 
 /// 客观世界事实单步事件：记录实体属性变化、来源节点、权威等级与原文引用锚点。
-public struct WorldFactEvent: Identifiable, Codable, Hashable {
+public struct WorldFactEvent: Identifiable, Codable, Hashable, Sendable {
     public var id: String
     public var entityID: String
     public var attribute: String
@@ -142,7 +142,7 @@ public struct EpistemicBelief: Identifiable, Codable, Hashable, Sendable {
 }
 
 /// 前瞻伏笔生命周期状态，分离「埋设待发」「条件就绪」「已写入场」与「终态」。
-public enum ThreadLifecycle: String, Codable, Hashable {
+public enum ThreadLifecycle: String, Codable, Hashable, Sendable {
     case pending
     case ready
     case enacted
@@ -165,13 +165,13 @@ public enum ThreadLifecycle: String, Codable, Hashable {
 }
 
 /// 伏笔触发模式：`.once` 在进入 `.enacted` 后锁定，避免被重复兑现。
-public enum RecurrenceKind: String, Codable, Hashable {
+public enum RecurrenceKind: String, Codable, Hashable, Sendable {
     case once
     case recurring
 }
 
 /// 前瞻伏笔条目：记录触发线索、目标跨度、证据锚点与生命周期状态。
-public struct ProspectiveThread: Identifiable, Codable, Hashable {
+public struct ProspectiveThread: Identifiable, Codable, Hashable, Sendable {
     public var id: String
     public var goal: String
     public var activationCue: String

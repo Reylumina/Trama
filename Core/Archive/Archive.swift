@@ -77,7 +77,7 @@ enum Archive {
         }
     }
 
-    struct ProjectBackup: Codable {
+    struct ProjectBackup: Codable, Sendable {
         var project: Project
         var payload: ProjectPayload
         var universeEntries: [UniverseEntry]
@@ -104,7 +104,7 @@ enum Archive {
         }
     }
 
-    struct ProjectArchivePayload: Codable {
+    struct ProjectArchivePayload: Codable, Sendable {
         var formatVersion: Int
         var createdAt: Int64
         var projects: [ProjectBackup]
@@ -116,7 +116,7 @@ enum Archive {
         }
     }
 
-    struct FullBackupPayload: Codable {
+    struct FullBackupPayload: Codable, Sendable {
         var formatVersion: Int
         var createdAt: Int64
         var settings: AppSettings
@@ -169,7 +169,7 @@ enum Archive {
         }
     }
 
-    enum AnyArchive {
+    enum AnyArchive: Sendable {
         case projects(ProjectArchivePayload)
         case full(FullBackupPayload)
 

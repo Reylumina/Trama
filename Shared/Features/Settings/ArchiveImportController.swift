@@ -241,8 +241,15 @@ final class ArchiveImportController {
         try ArchiveFileReader.read(url)
     }
 
-    nonisolated private static func decodeArchive(_ data: Data) async throws -> sending Archive.AnyArchive {
+    nonisolated private static func decodeArchive(_ data: Data) async throws -> Archive.AnyArchive {
         try Archive.openAny(data)
+    }
+
+    nonisolated private static func restoreProject(
+        _ backup: Archive.ProjectBackup,
+        into files: FileStore
+    ) async throws -> Project? {
+        try Archive.restore([backup], into: files).first
     }
 
     private enum DownloadWait {
@@ -299,12 +306,7 @@ final class ArchiveImportController {
 
             let restoredProject: Project?
             do {
-                restoredProject = try await Task.detached(priority: .userInitiated) {
-                    try Archive.restore(
-                        [backup],
-                        into: files
-                    ).first
-                }.value
+                restoredProject = try await Self.restoreProject(backup, into: files)
             } catch {
                 existingSession?.resumeSaving()
                 throw error

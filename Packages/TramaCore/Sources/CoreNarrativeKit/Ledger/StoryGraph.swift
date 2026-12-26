@@ -1,7 +1,7 @@
 import Foundation
 
 /// 剧情图结构校验与节点寻址错误。
-public enum StoryGraphError: Error, LocalizedError, Equatable {
+public enum StoryGraphError: Error, LocalizedError, Equatable, Sendable {
     case missingRoot
     case duplicateNodeID(String)
     case missingParent(nodeID: String, parentID: String)
@@ -25,7 +25,7 @@ public enum StoryGraphError: Error, LocalizedError, Equatable {
 }
 
 /// 剧情节点来源：区分根节点、作者采纳正文、手稿增量同步与待写规划节拍。
-public enum PlotNodeOrigin: String, Codable, Hashable {
+public enum PlotNodeOrigin: String, Codable, Hashable, Sendable {
     case root
     case userCommit
     case manuscriptSync
@@ -43,7 +43,7 @@ public enum PlotNodeOrigin: String, Codable, Hashable {
 }
 
 /// 剧情时间线节点：记录父节点、来源、正文位置、状态增量与原地修订。
-public struct PlotNode: Identifiable, Codable, Hashable {
+public struct PlotNode: Identifiable, Codable, Hashable, Sendable {
     public var id: String
     public var parentID: String?
     public var origin: PlotNodeOrigin
@@ -123,7 +123,7 @@ public struct PlotNode: Identifiable, Codable, Hashable {
 }
 
 /// 线性剧情时间线：按父指针顺序重放情节节点与原地修订。
-public struct StoryGraph: Codable, Hashable {
+public struct StoryGraph: Codable, Hashable, Sendable {
     public var rootNodeID: String
     public var headNodeID: String
     public var nodes: [String: PlotNode]

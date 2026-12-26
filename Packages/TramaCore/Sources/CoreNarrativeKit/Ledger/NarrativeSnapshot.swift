@@ -2,8 +2,8 @@
 import Foundation
 
 /// 前瞻伏笔状态迁移的单步事件。
-public struct ProspectiveThreadEvent: Identifiable, Codable, Hashable {
-    public enum Kind: String, Codable, Hashable {
+public struct ProspectiveThreadEvent: Identifiable, Codable, Hashable, Sendable {
+    public enum Kind: String, Codable, Hashable, Sendable {
         case plant
         case promoteReady
         case markEnacted
@@ -55,7 +55,7 @@ public struct ProspectiveThreadEvent: Identifiable, Codable, Hashable {
 }
 
 /// 实体合并指令：将重复建档的 `sourceID` 并入 `targetID`，随剧情节点记录以支持重放与撤销。
-public struct EntityMergeDirective: Codable, Hashable {
+public struct EntityMergeDirective: Codable, Hashable, Sendable {
     public var sourceID: String
     public var targetID: String
     public var canonicalName: String
@@ -78,7 +78,7 @@ public struct EntityMergeDirective: Codable, Hashable {
 }
 
 /// 单个剧情节点附带的增量变更，交由 `StateReducer` 统一合并。
-public struct PlotNodeDelta: Codable, Hashable {
+public struct PlotNodeDelta: Codable, Hashable, Sendable {
     public var entityPageUpserts: [EntityPage]
     /// 整页替换实体档案（用于作者手改或清理），重放时直接覆盖同名字段。
     public var entityPageReplacements: [EntityPage]
@@ -136,7 +136,7 @@ public struct PlotNodeDelta: Codable, Hashable {
 }
 
 /// 被确定性规则拦截的低权威覆写或重复伏笔触发告警，保留供作者确认。
-public struct StateConflictWarning: Identifiable, Codable, Hashable {
+public struct StateConflictWarning: Identifiable, Codable, Hashable, Sendable {
     public var id: String
     public var entityID: String
     public var attribute: String
@@ -177,7 +177,7 @@ public struct StateConflictWarning: Identifiable, Codable, Hashable {
 }
 
 /// 叙事账本的七张核心表：事实、事实历史、认知、认知历史、伏笔、关键事件与冲突提示。
-public struct NarrativeLedger: Codable, Hashable {
+public struct NarrativeLedger: Codable, Hashable, Sendable {
     public var headNodeID: String?
     public var activeFacts: [String: WorldFactEvent]
     public var factHistory: [WorldFactEvent]
@@ -258,7 +258,7 @@ public struct NarrativeLedger: Codable, Hashable {
 }
 
 /// 沿剧情图重放至指定节点后得到的确定性叙事状态快照。
-public struct NarrativeSnapshot: Codable, Hashable {
+public struct NarrativeSnapshot: Codable, Hashable, Sendable {
     public var atNodeID: String
     public var pathNodeIDs: [String]
     public var entityPages: [String: EntityPage]

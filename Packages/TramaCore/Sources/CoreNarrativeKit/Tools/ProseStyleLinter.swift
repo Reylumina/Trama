@@ -38,7 +38,7 @@ public struct StyleLintThresholds: Codable, Hashable, Sendable {
 }
 
 /// 按文风语域切换体检基线（对应 MUSE App. F：文学与网文的基线密度应分离）。
-public enum StyleLintProfile: String, CaseIterable, Identifiable {
+public enum StyleLintProfile: String, CaseIterable, Identifiable, Sendable {
     case literary
     case webFiction
 
@@ -260,7 +260,7 @@ public enum ProseStyleLinter {
 }
 
 /// 静态中文文风密度检查报告：记录每千字频次指标与标红原文片段。
-public struct StyleLintReport: Codable, Hashable {
+public struct StyleLintReport: Codable, Hashable, Sendable {
     public var metricsPer1KChars: [String: Double]
     public var flaggedSpans: [TextSpanAnchor]
     public var checkedAt: Date
