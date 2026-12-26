@@ -46,13 +46,6 @@ public struct NarrativeState: Codable, Hashable {
         set { ledger.conflictWarnings = newValue }
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case schemaVersion, storyGraph, entityPages, ledger, pyramid, anchorIndex
-        case reFoldBoundary, preservedStyle, latestStyleLint, hasLiveLedgers
-        case pendingSyncNodeIDs, syncedManuscriptUTF16Offset, activePOVCharacterID, revision
-        case activeFacts, epistemicBeliefs, threads, episodicEvents, conflictWarnings
-    }
-
     public init(
         schemaVersion: Int = NarrativeState.currentSchemaVersion,
         storyGraph: StoryGraph = StoryGraph.makeInitial(),
@@ -95,61 +88,6 @@ public struct NarrativeState: Codable, Hashable {
         self.syncedManuscriptUTF16Offset = syncedManuscriptUTF16Offset
         self.activePOVCharacterID = activePOVCharacterID
         self.revision = revision
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let decodedGraph = try c.decodeIfPresent(StoryGraph.self, forKey: .storyGraph)
-            ?? StoryGraph.makeInitial()
-        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion)
-            ?? Self.currentSchemaVersion
-        self.storyGraph = decodedGraph
-        self.entityPages = try c.decodeIfPresent([String: EntityPage].self, forKey: .entityPages) ?? [:]
-        if let decodedLedger = try c.decodeIfPresent(NarrativeLedger.self, forKey: .ledger) {
-            self.ledger = decodedLedger
-        } else {
-            self.ledger = NarrativeLedger(
-                headNodeID: decodedGraph.headNodeID,
-                activeFacts: try c.decodeIfPresent([String: WorldFactEvent].self, forKey: .activeFacts) ?? [:],
-                epistemicBeliefs: try c.decodeIfPresent([String: EpistemicBelief].self, forKey: .epistemicBeliefs) ?? [:],
-                threads: try c.decodeIfPresent([String: ProspectiveThread].self, forKey: .threads) ?? [:],
-                episodicEvents: try c.decodeIfPresent([String: EpisodicEvent].self, forKey: .episodicEvents) ?? [:],
-                conflictWarnings: try c.decodeIfPresent([StateConflictWarning].self, forKey: .conflictWarnings) ?? []
-            )
-        }
-        self.pyramid = try c.decodeIfPresent(NarrativePyramid.self, forKey: .pyramid) ?? NarrativePyramid()
-        self.anchorIndex = try c.decodeIfPresent(AnchorIndex.self, forKey: .anchorIndex) ?? AnchorIndex()
-        self.reFoldBoundary = try c.decodeIfPresent(ReFoldBoundary.self, forKey: .reFoldBoundary)
-            ?? ReFoldBoundary()
-        self.preservedStyle = try c.decodeIfPresent(StyleDistillation.self, forKey: .preservedStyle)
-            ?? StyleDistillation()
-        self.latestStyleLint = try c.decodeIfPresent(StyleLintReport.self, forKey: .latestStyleLint)
-        self.hasLiveLedgers = try c.decodeIfPresent(Bool.self, forKey: .hasLiveLedgers) ?? false
-        self.pendingSyncNodeIDs = try c.decodeIfPresent([String].self, forKey: .pendingSyncNodeIDs) ?? []
-        self.syncedManuscriptUTF16Offset = try c.decodeIfPresent(
-            Int.self,
-            forKey: .syncedManuscriptUTF16Offset
-        ) ?? 0
-        self.activePOVCharacterID = try c.decodeIfPresent(String.self, forKey: .activePOVCharacterID)
-        self.revision = try c.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(schemaVersion, forKey: .schemaVersion)
-        try c.encode(storyGraph, forKey: .storyGraph)
-        try c.encode(entityPages, forKey: .entityPages)
-        try c.encode(ledger, forKey: .ledger)
-        try c.encode(pyramid, forKey: .pyramid)
-        try c.encode(anchorIndex, forKey: .anchorIndex)
-        try c.encode(reFoldBoundary, forKey: .reFoldBoundary)
-        try c.encode(preservedStyle, forKey: .preservedStyle)
-        try c.encodeIfPresent(latestStyleLint, forKey: .latestStyleLint)
-        try c.encode(hasLiveLedgers, forKey: .hasLiveLedgers)
-        try c.encode(pendingSyncNodeIDs, forKey: .pendingSyncNodeIDs)
-        try c.encode(syncedManuscriptUTF16Offset, forKey: .syncedManuscriptUTF16Offset)
-        try c.encodeIfPresent(activePOVCharacterID, forKey: .activePOVCharacterID)
-        try c.encode(revision, forKey: .revision)
     }
 
     /// 以完整值快照判断两份叙事状态是否一致。
