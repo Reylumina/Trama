@@ -116,6 +116,7 @@ enum WriterTypography {
     // MARK: - 统一富文本构建（流式视图与完成态气泡共用同一套排版）
 
     /// 生成单段富文本；流式视图与完成态气泡共用，保证段距、标题缩放与行内字体完全一致。
+    @MainActor
     static func attributedParagraph(
         _ paragraphText: String,
         fontSize: CGFloat,
@@ -230,6 +231,7 @@ enum WriterTypography {
         return ColorSignature(red: r, green: g, blue: b, alpha: a)
     }
 
+    @MainActor
     private static func buildAttributedDocument(
         _ text: String,
         fontSize: CGFloat,
@@ -273,6 +275,7 @@ enum WriterTypography {
         return result
     }
 
+    @MainActor
     static func newlineSeparator(
         fontSize: CGFloat,
         lineSpacing: CGFloat,
@@ -294,6 +297,7 @@ enum WriterTypography {
         )
     }
 
+    @MainActor
     static func makeParagraphStyle(
         justified: Bool,
         lineSpacing: CGFloat,
@@ -310,6 +314,7 @@ enum WriterTypography {
     ///
     /// 正文段间若存在 `\n\n` 空行（如插入正文或常见小说格式），将前一段的 `paragraphSpacing` 置 0，
     /// 并把空行高度约束为 `paragraphSpacing`，使视觉段距与阅读页完全一致且光标偏移零误差。
+    @MainActor
     static func applyManuscriptTypography(
         to textView: UITextView,
         fontSize: CGFloat,
