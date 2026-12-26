@@ -295,8 +295,15 @@ enum NarrativeReadTools {
         let normalizedNeedle = EntityResolver.normalizeName(needle)
         let exactNormalizedHits = exactNameMatches(in: allPages, normalizedNeedle: normalizedNeedle)
         if !exactNormalizedHits.isEmpty {
+            var combined = exactNormalizedHits
+            if normalizedNeedle.count >= 2 {
+                let exactIDs = Set(exactNormalizedHits.map(\.id))
+                let relatedFuzzy = fuzzyNameMatches(in: allPages, normalizedNeedle: normalizedNeedle)
+                    .filter { !exactIDs.contains($0.id) }
+                combined.append(contentsOf: relatedFuzzy)
+            }
             return renderEntityMatches(
-                Array(exactNormalizedHits.prefix(3)),
+                Array(combined.prefix(3)),
                 section: section,
                 state: state,
                 povFilter: povFilter
