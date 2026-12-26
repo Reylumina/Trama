@@ -72,7 +72,7 @@ struct ReaderParagraphView: View, Equatable {
         return current.location == range.location && current.length == range.length
     }
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.text == rhs.text
             && lhs.fontSize == rhs.fontSize
             && lhs.lineHeight == rhs.lineHeight

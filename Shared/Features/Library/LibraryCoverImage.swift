@@ -123,7 +123,7 @@ struct LibraryCoverImage: View {
 // MARK: - 缩略图缓存
 
 /// NSCache 本身线程安全；只在解码完成后写入，容量固定，内存可控。
-private final class CoverThumbnailCache {
+private final class CoverThumbnailCache: @unchecked Sendable {
     static let shared = CoverThumbnailCache()
 
     private let cache = NSCache<NSString, UIImage>()

@@ -63,7 +63,8 @@ enum WriterTypography {
 
     private static let lightTraits = UITraitCollection(userInterfaceStyle: .light)
     private static let darkTraits = UITraitCollection(userInterfaceStyle: .dark)
-    private static let documentCache: NSCache<AttributedDocCacheKey, NSAttributedString> = {
+    /// `NSCache` 由 Foundation 保证线程安全。
+    private nonisolated(unsafe) static let documentCache: NSCache<AttributedDocCacheKey, NSAttributedString> = {
         let cache = NSCache<AttributedDocCacheKey, NSAttributedString>()
         cache.countLimit = 64
         return cache
