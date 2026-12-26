@@ -84,7 +84,7 @@ struct LibraryCoverImage: View {
 
         // 缓存键采用长度与前 64 字符组合，避免滚动书架时在主线程对完整 Base64 字符串执行耗时哈希计算。
         let key = "\(raw.count)-\(raw.prefix(64))"
-        if let cached = CoverThumbnailCache.shared.image(for: key) {
+        if let cached = await CoverThumbnailCache.shared.image(for: key) {
             image = cached
             return
         }
@@ -98,7 +98,7 @@ struct LibraryCoverImage: View {
 
     /// 在后台将 Base64 解码为 240×320 缩略图；解码失败返回 nil 并降级显示书脊占位。
     private nonisolated static func decodeThumbnail(raw: String, key: String) async -> UIImage? {
-        if let cached = CoverThumbnailCache.shared.image(for: key) {
+        if let cached = await CoverThumbnailCache.shared.image(for: key) {
             return cached
         }
 
@@ -115,22 +115,22 @@ struct LibraryCoverImage: View {
 
         let target = CGSize(width: 240, height: 320)
         let thumbnail = full.preparingThumbnail(of: target) ?? full
-        CoverThumbnailCache.shared.store(thumbnail, for: key)
+        await CoverThumbnailCache.shared.store(thumbnail, for: key)
         return thumbnail
     }
 }
 
 // MARK: - 缩略图缓存
 
-/// NSCache 本身线程安全；只在解码完成后写入，容量固定，内存可控。
-private final class CoverThumbnailCache: @unchecked Sendable {
+/// 固定容量的封面缩略图缓存，由 actor 保证并发隔离。
+private actor CoverThumbnailCache {
     static let shared = CoverThumbnailCache()
 
-    private let cache = NSCache<NSString, UIImage>()
-
-    private init() {
+    private let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 32
-    }
+        return cache
+    }()
 
     func image(for key: String) -> UIImage? {
         cache.object(forKey: key as NSString)

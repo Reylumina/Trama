@@ -63,8 +63,8 @@ enum WriterTypography {
 
     private static let lightTraits = UITraitCollection(userInterfaceStyle: .light)
     private static let darkTraits = UITraitCollection(userInterfaceStyle: .dark)
-    /// `NSCache` 由 Foundation 保证线程安全。
-    private nonisolated(unsafe) static let documentCache: NSCache<AttributedDocCacheKey, NSAttributedString> = {
+    @MainActor
+    private static let documentCache: NSCache<AttributedDocCacheKey, NSAttributedString> = {
         let cache = NSCache<AttributedDocCacheKey, NSAttributedString>()
         cache.countLimit = 64
         return cache
@@ -162,6 +162,7 @@ enum WriterTypography {
     }
 
     /// 生成整段文档的富文本；`alignsLastLine == false` 用于流式尾段先左对齐防抖。
+    @MainActor
     static func attributedDocument(
         _ text: String,
         fontSize: CGFloat,
