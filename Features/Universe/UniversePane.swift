@@ -192,7 +192,7 @@ struct UniversePane: View {
                 settings.universeEntries.append(entry)
             }
         }
-        store.showToast(isUpdate ? "已保存" : "已新建「\(entry.title)」")
+        store.feedback.showToast(isUpdate ? "已保存" : "已新建「\(entry.title)」")
     }
 
     private func delete(_ entry: UniverseEntry) {
@@ -204,7 +204,7 @@ struct UniversePane: View {
             session.payload.enabledUniverseEntryIDs.removeAll { $0 == entry.id }
             session.scheduleSave()
         }
-        store.toast = "已删除"
+        store.feedback.toast = "已删除"
     }
 
     private func isEnabled(_ entry: UniverseEntry) -> Bool {

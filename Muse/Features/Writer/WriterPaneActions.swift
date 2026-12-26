@@ -105,7 +105,7 @@ extension WriterPane {
                     attributes: disabled
                 ) { _ in
                     session.setMessageContextMode(.excluded, for: message.id)
-                    store.toast = "已设为此条不发给模型"
+                    store.feedback.toast = "已设为此条不发给模型"
                 },
             ]
         case .summaryOnly:
@@ -123,7 +123,7 @@ extension WriterPane {
                     attributes: disabled
                 ) { _ in
                     session.setMessageContextMode(.normal, for: message.id)
-                    store.toast = "已恢复发送原文"
+                    store.feedback.toast = "已恢复发送原文"
                 },
             ]
         case .excluded:
@@ -134,7 +134,7 @@ extension WriterPane {
                     attributes: disabled
                 ) { _ in
                     session.setMessageContextMode(.normal, for: message.id)
-                    store.toast = "已恢复发送原文"
+                    store.feedback.toast = "已恢复发送原文"
                 },
             ]
         }
@@ -166,7 +166,7 @@ extension WriterPane {
     func copyToClipboard(_ text: String) {
         guard !text.isEmpty else { return }
         WriterClipboard.copy(text)
-        store.toast = "已复制"
+        store.feedback.toast = "已复制"
     }
 
     func insertIntoManuscript(_ text: String) {
@@ -273,7 +273,7 @@ extension WriterPane {
             restoredInstruction = true
         }
         session.rollbackToMessage(messages[cutIndex].id)
-        store.showToast(
+        store.feedback.showToast(
             restoredInstruction
                 ? "已回退指令，指令已放回输入框"
                 : "已删除此气泡及后续对话"
@@ -313,19 +313,19 @@ extension WriterPane {
             performRollback(to: message)
         case .cleanup(let message):
             session.keepOnlySelectedVariant(for: message.id)
-            store.toast = "已清理历史版本"
+            store.feedback.toast = "已清理历史版本"
         case .delete(let message):
             forceScrollToBottom = message.variants.count <= 1
             withAnimation(Theme.motion(Theme.motionLayout, reduceMotion: reduceMotion)) {
                 session.deleteSelectedVariant(for: message.id)
             }
-            store.toast = "已删除当前版本"
+            store.feedback.toast = "已删除当前版本"
         case .deleteMessage(let message):
             forceScrollToBottom = true
             withAnimation(Theme.motion(Theme.motionLayout, reduceMotion: reduceMotion)) {
                 session.deleteMessage(message.id)
             }
-            store.toast = "已删除消息"
+            store.feedback.toast = "已删除消息"
         case .deleteSelected:
             let ids = selectedMessageIDs
             guard !ids.isEmpty else { return }
@@ -334,7 +334,7 @@ extension WriterPane {
             withAnimation(Theme.motion(Theme.motionLayout, reduceMotion: reduceMotion)) {
                 session.deleteMessages(ids)
             }
-            store.toast = "已删除 \(ids.count) 条消息"
+            store.feedback.toast = "已删除 \(ids.count) 条消息"
         }
     }
 
@@ -344,13 +344,13 @@ extension WriterPane {
         switch result {
         case .failure(let error):
             guard !settingsIsUserCancelled(error) else { return }
-            store.errorMessage = "读取正文失败：\(error.localizedDescription)"
+            store.feedback.errorMessage = "读取正文失败：\(error.localizedDescription)"
         case .success(let url):
             Task { @MainActor in
                 do {
                     let text = try await BodyImportReader.read(from: url)
                     guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                        store.errorMessage = "这个文件没有正文内容。"
+                        store.feedback.errorMessage = "这个文件没有正文内容。"
                         return
                     }
                     try? await Task.sleep(for: .milliseconds(200))
@@ -359,7 +359,7 @@ extension WriterPane {
                         text: text
                     )
                 } catch {
-                    store.errorMessage = "读取正文失败：\(error.localizedDescription)"
+                    store.feedback.errorMessage = "读取正文失败：\(error.localizedDescription)"
                 }
             }
         }
@@ -370,7 +370,7 @@ extension WriterPane {
         session.replaceManuscript(pending.text)
         cursorOffset = 0
         cursorPlaced = false
-        store.toast = "已导入正文，共 \(pending.text.count.formatted()) 字"
+        store.feedback.toast = "已导入正文，共 \(pending.text.count.formatted()) 字"
     }
 
     @MainActor
@@ -384,7 +384,7 @@ extension WriterPane {
                 format: format
             )
             guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                store.errorMessage = "当前作品暂无可导出的正文。"
+                store.feedback.errorMessage = "当前作品暂无可导出的正文。"
                 return
             }
             bodyExportDocument = PlainTextFileDocument(text: output)

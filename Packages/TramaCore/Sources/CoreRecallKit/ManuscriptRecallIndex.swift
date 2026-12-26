@@ -126,6 +126,7 @@ public struct ManuscriptRecallIndex: Sendable {
     public let sceneByParagraphNumber: [Int: SceneChunk]
     public let titleTokensByChapter: [Int: [String]]
     public let bodyTokensByParagraph: [Int: [String]]
+    let bm25Index: BM25FEngine.InvertedIndex<Int>
 
     public static let titleFieldSpec = BM25FEngine.FieldSpec(name: "title", weight: 3.0, b: 0.35)
     public static let bodyFieldSpec = BM25FEngine.FieldSpec(name: "body", weight: 1.0, b: 0.75)
@@ -243,15 +244,34 @@ public struct ManuscriptRecallIndex: Sendable {
 
         var titles: [Int: [String]] = [:]
         for chapter in builtChapters {
-            titles[chapter.id] = ManuscriptTokenizer.tokenize(chapter.title)
+            titles[chapter.id] = CJKTokenizerCore.tokenize(
+                chapter.title,
+                stopTokens: ManuscriptTokenizer.stopTokens
+            )
         }
         self.titleTokensByChapter = titles
 
         var bodies: [Int: [String]] = [:]
         for paragraph in builtParagraphs {
-            bodies[paragraph.id] = ManuscriptTokenizer.tokenize(paragraph.text)
+            bodies[paragraph.id] = CJKTokenizerCore.tokenize(
+                paragraph.text,
+                stopTokens: ManuscriptTokenizer.stopTokens
+            )
         }
         self.bodyTokensByParagraph = bodies
+        let documents = builtParagraphs.map { paragraph in
+            BM25FEngine.Document(
+                id: paragraph.paragraphNumber,
+                fields: [
+                    "title": titles[paragraph.chapterNumber] ?? [],
+                    "body": bodies[paragraph.paragraphNumber] ?? [],
+                ]
+            )
+        }
+        self.bm25Index = BM25FEngine.InvertedIndex(
+            documents: documents,
+            fieldSpecs: [Self.titleFieldSpec, Self.bodyFieldSpec]
+        )
     }
 
     private static func sceneChunks(in chapter: ChapterChunk) -> [SceneChunk] {

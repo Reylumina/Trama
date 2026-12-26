@@ -12,7 +12,7 @@ enum WorldViewSupport {
         session: ProjectSession,
         store: AppStore
     ) throws -> NarrativeSnapshot {
-        let workspace = session.ensureNarrativeState()
+        let workspace = session.narrative.ensureState()
         return workspace.currentState()
     }
 
@@ -59,17 +59,13 @@ enum WorldViewSupport {
         let fileStore = store.fileStore
         let fallbackManuscript = (canReadByPage && pageCount > 0) ? nil : session.manuscript
 
-        let manuscriptTail = await Task.detached(priority: .userInitiated) {
-            let pages = ProjectSession.loadManuscriptPages(
-                projectID: projectID,
-                canReadByPage: canReadByPage,
-                bodyPageCount: pageCount,
-                fileStore: fileStore,
-                fallbackManuscript: fallbackManuscript
-            )
-            let combined = pages.suffix(3).joined()
-            return PromptComposer.codePointTail(combined, limit: 6_000)
-        }.value
+        let manuscriptTail = await Self.loadManuscriptTail(
+            projectID: projectID,
+            canReadByPage: canReadByPage,
+            pageCount: pageCount,
+            fileStore: fileStore,
+            fallbackManuscript: fallbackManuscript
+        )
 
         guard !manuscriptTail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw EntityRefreshError.emptyManuscript
@@ -82,6 +78,24 @@ enum WorldViewSupport {
         )
     }
 
+    private nonisolated static func loadManuscriptTail(
+        projectID: String,
+        canReadByPage: Bool,
+        pageCount: Int,
+        fileStore: FileStore,
+        fallbackManuscript: String?
+    ) async -> String {
+        let pages = ProjectSession.loadManuscriptPages(
+            projectID: projectID,
+            canReadByPage: canReadByPage,
+            bodyPageCount: pageCount,
+            fileStore: fileStore,
+            fallbackManuscript: fallbackManuscript
+        )
+        let combined = pages.suffix(3).joined()
+        return PromptComposer.codePointTail(combined, limit: 6_000)
+    }
+
     static func refreshEntitiesFromText(
         _ text: String,
         session: ProjectSession,
@@ -92,31 +106,31 @@ enum WorldViewSupport {
         guard !trimmed.isEmpty else {
             throw EntityRefreshError.emptyInput
         }
-        return try await EntityExtractor.refreshEntities(
+        return try await NarrativeSyncPipeline.refreshEntities(
             from: trimmed,
+            kind: targetKind,
             session: session,
-            store: store,
-            targetKind: targetKind
+            store: store
         )
     }
 
     // MARK: - 核查与规则同步辅助
 
     static func dismissedAuditFindingIDs(for projectID: String) -> Set<String> {
-        let key = AppStorageKey.dismissedAuditFindings(projectID)
-        let list = UserDefaults.standard.stringArray(forKey: key) ?? []
-        return Set(list)
+        Set(PreferencesStore.shared.dismissedAuditFindings(projectID: projectID))
     }
 
     static func dismissAuditFinding(_ findingID: String, projectID: String) {
-        let key = AppStorageKey.dismissedAuditFindings(projectID)
         var set = dismissedAuditFindingIDs(for: projectID)
         guard set.insert(findingID).inserted else { return }
-        UserDefaults.standard.set(Array(set).sorted(), forKey: key)
+        PreferencesStore.shared.setDismissedAuditFindings(
+            Array(set).sorted(),
+            projectID: projectID
+        )
     }
 
     static func clearDismissedAuditFindings(for projectID: String) {
-        UserDefaults.standard.removeObject(forKey: AppStorageKey.dismissedAuditFindings(projectID))
+        PreferencesStore.shared.clearDismissedAuditFindings(projectID: projectID)
     }
 
     /// 精确匹配会被 `MemoryAuditor.applyCleanup` 安全修改且不触碰角色认知的条目。
@@ -161,7 +175,7 @@ enum WorldViewSupport {
 
     /// 一次性按分类与名称排序返回全部已启用档案，供编辑弹窗在初始化时缓存。
     static func sortedEnabledEntities(from session: ProjectSession) -> [EntityPage] {
-        (session.narrativeState?.currentState().entityPages.values.filter(\.enabled) ?? [])
+        (session.narrative.state?.currentState().entityPages.values.filter(\.enabled) ?? [])
             .sorted { lhs, rhs in
                 if lhs.kind.rawValue != rhs.kind.rawValue {
                     return lhs.kind.rawValue < rhs.kind.rawValue

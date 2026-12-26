@@ -19,12 +19,22 @@ tasks:
       - uv run python script/wsl_typecheck.py packages
 
   lint:
+    desc: Trama 严格静态检查与语法解析
+    cmds:
+      - task: check:strict
+
+  lint:all:
     desc: Trama 与 Muse 严格静态检查与语法解析
     cmds:
       - task: check:strict
       - task: check:muse
 
   typecheck:
+    desc: TramaCore 单测与 Trama 非 UI 类型检查
+    cmds:
+      - uv run python script/wsl_typecheck.py trama
+
+  typecheck:all:
     desc: TramaCore 单测与双端非 UI 类型检查
     cmds:
       - uv run python script/wsl_typecheck.py all
@@ -58,10 +68,16 @@ tasks:
         vars: { TARGET_DIR: 'Muse', STRICT: '--strict' }
 
   check:all:
-    desc: 执行 lint 与 typecheck
+    desc: 执行 Trama lint 与 typecheck
     cmds:
       - task: lint
       - task: typecheck
+
+  check:both:
+    desc: 执行 Trama 与 Muse 双端全量 lint 与 typecheck
+    cmds:
+      - task: lint:all
+      - task: typecheck:all
 
   swift-check:
     desc: Trama 架构依赖守卫

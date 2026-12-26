@@ -11,8 +11,6 @@ struct CorpusLibrary: Identifiable, Codable, Hashable {
     /// 语料提取规则提示词。
     var rules: String
     var deletedTextKeys: [String]
-    /// 旧版单书语料兼容字段；nil 表示全应用共享语料库。
-    var projectID: String?
 
     init(
         id: String = UUID().uuidString,
@@ -21,8 +19,7 @@ struct CorpusLibrary: Identifiable, Codable, Hashable {
         enabled: Bool = true,
         createdAt: Date = Date(),
         rules: String = "",
-        deletedTextKeys: [String] = [],
-        projectID: String? = nil
+        deletedTextKeys: [String] = []
     ) {
         self.id = id
         self.name = name
@@ -31,7 +28,6 @@ struct CorpusLibrary: Identifiable, Codable, Hashable {
         self.createdAt = createdAt
         self.rules = rules
         self.deletedTextKeys = deletedTextKeys
-        self.projectID = projectID
     }
 }
 

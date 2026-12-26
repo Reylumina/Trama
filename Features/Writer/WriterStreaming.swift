@@ -1,7 +1,8 @@
 import CoreContextKit
-import CoreModelKit
-import Foundation
 import CoreLLMKit
+import CoreModelKit
+import CoreNarrativeKit
+import Foundation
 
 extension WriterController {
 
@@ -46,7 +47,7 @@ extension WriterController {
             maxTokens: request.maxTokens,
             inputBudgetTokens: plan.effectiveInputBudget,
             contextWindow: plan.contextWindow
-                ?? TokenEstimator.contextWindow(for: model),
+                ?? ModelContextCatalog.contextWindow(for: model),
             estimatedInputTokens: prepared.estimatedInputTokens
         )
 
@@ -205,7 +206,7 @@ extension WriterController {
         store: AppStore
     ) async -> [NarrativeToolExecution] {
         let needsBodyPages = calls.contains { $0.functionName == NarrativeReadTools.grepManuscriptName }
-        let workspace = session.ensureNarrativeState()
+        let workspace = session.narrative.ensureState()
         let materializedState = workspace.currentState()
         let povCharacterID = workspace.activePOVCharacterID
         let causalLimit = session.payload.continuationAnchor
@@ -218,37 +219,60 @@ extension WriterController {
         let fileStore = store.fileStore
         let projectID = session.project.id
         let fallbackManuscript = (!needsBodyPages || (canReadByPage && pageCount > 0)) ? nil : session.manuscript
-        let cachedBM25 = needsBodyPages ? session.cachedBM25Index() : nil
+        let cachedBM25 = needsBodyPages ? session.narrative.incrementalBM25 : nil
 
-        let toolTask = Task.detached(priority: .userInitiated) {
-            let pages: [String] = needsBodyPages
-                ? ProjectSession.loadManuscriptPages(
-                    projectID: projectID,
-                    canReadByPage: canReadByPage,
-                    bodyPageCount: pageCount,
-                    fileStore: fileStore,
-                    fallbackManuscript: fallbackManuscript
-                )
-                : []
-            let context = NarrativeToolContext(
-                pages: pages,
-                causalLimit: causalLimit,
-                materializedState: materializedState,
-                losslessHistory: losslessHistory,
-                bm25Index: cachedBM25,
-                povCharacterID: povCharacterID
+        return await Self.performReadToolCalls(
+            calls,
+            needsBodyPages: needsBodyPages,
+            projectID: projectID,
+            canReadByPage: canReadByPage,
+            pageCount: pageCount,
+            fileStore: fileStore,
+            fallbackManuscript: fallbackManuscript,
+            causalLimit: causalLimit,
+            materializedState: materializedState,
+            losslessHistory: losslessHistory,
+            cachedBM25: cachedBM25,
+            povCharacterID: povCharacterID
+        )
+    }
+
+    private nonisolated static func performReadToolCalls(
+        _ calls: [LLMToolCall],
+        needsBodyPages: Bool,
+        projectID: String,
+        canReadByPage: Bool,
+        pageCount: Int,
+        fileStore: FileStore,
+        fallbackManuscript: String?,
+        causalLimit: Int?,
+        materializedState: NarrativeSnapshot,
+        losslessHistory: [LLMMessage],
+        cachedBM25: ManuscriptIndex.IncrementalBM25Index?,
+        povCharacterID: String?
+    ) async -> [NarrativeToolExecution] {
+        let pages: [String] = needsBodyPages
+            ? ProjectSession.loadManuscriptPages(
+                projectID: projectID,
+                canReadByPage: canReadByPage,
+                bodyPageCount: pageCount,
+                fileStore: fileStore,
+                fallbackManuscript: fallbackManuscript
             )
-            return calls.map { call in
-                if Task.isCancelled {
-                    return NarrativeToolExecution(callID: call.id, toolName: call.functionName, output: "")
-                }
-                return NarrativeReadTools.execute(call: call, context: context)
+            : []
+        let context = NarrativeToolContext(
+            pages: pages,
+            causalLimit: causalLimit,
+            materializedState: materializedState,
+            losslessHistory: losslessHistory,
+            bm25Index: cachedBM25,
+            povCharacterID: povCharacterID
+        )
+        return calls.map { call in
+            if Task.isCancelled {
+                return NarrativeToolExecution(callID: call.id, toolName: call.functionName, output: "")
             }
-        }
-        return await withTaskCancellationHandler {
-            await toolTask.value
-        } onCancel: {
-            toolTask.cancel()
+            return NarrativeReadTools.execute(call: call, context: context)
         }
     }
 }

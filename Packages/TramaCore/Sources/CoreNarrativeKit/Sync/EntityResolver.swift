@@ -1,4 +1,5 @@
 import CoreModelKit
+import CoreTextKit
 import Foundation
 
 /// 实体解析、短序号映射、泛称过滤、句级追加与候选去重的纯本地确定性辅助工具。
@@ -104,13 +105,13 @@ public enum EntityResolver {
             }
             byID[page.id] = page
 
-            let nameKey = EntityResolver.normalizeName(page.name)
+            let nameKey = NarrativeTextUtilities.normalizeName(page.name)
             if !nameKey.isEmpty {
                 Self.appendUnique(page, into: &byNormalizedName[page.kind, default: [:]][nameKey, default: []])
                 Self.appendUnique(page, into: &globalByNormalizedName[nameKey, default: []])
             }
             for alias in page.aliases {
-                let aliasKey = EntityResolver.normalizeName(alias)
+                let aliasKey = NarrativeTextUtilities.normalizeName(alias)
                 guard !aliasKey.isEmpty,
                       aliasKey != nameKey,
                       !EntityResolver.isGenericRoleTerm(alias) else { continue }
@@ -136,7 +137,7 @@ public enum EntityResolver {
 
             // 2. 本轮新建实体引用（如 NEW:林清寒）
             if cleanID.lowercased().hasPrefix("new:") {
-                let refKey = EntityResolver.normalizeName(String(cleanID.dropFirst(4)))
+                let refKey = NarrativeTextUtilities.normalizeName(String(cleanID.dropFirst(4)))
                 if !refKey.isEmpty,
                    let created = newEntityRefs[refKey],
                    expectedKind == nil || created.kind == expectedKind {
@@ -185,7 +186,7 @@ public enum EntityResolver {
             }
 
             let effectiveName = cleanName.isEmpty ? cleanID : cleanName
-            let nameKey = EntityResolver.normalizeName(effectiveName)
+            let nameKey = NarrativeTextUtilities.normalizeName(effectiveName)
 
             if !nameKey.isEmpty,
                let created = newEntityRefs[nameKey],
@@ -235,7 +236,7 @@ public enum EntityResolver {
             // 仅当入参别名非泛称且在同类别下唯一命中已有正名或别名时，才允许反向归并。
             var candidateByID: [String: EntityPage] = [:]
             for rawAlias in aliases where !EntityResolver.isGenericRoleTerm(rawAlias) {
-                let aliasKey = EntityResolver.normalizeName(rawAlias)
+                let aliasKey = NarrativeTextUtilities.normalizeName(rawAlias)
                 guard !aliasKey.isEmpty else { continue }
                 if let nameHits = byNormalizedName[expectedKind]?[aliasKey], nameHits.count == 1 {
                     candidateByID[nameHits[0].id] = nameHits[0]
@@ -273,13 +274,13 @@ public enum EntityResolver {
         }
 
         private mutating func removeFromBuckets(_ page: EntityPage) {
-            let nameKey = EntityResolver.normalizeName(page.name)
+            let nameKey = NarrativeTextUtilities.normalizeName(page.name)
             if !nameKey.isEmpty {
                 byNormalizedName[page.kind]?[nameKey]?.removeAll { $0.id == page.id }
                 globalByNormalizedName[nameKey]?.removeAll { $0.id == page.id }
             }
             for alias in page.aliases {
-                let aliasKey = EntityResolver.normalizeName(alias)
+                let aliasKey = NarrativeTextUtilities.normalizeName(alias)
                 guard !aliasKey.isEmpty else { continue }
                 byNormalizedAlias[page.kind]?[aliasKey]?.removeAll { $0.id == page.id }
                 globalByNormalizedAlias[aliasKey]?.removeAll { $0.id == page.id }

@@ -2,7 +2,7 @@ import CoreModelKit
 import Foundation
 import Testing
 
-@Suite("CoreModelKit")
+@Suite("CoreModelKit", .tags(.model))
 struct CoreModelKitTests {
 
     private struct SampleConfig: Codable, Equatable {
@@ -50,5 +50,26 @@ struct CoreModelKitTests {
         #expect(ledger.totalCompletionTokens == 200)
         #expect(ledger.totalCachedTokens == 1_000)
         #expect(ledger.totalRequests == 1)
+    }
+
+    @Test func contentHashMatchesSHA256Vector() {
+        #expect(
+            ContentHash.of("abc")
+                == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        )
+    }
+
+    @Test func lockedStatePreservesAtomicIncrementsAcrossConcurrentTasks() async {
+        let counter = LockedState(initialState: 0)
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    for _ in 0..<250 {
+                        counter.withLock { $0 += 1 }
+                    }
+                }
+            }
+        }
+        #expect(counter.withLock { $0 } == 2_000)
     }
 }

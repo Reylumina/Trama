@@ -31,7 +31,7 @@ extension SelfCheck {
                 store: files,
                 readOnly: true
             )
-            var ws = session.ensureNarrativeState()
+            var ws = session.narrative.ensureState()
             ws.anchorIndex = AnchorIndex(
                 version: 3,
                 anchors: [
@@ -51,10 +51,10 @@ extension SelfCheck {
                 centroidExemplar: centroid,
                 exemplars: [centroid, sceneEx]
             )
-            session.noteNarrativeStateUpdated(ws)
+            session.narrative.noteUpdated(ws)
 
             var disabledSettings = AppSettings()
-            disabledSettings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-chat")]
+            disabledSettings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-flash")]
             disabledSettings.activeProviderID = disabledSettings.providers[0].id
             disabledSettings.corpusEnabled = false
 
@@ -99,19 +99,6 @@ extension SelfCheck {
                     ],
                     enabled: false
                 ),
-                CorpusLibrary(
-                    name: "单书绑定语料",
-                    entries: [
-                        CorpusEntry(
-                            id: "c_project",
-                            source: "样本",
-                            title: "单书库",
-                            text: "单书库示例不得全局合并。"
-                        )
-                    ],
-                    enabled: true,
-                    projectID: projectID
-                ),
             ]
             let mergedPrompt = ContextOrchestrator.compose(
                 workspace: NarrativeState(),
@@ -130,17 +117,16 @@ extension SelfCheck {
             let sharedOccurrences = mergedTail.components(separatedBy: sharedEntry.text).count - 1
             try expect(
                 sharedOccurrences == 1
-                    && !mergedTail.contains("停用库示例不得注入。")
-                    && !mergedTail.contains("单书库示例不得全局合并。"),
-                "开启 corpusEnabled 时应合并启用且非单书绑定的全局语料并按标题正文去重"
+                    && !mergedTail.contains("停用库示例不得注入。"),
+                "开启 corpusEnabled 时应合并启用的全局语料并按标题正文去重"
             )
 
-            var wsBeforeReplace = session.ensureNarrativeState()
+            var wsBeforeReplace = session.narrative.ensureState()
             wsBeforeReplace.syncedManuscriptUTF16Offset = 128
-            session.noteNarrativeStateUpdated(wsBeforeReplace)
+            session.narrative.noteUpdated(wsBeforeReplace)
 
             session.replaceManuscript("全新导入的正文。")
-            let resetWS = session.ensureNarrativeState()
+            let resetWS = session.narrative.ensureState()
             try expect(
                 resetWS.anchorIndex.anchors.isEmpty
                     && resetWS.syncedManuscriptUTF16Offset == 0
@@ -178,7 +164,7 @@ extension SelfCheck {
             let fullText = [paragraph1, paragraph2, paragraph3].joined(separator: "\n\n")
             let nsFull = fullText as NSString
 
-            let allChunks = ManuscriptSyncEngine.splitIntoSyncChunks(
+            let allChunks = NarrativeSyncPipeline.splitIntoSyncChunks(
                 fullText: fullText,
                 startUTF16: 0,
                 targetChunkUTF16: 120
@@ -190,7 +176,7 @@ extension SelfCheck {
             )
 
             let resumeStart = allChunks[0].utf16End
-            let resumedChunks = ManuscriptSyncEngine.splitIntoSyncChunks(
+            let resumedChunks = NarrativeSyncPipeline.splitIntoSyncChunks(
                 fullText: fullText,
                 startUTF16: resumeStart,
                 targetChunkUTF16: 120
@@ -201,7 +187,7 @@ extension SelfCheck {
                 "断点续切应精确衔接未同步尾部"
             )
 
-            let emptyAtTail = ManuscriptSyncEngine.splitIntoSyncChunks(
+            let emptyAtTail = NarrativeSyncPipeline.splitIntoSyncChunks(
                 fullText: fullText,
                 startUTF16: nsFull.length,
                 targetChunkUTF16: 120
@@ -305,7 +291,7 @@ extension SelfCheck {
             _ = boundaryBM25.updatePage(index: 0, text: fullBody, utf16Start: 0)
 
             var settings = AppSettings()
-            settings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-chat")]
+            settings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-flash")]
             settings.activeProviderID = settings.providers[0].id
 
             let scoped = ContextOrchestrator.compose(
@@ -432,13 +418,13 @@ extension SelfCheck {
                 store: files,
                 readOnly: true
             )
-            var ws = session.ensureNarrativeState()
+            var ws = session.narrative.ensureState()
             ws.reFoldBoundary = ReFoldBoundary(
                 boundaryTurnIndex: 3,
                 stride: 3,
                 foldedStepNotes: [1: "[已折叠步骤 #1]"]
             )
-            session.noteNarrativeStateUpdated(ws)
+            session.narrative.noteUpdated(ws)
 
             let prunedCount = session.autoPruneMessagesBefore(
                 messageID: "m_new",
@@ -451,7 +437,7 @@ extension SelfCheck {
                     && session.payload.messages[2].contextMode == .summaryOnly
                     && session.payload.messages[2].prunedSummary == "[次日清晨] 旧场冲突已收尾。"
                     && session.payload.messages[3].contextMode == .normal
-                    && (session.narrativeState?.reFoldBoundary.boundaryTurnIndex ?? -1) <= 1,
+                    && (session.narrative.state?.reFoldBoundary.boundaryTurnIndex ?? -1) <= 1,
                 "自动收起前场气泡应保留手工摘要与新场消息，并同步收敛 ReFoldBoundary"
             )
 
@@ -660,7 +646,7 @@ extension SelfCheck {
             let seg1 = String(repeating: "第一段雨夜码头对峙。", count: 10)
             let seg2 = String(repeating: "第二段茶室密谈细节。", count: 10)
             let joinedBook = seg1 + "\n\n" + seg2
-            let overlapChunks = ManuscriptSyncEngine.splitIntoSyncChunks(
+            let overlapChunks = NarrativeSyncPipeline.splitIntoSyncChunks(
                 fullText: joinedBook,
                 startUTF16: 0,
                 targetChunkUTF16: 120,

@@ -41,7 +41,7 @@ struct LibraryBranchesSheet: View {
             }
             .navigationTitle("分支")
             .navigationBarTitleDisplayMode(.inline)
-            // 当前弹窗会写入 `store.toast`（分支创建结果）；因根视图 Toast 被
+            // 当前弹窗会写入 `store.feedback.toast`（分支创建结果）；因根视图 Toast 被
             // 模态层覆盖，在此处单独挂载 Toast 提示。
             .sheetToast()
             .toolbar {
@@ -68,7 +68,7 @@ struct LibraryBranchesSheet: View {
             Button("移入回收站", role: .destructive) {
                 if let branch = trashingBranch {
                     store.trash(branch)
-                    store.toast = "已移入回收站「\(branch.shelfTitle)」"
+                    store.feedback.toast = "已移入回收站「\(branch.shelfTitle)」"
                 }
                 trashingBranch = nil
             }
@@ -192,7 +192,7 @@ struct LibraryBranchesSheet: View {
         renamingBranch = nil
         guard !trimmed.isEmpty else { return }
         store.rename(branch, to: trimmed)
-        store.toast = "已重命名为「\(trimmed)」"
+        store.feedback.toast = "已重命名为「\(trimmed)」"
     }
 
     /// 新建平行分支：`duplicate` 按是否保留正文复制内容，并将副本关联至同一个分支根节点。
@@ -204,7 +204,7 @@ struct LibraryBranchesSheet: View {
         )
         // 失败时 `duplicate` 返回原入参，通过 ID 区分操作结果。
         guard copy.id != project.id else { return false }
-        store.toast = "已创建分支「\(copy.title)」"
+        store.feedback.toast = "已创建分支「\(copy.title)」"
         onOpen(copy)
         showingCreate = false
         dismiss()

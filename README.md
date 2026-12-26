@@ -59,7 +59,7 @@
 | Claude | Anthropic Messages (`/v1/messages`) | Adaptive Thinking（`output_config.effort`）与双缓存断点 |
 | Gemini | Gemini REST (`/v1beta`) | `thinkingConfig.thinkingLevel` 与隐式缓存统计 |
 | OpenRouter | Chat Completions | 统一 `reasoning` 路由与 `/models` 推理能力识别 |
-| 自定义服务商 | Chat Completions / Responses / Anthropic Messages | 内置主流端点预设（OpenAI、Kimi、智谱 Z.ai、通义千问、MiniMax、腾讯混元、Grok、Ollama Cloud、OpenCode Go、Command Code、OpenDesign），支持本地免 Key 服务 |
+| 自定义服务商 | Chat Completions / Responses / Anthropic Messages | 内置主流端点预设（OpenAI、Kimi、智谱 Z.ai、通义千问、MiniMax、腾讯混元、Ollama Cloud、OpenCode Go、Command Code、OpenDesign），支持本地免 Key 服务 |
 
 ---
 
@@ -68,19 +68,19 @@
 ```text
 .github/workflows/ ci.yml（Linux TramaCore 测试 + 模拟器编译与 SelfCheck）、release-ipa.yml（未签名 IPA 打包）
 assets/            架构图 SVG
-Packages/TramaCore/ 共享纯 Swift 6 后端包（6 模块，零 UIKit/SwiftUI 依赖，含 54 项纯 Swift Testing 单元测试）：
+Packages/TramaCore/ 共享纯 Swift 6 后端包（6 模块，零 UIKit/SwiftUI 依赖，含 87 项纯 Swift Testing 单元测试）：
   Sources/
     CoreTextKit/       BM25F、章节扫描、分词、中文分句裁剪与模板引擎
     CoreModelKit/      共享值类型、Codable 包装、JSONValue、分页与 Token 用量账本
-    CoreContextKit/    ReFold 滑窗、Think 标签流分割与 Token 估算
-    CoreLLMKit/        统一 HTTP 传输、四端协议编解码、思考能力解析与模型目录
+    CoreContextKit/    ReFold 滑窗、Think 标签流分割、Token 估算与正文切段（WorldDigest）
+    CoreLLMKit/        统一 HTTP 传输、四端协议编解码、思考能力解析、上游元数据缓存与模型目录
     CoreRecallKit/     Muse 场景级正文召回索引与只读查阅工具
-    CoreNarrativeKit/  长篇叙事账本、剧情图、两阶段增量解析、视角盲区过滤、审计与文风检查
-  Tests/TramaCoreTests/ 覆盖全部 6 个模块的单元测试
+    CoreNarrativeKit/  长篇叙事账本、剧情图、两阶段增量解析、只读回查工具、文风提炼、视角盲区过滤、审计与文风检查
+  Tests/TramaCoreTests/ 覆盖全部 6 个模块的 13 个 Swift Testing 套件（带 @Tag 分层）
 Shared/            Trama 与 Muse 共用的 iOS 平台壳层与通用 UI（URLSession/UIKit 适配、加密存储底座、纸感设计系统、共享界面）
 App/               应用入口、根导航、平台适配器注册与署名
-SelfCheck/         运行时自检（仅 Debug）
-Features/          Corpus、Library、PromptManager、Reader、Settings、Universe、World、Writer
+SelfCheck/         iOS 宿主集成自检（仅 Debug；覆盖加密落盘、归档、Session/Store 与提示词装配）
+Features/          Corpus、Library、Reader、Settings、Universe、World、Writer
 Core/
   Archive/         JSON 存档编解码与恢复
   Design/          Trama 专属 Markdown 排版视图

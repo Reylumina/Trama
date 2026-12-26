@@ -23,52 +23,65 @@ extension NarrativeStore {
         projectID: String,
         expectedWriteToken: UInt64? = nil
     ) throws {
-        try NarrativeProjectLock.withLock(for: projectID) {
-            if let expectedWriteToken, Self.currentWriteToken(for: projectID) != expectedWriteToken {
-                return
+        do {
+            try Self.withProjectLock(for: projectID) {
+                if let expectedWriteToken {
+                    let currentToken = Self.currentWriteToken(for: projectID)
+                    guard currentToken == expectedWriteToken else {
+                        Self.logger.debug(
+                            "跳过过期叙事写入 projectID=\(projectID, privacy: .private) expected=\(expectedWriteToken) current=\(currentToken)"
+                        )
+                        return
+                    }
+                }
+                if let previous, workspace.hasSameRevision(as: previous), hasWorkspace(projectID: projectID) {
+                    return
+                }
+
+                let fm = FileManager.default
+                let dir = narrativeDirectory(projectID)
+                let entDir = entitiesDirectory(projectID)
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                try fm.createDirectory(at: entDir, withIntermediateDirectories: true)
+
+                let canDiff = previous != nil
+                    && fm.fileExists(atPath: manifestURL(projectID).path)
+                    && fm.fileExists(atPath: storyGraphURL(projectID).path)
+                    && fm.fileExists(atPath: pyramidURL(projectID).path)
+                let ctx = SaveContext(
+                    projectID: projectID,
+                    entitiesDir: entDir,
+                    encoder: Self.makeEncoder(),
+                    fileManager: fm,
+                    canDiff: canDiff
+                )
+
+                let graphChanged = try writeStoryGraphIfNeeded(workspace, previous: previous, ctx: ctx)
+                try writeLedgersIfNeeded(workspace, previous: previous, graphChanged: graphChanged, ctx: ctx)
+                try writePyramidIfNeeded(workspace, previous: previous, ctx: ctx)
+
+                let sortedIDs = workspace.entityPages.keys.sorted()
+                let (entitiesChanged, expectedEntityFiles) = try writeEntitiesIfNeeded(
+                    workspace,
+                    previous: previous,
+                    sortedEntityIDs: sortedIDs,
+                    ctx: ctx
+                )
+                try writeManifestIfNeeded(
+                    workspace,
+                    previous: previous,
+                    sortedEntityIDs: sortedIDs,
+                    entitiesChanged: entitiesChanged,
+                    ctx: ctx
+                )
+                // 仅在 manifest.json 落盘后再清理孤立文件，防止崩溃时 manifest 引用已删文件导致叙事状态损坏。
+                pruneOrphanEntityFiles(expectedEntityFiles, in: entDir, fileManager: fm)
             }
-            if let previous, workspace.hasSameRevision(as: previous), hasWorkspace(projectID: projectID) {
-                return
-            }
-
-            let fm = FileManager.default
-            let dir = narrativeDirectory(projectID)
-            let entDir = entitiesDirectory(projectID)
-            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            try fm.createDirectory(at: entDir, withIntermediateDirectories: true)
-
-            let canDiff = previous != nil
-                && fm.fileExists(atPath: manifestURL(projectID).path)
-                && fm.fileExists(atPath: storyGraphURL(projectID).path)
-                && fm.fileExists(atPath: pyramidURL(projectID).path)
-            let ctx = SaveContext(
-                projectID: projectID,
-                entitiesDir: entDir,
-                encoder: Self.makeEncoder(),
-                fileManager: fm,
-                canDiff: canDiff
+        } catch {
+            Self.logger.error(
+                "保存叙事工作区失败 projectID=\(projectID, privacy: .private): \(error.localizedDescription, privacy: .private)"
             )
-
-            let graphChanged = try writeStoryGraphIfNeeded(workspace, previous: previous, ctx: ctx)
-            try writeLedgersIfNeeded(workspace, previous: previous, graphChanged: graphChanged, ctx: ctx)
-            try writePyramidIfNeeded(workspace, previous: previous, ctx: ctx)
-
-            let sortedIDs = workspace.entityPages.keys.sorted()
-            let (entitiesChanged, expectedEntityFiles) = try writeEntitiesIfNeeded(
-                workspace,
-                previous: previous,
-                sortedEntityIDs: sortedIDs,
-                ctx: ctx
-            )
-            try writeManifestIfNeeded(
-                workspace,
-                previous: previous,
-                sortedEntityIDs: sortedIDs,
-                entitiesChanged: entitiesChanged,
-                ctx: ctx
-            )
-            // 仅在 manifest.json 落盘后再清理孤立文件，防止崩溃时 manifest 引用已删文件导致叙事状态损坏。
-            pruneOrphanEntityFiles(expectedEntityFiles, in: entDir, fileManager: fm)
+            throw error
         }
     }
 
@@ -199,36 +212,76 @@ extension NarrativeStore {
         in entitiesDir: URL,
         fileManager: FileManager
     ) {
-        guard let expectedEntityFiles,
-              let existing = try? fileManager.contentsOfDirectory(atPath: entitiesDir.path) else {
+        guard let expectedEntityFiles else { return }
+        let existing: [String]
+        do {
+            existing = try fileManager.contentsOfDirectory(atPath: entitiesDir.path)
+        } catch {
+            Self.logger.error(
+                "枚举实体目录失败 path=\(entitiesDir.path, privacy: .private): \(error.localizedDescription, privacy: .private)"
+            )
             return
         }
         for name in existing where name.hasSuffix(".json") && !expectedEntityFiles.contains(name) {
-            try? fileManager.removeItem(at: entitiesDir.appendingPathComponent(name))
+            do {
+                try fileManager.removeItem(at: entitiesDir.appendingPathComponent(name))
+            } catch {
+                Self.logger.error(
+                    "清理孤立实体文件失败 name=\(name, privacy: .private): \(error.localizedDescription, privacy: .private)"
+                )
+            }
         }
     }
 
     /// 孤立持久化单个实体页，不触碰兄弟实体或其他状态文件。
     func saveEntityPage(_ page: EntityPage, projectID: String) throws {
-        try NarrativeProjectLock.withLock(for: projectID) {
-            let entDir = entitiesDirectory(projectID)
-            try FileManager.default.createDirectory(at: entDir, withIntermediateDirectories: true)
-            let encoder = Self.makeEncoder()
-            let decoder = Self.makeDecoder()
-            try fileStore.writeEncrypted(
-                try encoder.encode(page),
-                to: entityFileURL(entityID: page.id, projectID: projectID)
-            )
-
-            if case .loaded(let data) = fileStore.readEncryptedResult(manifestURL(projectID)),
-               var manifest = try? decoder.decode(Manifest.self, from: data),
-               !manifest.entityIDs.contains(page.id) {
-                manifest.entityIDs = (manifest.entityIDs + [page.id]).sorted()
+        do {
+            try Self.withProjectLock(for: projectID) {
+                let entDir = entitiesDirectory(projectID)
+                try FileManager.default.createDirectory(at: entDir, withIntermediateDirectories: true)
+                let encoder = Self.makeEncoder()
+                let decoder = Self.makeDecoder()
                 try fileStore.writeEncrypted(
-                    try encoder.encode(manifest),
-                    to: manifestURL(projectID)
+                    try encoder.encode(page),
+                    to: entityFileURL(entityID: page.id, projectID: projectID)
                 )
+
+                let manifestFileURL = manifestURL(projectID)
+                switch fileStore.readEncryptedResult(manifestFileURL) {
+                case .loaded(let data):
+                    let decoded: Manifest?
+                    do {
+                        decoded = try decoder.decode(Manifest.self, from: data)
+                    } catch {
+                        Self.logger.error(
+                            "保存实体时解码 manifest 失败 projectID=\(projectID, privacy: .private): \(error.localizedDescription, privacy: .private)"
+                        )
+                        decoded = nil
+                    }
+                    if var manifest = decoded, !manifest.entityIDs.contains(page.id) {
+                        manifest.entityIDs = (manifest.entityIDs + [page.id]).sorted()
+                        try fileStore.writeEncrypted(
+                            try encoder.encode(manifest),
+                            to: manifestFileURL
+                        )
+                    }
+                case .keyUnavailable:
+                    Self.logger.error(
+                        "保存实体时读取 manifest 失败：密钥不可用 projectID=\(projectID, privacy: .private)"
+                    )
+                case .unreadable:
+                    Self.logger.error(
+                        "保存实体时读取 manifest 失败：密文损坏或不可读 projectID=\(projectID, privacy: .private)"
+                    )
+                case .missing:
+                    break
+                }
             }
+        } catch {
+            Self.logger.error(
+                "保存实体页失败 projectID=\(projectID, privacy: .private) entityID=\(page.id, privacy: .private): \(error.localizedDescription, privacy: .private)"
+            )
+            throw error
         }
     }
 }

@@ -62,7 +62,7 @@ final class WriterBodyUndoAction {
     /// 撤销提示条上的「撤销」按钮：栈顶动作名与本次动作一致时走系统栈，否则只撤回本次动作。
     func undoViaButton() {
         guard session.payload.bodyAppendReceipts.last?.id == receipt.id else {
-            store.toast = "没有可撤销的插入"
+            store.feedback.toast = "没有可撤销的插入"
             return
         }
         if undoManager.canUndo, undoManager.undoActionName == actionName {
@@ -91,7 +91,7 @@ final class WriterBodyUndoAction {
         receipt = session.insertIntoManuscript(undone.text, at: undone.location)
         undoneReceipt = nil
         onRedo?()
-        store.toast = "已重做"
+        store.feedback.toast = "已重做"
         // 重做过程中登记的 registerUndo 回到撤销栈。
         undoManager.registerUndo(withTarget: self) { target in
             target.undo()
@@ -105,16 +105,16 @@ final class WriterBodyUndoAction {
     @discardableResult
     private func removeInsertion() -> BodyAppendReceipt? {
         guard session.payload.bodyAppendReceipts.last?.id == receipt.id else {
-            store.toast = "没有可撤销的插入"
+            store.feedback.toast = "没有可撤销的插入"
             return nil
         }
         guard let undone = session.undoLastBodyAppend() else {
-            store.toast = "插入位置已被改动，无法撤销"
+            store.feedback.toast = "插入位置已被改动，无法撤销"
             return nil
         }
         undoneReceipt = undone
         onUndo?()
-        store.toast = "已撤销"
+        store.feedback.toast = "已撤销"
         return undone
     }
 }

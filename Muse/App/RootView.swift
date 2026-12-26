@@ -13,7 +13,7 @@ struct RootView: View {
     }
 
     static var launchProjectID: String? {
-        let id = UserDefaults.standard.string(forKey: activeProjectKey) ?? ""
+        let id = PreferencesStore.shared.activeProjectID(forKey: activeProjectKey)
         return id.isEmpty ? nil : id
     }
 
@@ -44,18 +44,18 @@ struct RootView: View {
             await handleActiveProjectChange()
         }
         .onChange(of: activeProjectID) { _, newValue in
-            store.activeProjectID = activeProject?.id ?? newValue
+            store.sessionRegistry.activeProjectID = activeProject?.id ?? newValue
         }
         .onChange(of: activeProject?.id) { _, newValue in
             guard newValue == nil, activeProjectID != nil else { return }
-            store.activeProjectID = nil
+            store.sessionRegistry.activeProjectID = nil
             session = nil
             activeProjectID = store.activeProjects.first?.id
         }
         .preferredColorScheme(store.settings.theme.colorScheme)
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
-                store.beginBackgroundFlush()
+                store.sessionRegistry.beginBackgroundFlush()
             }
         }
         .transaction { transaction in
@@ -72,7 +72,7 @@ struct RootView: View {
         .overlay {
             toastAndErrorOverlays(isError: true)
         }
-        .themeAnimation(Theme.motionLayout, value: store.toast)
+        .themeAnimation(Theme.motionLayout, value: store.feedback.toast)
     }
 
     // MARK: - 主视图拆分
@@ -105,27 +105,27 @@ struct RootView: View {
 
     private func handleActiveProjectChange() async {
         guard let project = activeProject else {
-            store.activeProjectID = nil
+            store.sessionRegistry.activeProjectID = nil
             session = nil
-            UserDefaults.standard.removeObject(forKey: Self.activeProjectKey)
-            await store.trimSessionCache(keeping: [])
+            PreferencesStore.shared.setActiveProjectID(nil, forKey: Self.activeProjectKey)
+            await store.sessionRegistry.trimCache(keeping: [])
             if let fallback = store.activeProjects.first, activeProjectID != fallback.id {
                 activeProjectID = fallback.id
             }
             return
         }
-        store.activeProjectID = project.id
-        UserDefaults.standard.set(project.id, forKey: Self.activeProjectKey)
-        if let cached = store.cachedSession(for: project.id) {
+        store.sessionRegistry.activeProjectID = project.id
+        PreferencesStore.shared.setActiveProjectID(project.id, forKey: Self.activeProjectKey)
+        if let cached = store.sessionRegistry.session(for: project.id) {
             session = cached
-            await store.trimSessionCache(keeping: [project.id])
+            await store.sessionRegistry.trimCache(keeping: [project.id])
             return
         }
         session = nil
         let loaded = await store.openSessionAsync(for: project)
         guard !Task.isCancelled else { return }
         session = loaded
-        await store.trimSessionCache(keeping: [project.id])
+        await store.sessionRegistry.trimCache(keeping: [project.id])
     }
 
     private func openProjectFromLibrary(_ project: Project) {
@@ -154,10 +154,10 @@ struct RootView: View {
 
     @ViewBuilder
     private func toastAndErrorOverlays(isError: Bool) -> some View {
-        if isError, let error = store.errorMessage {
-            ErrorBanner(message: error) { store.errorMessage = nil }
+        if isError, let error = store.feedback.errorMessage {
+            ErrorBanner(message: error) { store.feedback.errorMessage = nil }
                 .glassStack()
-        } else if !isError, let toast = store.toast {
+        } else if !isError, let toast = store.feedback.toast {
             ToastPresenter(toast: toast, bottomPadding: Theme.Spacing.xxl * 2)
                 .glassStack()
         }

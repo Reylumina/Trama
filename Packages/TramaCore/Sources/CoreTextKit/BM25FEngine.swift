@@ -1,6 +1,6 @@
 import Foundation
 
-/// 轻量纯内存 BM25F 多字段检索引擎（零外部依赖、纯值类型）。
+/// 轻量纯内存 BM25F 多字段检索引擎（零外部依赖、纯值类型），提供可复用的预建倒排索引。
 public enum BM25FEngine {
 
     public struct FieldSpec: Equatable, Sendable {
@@ -47,25 +47,253 @@ public enum BM25FEngine {
         }
     }
 
-    private struct DocumentMatch {
-        let fieldLengths: [String: Int]
-        let perFieldTF: [String: [String: Int]]
-        let matchedTokens: Set<String>
+    /// 单个词项的倒排表：`documentIndices` 按原始文档数组顺序升序排列，
+    /// `fieldFrequencies` 与 `documentIndices` 逐项对应并按活跃字段顺序平铺。
+    public struct PostingList: Equatable, Sendable {
+        public let documentIndices: [Int]
+        public let fieldFrequencies: [Int]
+        public let fieldCount: Int
+
+        public var count: Int { documentIndices.count }
+
+        init(
+            documentIndices: [Int],
+            fieldFrequencies: [Int],
+            fieldCount: Int
+        ) {
+            self.documentIndices = documentIndices
+            self.fieldFrequencies = fieldFrequencies
+            self.fieldCount = fieldCount
+        }
     }
 
-    private struct MatchedDocument {
-        let docIndex: Int
-        let fieldLengths: [String: Int]
-        let perFieldTF: [String: [String: Int]]
-        let matchedTokens: Set<String>
+    /// 预建倒排索引：一次构建语料级 `docFreq`、各字段平均长度 `avgFieldLength` 与 `postings`，
+    /// 检索时仅遍历查询词命中的候选文档，不再全表扫描或重算 `CorpusStats`。
+    public struct InvertedIndex<ID: Hashable & Sendable>: Sendable {
+        private struct MutablePostingList {
+            var documentIndices: [Int] = []
+            var fieldFrequencies: [Int] = []
+        }
+
+        public let documentIDs: [ID]
+        public let documentCount: Int
+        public let docFreq: [String: Int]
+        public let avgFieldLength: [String: Double]
+        public let postings: [String: PostingList]
+
+        private let fieldSpecs: [FieldSpec]
+        private let documentFieldLengths: [[Int]]
+        private let fieldAverageLengths: [Double]
+        private let recencyBiases: [Double]
+
+        public init(
+            documents: [Document<ID>],
+            fieldSpecs: [FieldSpec]
+        ) {
+            let activeSpecs = fieldSpecs.filter { $0.weight > 0 }
+            let fieldCount = activeSpecs.count
+
+            var lengthsByDocument: [[Int]] = []
+            lengthsByDocument.reserveCapacity(documents.count)
+            var fieldTokenTotals = [Int](repeating: 0, count: fieldCount)
+            var fieldNonEmptyCounts = [Int](repeating: 0, count: fieldCount)
+            var buildingDocFreq: [String: Int] = [:]
+            var buildingPostings: [String: MutablePostingList] = [:]
+
+            for (docIndex, document) in documents.enumerated() {
+                var fieldLengths = [Int](repeating: 0, count: fieldCount)
+                var tokenFrequencies: [String: [Int: Int]] = [:]
+
+                for fieldIndex in 0..<fieldCount {
+                    let fieldName = activeSpecs[fieldIndex].name
+                    let tokens = document.fields[fieldName] ?? []
+                    guard !tokens.isEmpty else { continue }
+
+                    fieldLengths[fieldIndex] = tokens.count
+                    fieldTokenTotals[fieldIndex] += tokens.count
+                    fieldNonEmptyCounts[fieldIndex] += 1
+
+                    var perTokenCounts: [String: Int] = [:]
+                    for raw in tokens {
+                        perTokenCounts[raw.lowercased(), default: 0] += 1
+                    }
+                    for (token, count) in perTokenCounts {
+                        var perField = tokenFrequencies[token] ?? [:]
+                        perField[fieldIndex] = count
+                        tokenFrequencies[token] = perField
+                    }
+                }
+                lengthsByDocument.append(fieldLengths)
+
+                for (token, perField) in tokenFrequencies {
+                    buildingDocFreq[token, default: 0] += 1
+                    var frequencies = [Int](repeating: 0, count: fieldCount)
+                    for (fieldIndex, count) in perField {
+                        frequencies[fieldIndex] = count
+                    }
+                    var postingList = buildingPostings[token] ?? MutablePostingList()
+                    postingList.documentIndices.append(docIndex)
+                    postingList.fieldFrequencies.append(contentsOf: frequencies)
+                    buildingPostings[token] = postingList
+                }
+            }
+
+            var averagesByField: [String: Double] = [:]
+            var averageLengths: [Double] = []
+            averageLengths.reserveCapacity(fieldCount)
+            for fieldIndex in 0..<fieldCount {
+                let average = max(
+                    1.0,
+                    Double(fieldTokenTotals[fieldIndex])
+                        / Double(max(1, fieldNonEmptyCounts[fieldIndex]))
+                )
+                averageLengths.append(average)
+                averagesByField[activeSpecs[fieldIndex].name] = average
+            }
+
+            self.fieldSpecs = activeSpecs
+            self.documentIDs = documents.map(\.id)
+            self.documentCount = documents.count
+            self.docFreq = buildingDocFreq
+            self.avgFieldLength = averagesByField
+            self.postings = buildingPostings.mapValues { postingList in
+                PostingList(
+                    documentIndices: postingList.documentIndices,
+                    fieldFrequencies: postingList.fieldFrequencies,
+                    fieldCount: fieldCount
+                )
+            }
+            self.documentFieldLengths = lengthsByDocument
+            self.fieldAverageLengths = averageLengths
+            self.recencyBiases = documents.map(\.recencyBias)
+        }
+
+        /// 仅遍历查询词命中的倒排表给候选文档打分；传入 `documentIndexRange` 时在该原始文档子区间内重算统计。
+        public func search(
+            queryTerms: [QueryTerm],
+            k1: Double = 1.5,
+            minScore: Double = 0.25,
+            limit: Int = 5,
+            documentIndexRange: Range<Int>? = nil
+        ) -> [ScoredHit<ID>] {
+            let fieldCount = fieldSpecs.count
+            guard documentCount > 0, fieldCount > 0, limit > 0 else { return [] }
+            let uniqueQuery = BM25FEngine.deduplicateQueryTerms(queryTerms)
+            guard !uniqueQuery.isEmpty else { return [] }
+
+            let scope: Range<Int>
+            if let documentIndexRange {
+                let lower = max(0, min(documentIndexRange.lowerBound, documentCount))
+                let upper = max(lower, min(documentIndexRange.upperBound, documentCount))
+                guard lower < upper else { return [] }
+                scope = lower..<upper
+            } else {
+                scope = 0..<documentCount
+            }
+            let isScoped = documentIndexRange != nil
+            let scopeDocumentCount = scope.count
+            let averages: [Double]
+            if isScoped {
+                var totals = [Int](repeating: 0, count: fieldCount)
+                var nonEmpty = [Int](repeating: 0, count: fieldCount)
+                for docIndex in scope {
+                    let lengths = documentFieldLengths[docIndex]
+                    for fieldIndex in 0..<fieldCount where lengths[fieldIndex] > 0 {
+                        totals[fieldIndex] += lengths[fieldIndex]
+                        nonEmpty[fieldIndex] += 1
+                    }
+                }
+                averages = (0..<fieldCount).map { fieldIndex in
+                    max(
+                        1.0,
+                        Double(totals[fieldIndex]) / Double(max(1, nonEmpty[fieldIndex]))
+                    )
+                }
+            } else {
+                averages = fieldAverageLengths
+            }
+
+            let safeK1 = max(0.0, k1)
+            let docCount = Double(scopeDocumentCount)
+            var candidateScores: [Int: Double] = [:]
+
+            for queryTerm in uniqueQuery where queryTerm.weight > 0 {
+                guard let postingList = postings[queryTerm.token],
+                      postingList.count > 0 else { continue }
+
+                let startOffset: Int
+                let endOffset: Int
+                if isScoped {
+                    startOffset = Self.lowerBound(scope.lowerBound, in: postingList.documentIndices)
+                    endOffset = Self.lowerBound(scope.upperBound, in: postingList.documentIndices)
+                    guard startOffset < endOffset else { continue }
+                } else {
+                    startOffset = 0
+                    endOffset = postingList.count
+                }
+
+                let df = isScoped
+                    ? endOffset - startOffset
+                    : docFreq[queryTerm.token, default: 0]
+                guard df > 0 else { continue }
+
+                let idf = log((docCount - Double(df) + 0.5) / (Double(df) + 0.5) + 1.0)
+                let documentIndices = postingList.documentIndices
+                let fieldFrequencies = postingList.fieldFrequencies
+
+                for offset in startOffset..<endOffset {
+                    let docIndex = documentIndices[offset]
+                    let docFieldLengths = documentFieldLengths[docIndex]
+                    let base = offset * fieldCount
+                    var pseudoTF = 0.0
+                    for fieldIndex in 0..<fieldCount {
+                        let rawFreq = fieldFrequencies[base + fieldIndex]
+                        guard rawFreq > 0 else { continue }
+                        let spec = fieldSpecs[fieldIndex]
+                        let fieldLength = Double(docFieldLengths[fieldIndex])
+                        let norm = (1.0 - spec.b) + spec.b * (fieldLength / averages[fieldIndex])
+                        pseudoTF += spec.weight * (Double(rawFreq) / max(0.1, norm))
+                    }
+                    guard pseudoTF > 0 else { continue }
+                    let saturated = (pseudoTF * (safeK1 + 1.0)) / (pseudoTF + safeK1)
+                    candidateScores[docIndex, default: 0.0] += queryTerm.weight * idf * saturated
+                }
+            }
+
+            let scored = candidateScores.compactMap { docIndex, rawScore -> (docIndex: Int, hit: ScoredHit<ID>)? in
+                guard rawScore >= minScore else { return nil }
+                let bias = 0.05 * min(1.0, max(0.0, recencyBiases[docIndex]))
+                return (
+                    docIndex: docIndex,
+                    hit: ScoredHit(id: documentIDs[docIndex], score: rawScore + bias)
+                )
+            }
+
+            return scored
+                .sorted { lhs, rhs in
+                    if lhs.hit.score != rhs.hit.score { return lhs.hit.score > rhs.hit.score }
+                    return lhs.docIndex < rhs.docIndex
+                }
+                .prefix(limit)
+                .map(\.hit)
+        }
+
+        private static func lowerBound(_ value: Int, in sorted: [Int]) -> Int {
+            var low = 0
+            var high = sorted.count
+            while low < high {
+                let mid = low + (high - low) / 2
+                if sorted[mid] < value {
+                    low = mid + 1
+                } else {
+                    high = mid
+                }
+            }
+            return low
+        }
     }
 
-    private struct CorpusAnalysis {
-        let stats: CorpusStats
-        let matches: [MatchedDocument]
-    }
-
-    /// 预计算的语料级 BM25F 统计，供批量排序与增量索引共用同一套打分公式。
+    /// 预计算的语料级 BM25F 统计，供增量索引与逐文档打分复用。
     public struct CorpusStats: Equatable, Sendable {
         public let documentCount: Int
         public let documentFrequencies: [String: Int]
@@ -154,7 +382,7 @@ public enum BM25FEngine {
         return score + 0.05 * min(1.0, max(0.0, recencyBias))
     }
 
-    /// 对多字段文档集合执行标准 BM25F 排序。
+    /// 对多字段文档集合执行标准 BM25F 排序；重复检索应优先复用 `InvertedIndex`。
     public static func rank<ID: Hashable & Sendable>(
         documents: [Document<ID>],
         fieldSpecs: [FieldSpec],
@@ -164,140 +392,11 @@ public enum BM25FEngine {
         limit: Int = 5
     ) -> [ScoredHit<ID>] {
         guard !documents.isEmpty, !fieldSpecs.isEmpty, limit > 0 else { return [] }
-        let uniqueQuery = deduplicateQueryTerms(queryTerms)
-        guard !uniqueQuery.isEmpty else { return [] }
-
-        let activeSpecs = fieldSpecs.filter { $0.weight > 0 }
-        guard !activeSpecs.isEmpty else { return [] }
-
-        let queryTokenSet = Set(uniqueQuery.map(\.token))
-        guard let analysis = analyzeCorpus(
-            documents: documents,
-            specs: activeSpecs,
-            queryTokenSet: queryTokenSet
-        ) else { return [] }
-
-        let scored = scoreMatches(
-            analysis.matches,
-            documents: documents,
-            stats: analysis.stats,
-            specs: activeSpecs,
-            queryTerms: uniqueQuery,
+        return InvertedIndex(documents: documents, fieldSpecs: fieldSpecs).search(
+            queryTerms: queryTerms,
             k1: k1,
-            minScore: minScore
+            minScore: minScore,
+            limit: limit
         )
-
-        return Array(
-            scored.sorted { lhs, rhs in
-                if lhs.hit.score != rhs.hit.score { return lhs.hit.score > rhs.hit.score }
-                return lhs.docIdx < rhs.docIdx
-            }
-            .prefix(limit)
-            .map(\.hit)
-        )
-    }
-
-    private static func analyzeCorpus<ID: Hashable & Sendable>(
-        documents: [Document<ID>],
-        specs: [FieldSpec],
-        queryTokenSet: Set<String>
-    ) -> CorpusAnalysis? {
-        var fieldTotalLen: [String: Int] = [:]
-        var fieldNonEmptyCount: [String: Int] = [:]
-        var globalDF: [String: Int] = [:]
-        var matches: [MatchedDocument] = []
-
-        for (docIdx, doc) in documents.enumerated() {
-            let match = matchDocument(doc, specs: specs, queryTokenSet: queryTokenSet)
-            for (field, length) in match.fieldLengths {
-                fieldTotalLen[field, default: 0] += length
-                fieldNonEmptyCount[field, default: 0] += 1
-            }
-            guard !match.matchedTokens.isEmpty else { continue }
-            for token in match.matchedTokens {
-                globalDF[token, default: 0] += 1
-            }
-            matches.append(MatchedDocument(
-                docIndex: docIdx,
-                fieldLengths: match.fieldLengths,
-                perFieldTF: match.perFieldTF,
-                matchedTokens: match.matchedTokens
-            ))
-        }
-        guard !matches.isEmpty else { return nil }
-
-        let stats = CorpusStats(
-            documentCount: documents.count,
-            fieldTokenTotals: fieldTotalLen,
-            fieldNonEmptyCounts: fieldNonEmptyCount,
-            documentFrequencies: globalDF,
-            fieldSpecs: specs
-        )
-        return CorpusAnalysis(stats: stats, matches: matches)
-    }
-
-    private static func matchDocument<ID: Hashable & Sendable>(
-        _ doc: Document<ID>,
-        specs: [FieldSpec],
-        queryTokenSet: Set<String>
-    ) -> DocumentMatch {
-        var fieldLengths: [String: Int] = [:]
-        var perFieldTF: [String: [String: Int]] = [:]
-        var matchedTokens = Set<String>()
-        for spec in specs {
-            let tokens = doc.fields[spec.name] ?? []
-            guard !tokens.isEmpty else { continue }
-            fieldLengths[spec.name] = tokens.count
-            let tf = termFrequencies(in: tokens, queryTokenSet: queryTokenSet)
-            guard !tf.isEmpty else { continue }
-            perFieldTF[spec.name] = tf
-            matchedTokens.formUnion(tf.keys)
-        }
-        return DocumentMatch(
-            fieldLengths: fieldLengths,
-            perFieldTF: perFieldTF,
-            matchedTokens: matchedTokens
-        )
-    }
-
-    private static func termFrequencies(
-        in tokens: [String],
-        queryTokenSet: Set<String>
-    ) -> [String: Int] {
-        var tf: [String: Int] = [:]
-        for raw in tokens {
-            let token = raw.lowercased()
-            guard queryTokenSet.contains(token) else { continue }
-            tf[token, default: 0] += 1
-        }
-        return tf
-    }
-
-    private static func scoreMatches<ID: Hashable & Sendable>(
-        _ matches: [MatchedDocument],
-        documents: [Document<ID>],
-        stats: CorpusStats,
-        specs: [FieldSpec],
-        queryTerms: [QueryTerm],
-        k1: Double,
-        minScore: Double
-    ) -> [(docIdx: Int, hit: ScoredHit<ID>)] {
-        matches.compactMap { match -> (docIdx: Int, hit: ScoredHit<ID>)? in
-            let doc = documents[match.docIndex]
-            guard let finalScore = score(
-                termFrequencies: match.perFieldTF,
-                fieldLengths: match.fieldLengths,
-                queryTerms: queryTerms,
-                stats: stats,
-                fieldSpecs: specs,
-                k1: k1,
-                minScore: minScore,
-                recencyBias: doc.recencyBias
-            ) else { return nil }
-            return (
-                docIdx: match.docIndex,
-                hit: ScoredHit(id: doc.id, score: finalScore)
-            )
-        }
     }
 }

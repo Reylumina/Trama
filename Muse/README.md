@@ -29,9 +29,8 @@ Core/
   Store/                全局状态与 Session/（单书会话、正文与对话）
 Features/
   Library/              书架与回收站
-  PromptManager/        全局预设与技能管理
   Reader/               纯正文阅读、目录与搜索
-  Settings/             六类设置页
+  Settings/             设置页（连接与归档导入复用 ../Shared/）
   Writer/               灵感页、正文编辑、改写与流式渲染
 SelfCheck/              Debug 运行时自检
 Muse.xcodeproj/         Xcode 工程与共享 Scheme

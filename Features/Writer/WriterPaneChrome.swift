@@ -129,17 +129,17 @@ extension WriterPane {
     }
 
     private var povCharacterOptions: [EntityPage] {
-        _ = session.narrativeRevision
-        guard let state = session.narrativeState?.currentState() else { return [] }
+        _ = session.narrative.revision
+        guard let state = session.narrative.state?.currentState() else { return [] }
         return state.entityPages.values
             .filter { $0.enabled && $0.kind == .character }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     private var activePOVLabel: String {
-        _ = session.narrativeRevision
-        guard let povID = session.narrativeState?.activePOVCharacterID,
-              let page = session.narrativeState?.entityPages[povID],
+        _ = session.narrative.revision
+        guard let povID = session.narrative.state?.activePOVCharacterID,
+              let page = session.narrative.state?.entityPages[povID],
               page.enabled else {
             return "全知"
         }
@@ -149,21 +149,21 @@ extension WriterPane {
     private var activePOVBinding: Binding<String?> {
         Binding(
             get: {
-                _ = session.narrativeRevision
-                guard let povID = session.narrativeState?.activePOVCharacterID,
-                      session.narrativeState?.entityPages[povID]?.enabled == true else {
+                _ = session.narrative.revision
+                guard let povID = session.narrative.state?.activePOVCharacterID,
+                      session.narrative.state?.entityPages[povID]?.enabled == true else {
                     return nil
                 }
                 return povID
             },
             set: { newID in
-                session.setActivePOVCharacter(
+                session.narrative.setActivePOVCharacter(
                     newID
                 )
-                if let newID, let name = session.narrativeState?.entityPages[newID]?.name {
-                    store.toast = "已切换视角：\(name)"
+                if let newID, let name = session.narrative.state?.entityPages[newID]?.name {
+                    store.feedback.toast = "已切换视角：\(name)"
                 } else {
-                    store.toast = "已切换为全知视角"
+                    store.feedback.toast = "已切换为全知视角"
                 }
             }
         )
@@ -198,7 +198,7 @@ extension WriterPane {
     }
 
     private var configuredProviders: [ProviderSetting] {
-        store.settings.providers.filter { store.isProviderConfigured($0) }
+        store.settings.providers.filter { store.credentials.isProviderConfigured($0) }
     }
 
     private func providerModelLabel(_ provider: ProviderSetting) -> String {
@@ -211,7 +211,7 @@ extension WriterPane {
 
     private var modelLabel: String {
         if let provider = store.settings.activeProvider,
-           store.isProviderConfigured(provider) {
+           store.credentials.isProviderConfigured(provider) {
             return providerModelLabel(provider)
         }
         return configuredProviders.isEmpty ? "未配置模型" : "选择模型"
@@ -393,13 +393,13 @@ extension WriterPane {
         let anchor = cursorPlaced ? min(max(cursorOffset, 0), length) : length
         dismissKeyboard()
         session.setContinuationAnchor(anchor)
-        store.toast = "已在光标处放置续写锚"
+        store.feedback.toast = "已在光标处放置续写锚"
     }
 
     private func clearAnchor() {
         dismissKeyboard()
         session.setContinuationAnchor(nil)
-        store.toast = "已恢复从正文末尾续写"
+        store.feedback.toast = "已恢复从正文末尾续写"
     }
 
     var messageActionBinding: Binding<Bool> {

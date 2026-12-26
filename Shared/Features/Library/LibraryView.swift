@@ -278,7 +278,7 @@ struct LibraryView: View {
                 initialText: project.title
             ) { text in
                 store.rename(project, to: text)
-                store.toast = "已重命名"
+                store.feedback.toast = "已重命名"
             }
 
         case .synopsis(let project):
@@ -291,7 +291,7 @@ struct LibraryView: View {
                 initialText: project.synopsis
             ) { text in
                 store.setSynopsis(project, to: text)
-                store.toast = "已更新简介"
+                store.feedback.toast = "已更新简介"
             }
         }
     }
@@ -316,14 +316,14 @@ struct LibraryView: View {
         let finalTitle = trimmed.isEmpty ? Project.untitledTitle : trimmed
         guard let project = store.createProject(title: finalTitle) else { return }
         guard store.activeProjects.contains(where: { $0.id == project.id }) else { return }
-        store.toast = "已新建「\(project.shelfTitle)」"
+        store.feedback.toast = "已新建「\(project.shelfTitle)」"
         onOpen(project)
     }
 
     @MainActor
     private func trash(_ project: Project) {
         store.trash(project)
-        store.showToast("已移入回收站", actionTitle: "撤销") {
+        store.feedback.showToast("已移入回收站", actionTitle: "撤销") {
             store.restore(project)
         }
     }

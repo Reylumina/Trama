@@ -4,14 +4,6 @@ import Foundation
 /// 多协议 LLM 客户端路由工厂：解析生效地址、校验鉴权要求并分发各协议客户端。
 public enum LLMClientFactory {
 
-    public static func make(
-        for rawProvider: ProviderSetting?,
-        apiKey: String,
-        onUsage: (@Sendable (LLMUsageRecord) -> Void)? = nil
-    ) throws -> any LLMClient {
-        try makeClient(for: rawProvider, apiKey: apiKey, onUsage: onUsage)
-    }
-
     public static func makeClient(
         for rawProvider: ProviderSetting?,
         apiKey: String,

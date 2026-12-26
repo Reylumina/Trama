@@ -12,7 +12,7 @@ enum ArchiveChecks {
         checkLegacyRejected(&failures)
         checkRestore(&failures)
         checkMergeSettings(&failures)
-        checkLoadSettingsRecoversProviders(&failures)
+        checkLoadSettingsFallsBackOnCorrupt(&failures)
         return failures
     }
 
@@ -105,7 +105,7 @@ enum ArchiveChecks {
             expect(files.loadProjects().contains(where: { $0.id == project.id }), "存档恢复后应出现在书架列表", &failures)
             let payloadURL = files.projectDirectory(project.id)
                 .appendingPathComponent("payload.json")
-            if let plain = files.readEncrypted(payloadURL),
+            if case .loaded(let plain) = files.readEncryptedResult(payloadURL),
                let stored = try? Archive.jsonDecoder.decode(ProjectPayload.self, from: plain) {
                 expect(stored.manuscript.isEmpty, "恢复后的 payload.json 不应重复保存正文密文", &failures)
             } else {
@@ -132,31 +132,16 @@ enum ArchiveChecks {
         imported.streamByDefault = true
         imported.globalPreset = "ARCHIVE_PRESET"
 
-        let merged = Archive.mergeSettings(imported, into: local, archivedKeys: ["globalPreset"])
+        let merged = Archive.mergeSettings(imported, into: local)
         expect(merged.providers.map(\.id) == [localProvider.id], "合并后本机 providers 丢失", &failures)
         expect(merged.theme == .dark, "合并后本机 theme 被覆盖", &failures)
         expect(merged.lightPaperTheme == .ochreGazette, "合并后本机 lightPaperTheme 被覆盖", &failures)
         expect(merged.bodyFontSize == 22, "合并后本机 bodyFontSize 被覆盖", &failures)
-        expect(!merged.streamByDefault, "存档未包含的 streamByDefault 应保留本机值", &failures)
+        expect(merged.streamByDefault, "存档 streamByDefault 应生效", &failures)
         expect(merged.globalPreset == "ARCHIVE_PRESET", "存档显式包含的 globalPreset 应生效", &failures)
-
-        let backup = Archive.ProjectBackup(
-            project: Project(title: "Muse 合并"),
-            payload: ProjectPayload()
-        )
-        if let data = try? Archive.makeFullArchive(settings: imported, projects: [backup]),
-           let decoded = try? Archive.readFullBackup(data) {
-            expect(
-                decoded.settingsKeyNames.contains("globalPreset"),
-                "settingsKeyNames 应包含存档实际键",
-                &failures
-            )
-        } else {
-            failures.append("全量备份 settingsKeyNames 往返失败")
-        }
     }
 
-    private static func checkLoadSettingsRecoversProviders(_ failures: inout [String]) {
+    private static func checkLoadSettingsFallsBackOnCorrupt(_ failures: inout [String]) {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("muse-settings-selfcheck-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -179,34 +164,48 @@ enum ArchiveChecks {
             return
         }
 
-        // 单条坏供应方（temperature 类型错误）：只丢弃坏条目，其余设置完整保留。
+        // 单条坏供应方（temperature 类型错误）：整份设置解码失败，回落默认设置。
         rawProviders[0]["temperature"] = "hot"
         baselineJSON["providers"] = rawProviders
         baselineJSON["globalPreset"] = "自检预订单条损坏"
         writeSettingsJSON(baselineJSON, root: root, failures: &failures)
         let partial = files.loadSettings()
-        expect(partial.providers.count == 1, "单条坏供应方应只丢弃坏条目", &failures)
-        expect(partial.providers.first?.id == goodID, "单条坏供应方应保留好条目", &failures)
-        expect(partial.globalPreset == "自检预订单条损坏", "单条坏供应方应保留 globalPreset", &failures)
-        expect(partial.activeProviderID == goodID, "activeProviderID 应回落到好条目", &failures)
+        expect(
+            partial.providers.map(\.kind) == ProviderKind.allCases,
+            "单条坏供应方应回退出厂默认供应方",
+            &failures
+        )
+        expect(
+            partial.globalPreset == AppSettings().globalPreset,
+            "畸形设置不应保留存档中的 globalPreset",
+            &failures
+        )
+        expect(
+            partial.activeProviderID == partial.providers.first?.id,
+            "回退后 activeProviderID 应指向首个默认供应方",
+            &failures
+        )
 
-        // 全部供应方损坏：补回非空默认供应方，且其它设置不丢失。
+        // 全部供应方损坏：同样回退出厂默认设置。
         var brokenProviders = rawProviders
         brokenProviders[1]["temperature"] = "hot"
         baselineJSON["providers"] = brokenProviders
         baselineJSON["globalPreset"] = "自检预设全部损坏"
         writeSettingsJSON(baselineJSON, root: root, failures: &failures)
         let allBroken = files.loadSettings()
-        expect(!allBroken.providers.isEmpty, "全部供应方损坏应补回非空默认供应方", &failures)
         expect(
-            allBroken.providers.count == AppSettings().providers.count,
-            "全部供应方损坏应补回完整默认供应方列表",
+            allBroken.providers.map(\.kind) == ProviderKind.allCases,
+            "全部供应方损坏应回退出厂默认供应方",
             &failures
         )
-        expect(allBroken.globalPreset == "自检预设全部损坏", "全部供应方损坏应保留 globalPreset", &failures)
+        expect(
+            allBroken.globalPreset == AppSettings().globalPreset,
+            "畸形设置不应保留存档中的 globalPreset",
+            &failures
+        )
         expect(
             allBroken.activeProviderID == allBroken.providers.first?.id,
-            "全部供应方损坏时 activeProviderID 应回落到首个默认供应方",
+            "回退后 activeProviderID 应指向首个默认供应方",
             &failures
         )
 

@@ -1,6 +1,7 @@
 // 设置三级子页面与共用区块：长上下文预算、外观与交互配置。
 
 import CoreContextKit
+import CoreLLMKit
 import CoreModelKit
 import Foundation
 import SwiftUI
@@ -22,7 +23,7 @@ struct ContextBudgetPage: View {
                 Section {
                     AppValueRow(
                         title: "模型上下文窗",
-                        value: settingsTokenText(effectiveWindow(for: provider.resolvedModel))
+                        value: settingsTokenText(effectiveWindow(for: provider))
                     )
                 }
             }
@@ -88,10 +89,10 @@ struct ContextBudgetPage: View {
         8_192, 16_384, 24_576, 32_768, 49_152, 65_536, 100_000,
     ]
 
-    private func effectiveWindow(for model: String) -> Int {
+    private func effectiveWindow(for provider: ProviderSetting) -> Int {
         store.settings.contextWindowTokens > 0
             ? store.settings.contextWindowTokens
-            : TokenEstimator.contextWindow(for: model)
+            : provider.resolvedContextWindow
     }
 }
 
@@ -188,7 +189,7 @@ struct AppearanceSection: View {
         guard store.settings.bodyFontSize != fontSize else { return }
         store.updateSettings { $0.bodyFontSize = fontSize }
         // 同步更新阅读页字号存储项，保持两处字号一致。
-        UserDefaults.standard.set(fontSize, forKey: ReaderStorageKey.fontSize)
+        PreferencesStore.shared.setReaderFontSize(fontSize)
     }
 }
 

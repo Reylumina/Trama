@@ -4,6 +4,63 @@ import CoreNarrativeKit
 import Foundation
 import os
 
+/// 单个项目共用的同步闸门：递归锁串行化磁盘读写，`LockedState` 隔离写令牌。
+final class NarrativeProjectGate: @unchecked Sendable {
+    private let lock = NSRecursiveLock()
+    private let writeToken = LockedState<UInt64>(initialState: 0)
+
+    func withLock<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+
+    func currentWriteToken() -> UInt64 {
+        writeToken.withLock { $0 }
+    }
+
+    @discardableResult
+    func advanceWriteToken() -> UInt64 {
+        writeToken.withLock { token in
+            token &+= 1
+            return token
+        }
+    }
+}
+
+/// 按 projectID 管理同步闸门的注册表；锁与写令牌不再由调用方手工维护。
+enum NarrativeProjectRegistry {
+    private static let gates = LockedState<[String: NarrativeProjectGate]>(initialState: [:])
+
+    static func gate(for projectID: String) -> NarrativeProjectGate {
+        gates.withLock { registry in
+            if let existing = registry[projectID] { return existing }
+            let created = NarrativeProjectGate()
+            registry[projectID] = created
+            return created
+        }
+    }
+
+    static func withLock<T>(for projectID: String, _ body: () throws -> T) rethrows -> T {
+        try gate(for: projectID).withLock(body)
+    }
+
+    static func currentWriteToken(for projectID: String) -> UInt64 {
+        gate(for: projectID).currentWriteToken()
+    }
+
+    @discardableResult
+    static func advanceWriteToken(for projectID: String) -> UInt64 {
+        gate(for: projectID).advanceWriteToken()
+    }
+
+    static func remove(projectID: String) {
+        gates.withLock { registry in
+            registry.removeValue(forKey: projectID)
+        }
+    }
+}
+
 /// 叙事状态分文件加密存储（AES-256-GCM），按时间线、记录与单实体拆分落盘。
 ///
 /// 磁盘布局：
@@ -15,61 +72,25 @@ import os
 ///   pyramid.json                   : 分层摘要与锚点索引
 ///   entities/<slug>_<sha>.json     : 单实体独立密文文件
 /// ```
-enum NarrativeProjectLock {
-    private static let locks = OSAllocatedUnfairLock<[String: NSRecursiveLock]>(initialState: [:])
-    private static let writeTokens = OSAllocatedUnfairLock<[String: UInt64]>(initialState: [:])
-
-    private static func lock(for projectID: String) -> NSRecursiveLock {
-        locks.withLock { registry in
-            if let existing = registry[projectID] { return existing }
-            let created = NSRecursiveLock()
-            registry[projectID] = created
-            return created
-        }
-    }
-
-    static func withLock<T>(for projectID: String, _ body: () throws -> T) rethrows -> T {
-        let projectLock = lock(for: projectID)
-        projectLock.lock()
-        defer { projectLock.unlock() }
-        return try body()
-    }
-
-    static func currentWriteToken(for projectID: String) -> UInt64 {
-        writeTokens.withLock { tokens in
-            tokens[projectID, default: 0]
-        }
-    }
-
-    @discardableResult
-    static func advanceWriteToken(for projectID: String) -> UInt64 {
-        writeTokens.withLock { tokens in
-            let next = tokens[projectID, default: 0] &+ 1
-            tokens[projectID] = next
-            return next
-        }
-    }
-
-    static func remove(projectID: String) {
-        locks.withLock { registry in
-            registry.removeValue(forKey: projectID)
-        }
-        writeTokens.withLock { tokens in
-            tokens.removeValue(forKey: projectID)
-        }
-    }
-}
-
 struct NarrativeStore {
+    static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.reylumina.trama",
+        category: "NarrativeStore"
+    )
+
     let fileStore: FileStore
 
     static func currentWriteToken(for projectID: String) -> UInt64 {
-        NarrativeProjectLock.currentWriteToken(for: projectID)
+        NarrativeProjectRegistry.currentWriteToken(for: projectID)
     }
 
     @discardableResult
     static func advanceWriteToken(for projectID: String) -> UInt64 {
-        NarrativeProjectLock.advanceWriteToken(for: projectID)
+        NarrativeProjectRegistry.advanceWriteToken(for: projectID)
+    }
+
+    static func withProjectLock<T>(for projectID: String, _ body: () throws -> T) rethrows -> T {
+        try NarrativeProjectRegistry.withLock(for: projectID, body)
     }
 
     enum LoadState {
@@ -97,10 +118,10 @@ struct NarrativeStore {
         var preservedStyle: StyleDistillation
         var latestStyleLint: StyleLintReport?
         var entityIDs: [String]
-        var pendingSyncNodeIDs: [String]
-        var syncedManuscriptUTF16Offset: Int
+        @DefaultEmptyArray<String> var pendingSyncNodeIDs: [String]
+        @DefaultZero var syncedManuscriptUTF16Offset: Int
         var activePOVCharacterID: String?
-        var revision: UInt64
+        @DefaultZeroUInt64 var revision: UInt64
 
         init(
             schemaVersion: Int,
@@ -122,28 +143,6 @@ struct NarrativeStore {
             self.syncedManuscriptUTF16Offset = syncedManuscriptUTF16Offset
             self.activePOVCharacterID = activePOVCharacterID
             self.revision = revision
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case schemaVersion, reFoldBoundary, preservedStyle, latestStyleLint
-            case entityIDs, pendingSyncNodeIDs, syncedManuscriptUTF16Offset
-            case activePOVCharacterID, revision
-        }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
-            self.reFoldBoundary = try c.decode(ReFoldBoundary.self, forKey: .reFoldBoundary)
-            self.preservedStyle = try c.decode(StyleDistillation.self, forKey: .preservedStyle)
-            self.latestStyleLint = try c.decodeIfPresent(StyleLintReport.self, forKey: .latestStyleLint)
-            self.entityIDs = try c.decode([String].self, forKey: .entityIDs)
-            self.pendingSyncNodeIDs = try c.decodeIfPresent([String].self, forKey: .pendingSyncNodeIDs) ?? []
-            self.syncedManuscriptUTF16Offset = try c.decodeIfPresent(
-                Int.self,
-                forKey: .syncedManuscriptUTF16Offset
-            ) ?? 0
-            self.activePOVCharacterID = try c.decodeIfPresent(String.self, forKey: .activePOVCharacterID)
-            self.revision = try c.decodeIfPresent(UInt64.self, forKey: .revision) ?? 0
         }
     }
 
@@ -225,18 +224,24 @@ struct NarrativeStore {
 
     /// 清除指定书目的叙事状态磁盘目录并递增写令牌，防止旧后台写入回流。
     func resetWorkspace(projectID: String) throws {
-        try NarrativeProjectLock.withLock(for: projectID) {
-            NarrativeProjectLock.advanceWriteToken(for: projectID)
+        try Self.withProjectLock(for: projectID) {
+            Self.advanceWriteToken(for: projectID)
             let dir = narrativeDirectory(projectID)
-            if FileManager.default.fileExists(atPath: dir.path) {
+            guard FileManager.default.fileExists(atPath: dir.path) else { return }
+            do {
                 try FileManager.default.removeItem(at: dir)
+            } catch {
+                Self.logger.error(
+                    "重置叙事目录失败 projectID=\(projectID, privacy: .private): \(error.localizedDescription, privacy: .private)"
+                )
+                throw error
             }
         }
     }
 
     /// 加载叙事状态：读取剧情时间线与分片持久化文件；核心结构损坏返回 `.corrupted`。
     func loadWorkspaceState(projectID: String) -> LoadState {
-        NarrativeProjectLock.withLock(for: projectID) {
+        Self.withProjectLock(for: projectID) {
             loadWorkspaceStateUnlocked(projectID: projectID)
         }
     }
@@ -248,14 +253,22 @@ struct NarrativeStore {
         case .missing:
             return .missing
         case .keyUnavailable:
+            Self.logger.error("读取 manifest 失败：密钥不可用 projectID=\(projectID, privacy: .private)")
             return .keyUnavailable
         case .unreadable:
+            Self.logger.error("读取 manifest 失败：密文损坏或不可读 projectID=\(projectID, privacy: .private)")
             return .corrupted
         case .loaded(let data):
             manifestData = data
         }
 
-        guard let manifest = try? decoder.decode(Manifest.self, from: manifestData) else {
+        let manifest: Manifest
+        do {
+            manifest = try decoder.decode(Manifest.self, from: manifestData)
+        } catch {
+            Self.logger.error(
+                "解码 manifest 失败 projectID=\(projectID, privacy: .private): \(error.localizedDescription, privacy: .private)"
+            )
             return .corrupted
         }
 
@@ -318,7 +331,12 @@ struct NarrativeStore {
                 decoder: decoder
             ) {
             case .loaded(let page):
-                guard page.id == entityID else { return .corrupted }
+                guard page.id == entityID else {
+                    Self.logger.error(
+                        "实体分片 ID 不匹配 expected=\(entityID, privacy: .private) actual=\(page.id, privacy: .private)"
+                    )
+                    return .corrupted
+                }
                 pages[entityID] = page
             case .keyUnavailable:
                 return .keyUnavailable
@@ -340,11 +358,19 @@ struct NarrativeStore {
             workspace.realignLedgersToHead()
             return .ok
         case .keyUnavailable:
+            Self.logger.error("读取 ledgers.json 失败：密钥不可用 projectID=\(projectID, privacy: .private)")
             return .keyUnavailable
         case .unreadable:
+            Self.logger.error("读取 ledgers.json 失败：密文损坏或不可读 projectID=\(projectID, privacy: .private)")
             return .corrupted
         case .loaded(let ledgerData):
-            guard let ledger = try? decoder.decode(NarrativeLedger.self, from: ledgerData) else {
+            let ledger: NarrativeLedger
+            do {
+                ledger = try decoder.decode(NarrativeLedger.self, from: ledgerData)
+            } catch {
+                Self.logger.error(
+                    "解码 ledgers.json 失败 projectID=\(projectID, privacy: .private): \(error.localizedDescription, privacy: .private)"
+                )
                 return .corrupted
             }
             workspace.ledger = ledger
@@ -360,7 +386,7 @@ struct NarrativeStore {
     }
 
     func loadEntityPage(id: String, projectID: String) -> EntityPage? {
-        NarrativeProjectLock.withLock(for: projectID) {
+        Self.withProjectLock(for: projectID) {
             readDecoded(
                 entityFileURL(entityID: id, projectID: projectID),
                 decoder: Self.makeDecoder()
@@ -369,17 +395,38 @@ struct NarrativeStore {
     }
 
     func deleteEntityPage(id: String, projectID: String) throws {
-        try NarrativeProjectLock.withLock(for: projectID) {
+        try Self.withProjectLock(for: projectID) {
             let decoder = Self.makeDecoder()
             let encoder = Self.makeEncoder()
-            if case .loaded(let data) = fileStore.readEncryptedResult(manifestURL(projectID)),
-               var manifest = try? decoder.decode(Manifest.self, from: data),
-               manifest.entityIDs.contains(id) {
-                manifest.entityIDs.removeAll { $0 == id }
-                try fileStore.writeEncrypted(
-                    try encoder.encode(manifest),
-                    to: manifestURL(projectID)
+            let manifestFileURL = manifestURL(projectID)
+            switch fileStore.readEncryptedResult(manifestFileURL) {
+            case .loaded(let data):
+                let decoded: Manifest?
+                do {
+                    decoded = try decoder.decode(Manifest.self, from: data)
+                } catch {
+                    Self.logger.error(
+                        "删除实体时解码 manifest 失败 projectID=\(projectID, privacy: .private): \(error.localizedDescription, privacy: .private)"
+                    )
+                    decoded = nil
+                }
+                if var manifest = decoded, manifest.entityIDs.contains(id) {
+                    manifest.entityIDs.removeAll { $0 == id }
+                    try fileStore.writeEncrypted(
+                        try encoder.encode(manifest),
+                        to: manifestFileURL
+                    )
+                }
+            case .keyUnavailable:
+                Self.logger.error(
+                    "删除实体时读取 manifest 失败：密钥不可用 projectID=\(projectID, privacy: .private)"
                 )
+            case .unreadable:
+                Self.logger.error(
+                    "删除实体时读取 manifest 失败：密文损坏或不可读 projectID=\(projectID, privacy: .private)"
+                )
+            case .missing:
+                break
             }
             let url = entityFileURL(entityID: id, projectID: projectID)
             if FileManager.default.fileExists(atPath: url.path) {
@@ -395,23 +442,55 @@ struct NarrativeStore {
     ) -> DecodedFileState<T> {
         switch fileStore.readEncryptedResult(url) {
         case .loaded(let data):
-            guard let decoded = try? decoder.decode(T.self, from: data) else {
+            do {
+                return .loaded(try decoder.decode(T.self, from: data))
+            } catch {
+                Self.logger.error(
+                    "解码 \(url.lastPathComponent, privacy: .private) 失败: \(error.localizedDescription, privacy: .private)"
+                )
                 return .corrupted
             }
-            return .loaded(decoded)
         case .keyUnavailable:
+            Self.logger.error("读取 \(url.lastPathComponent, privacy: .private) 失败：密钥不可用")
             return .keyUnavailable
-        case .missing, .unreadable:
+        case .missing:
+            Self.logger.error("读取 \(url.lastPathComponent, privacy: .private) 失败：文件缺失")
+            return .corrupted
+        case .unreadable:
+            Self.logger.error("读取 \(url.lastPathComponent, privacy: .private) 失败：密文损坏或不可读")
             return .corrupted
         }
     }
 
     private func readDecoded<T: Decodable>(_ url: URL, decoder: JSONDecoder) -> T? {
-        guard case .loaded(let data) = fileStore.readEncryptedResult(url) else {
+        switch fileStore.readEncryptedResult(url) {
+        case .loaded(let data):
+            do {
+                return try decoder.decode(T.self, from: data)
+            } catch {
+                Self.logger.error(
+                    "解码 \(url.lastPathComponent, privacy: .private) 失败: \(error.localizedDescription, privacy: .private)"
+                )
+                return nil
+            }
+        case .missing:
+            return nil
+        case .keyUnavailable:
+            Self.logger.error("读取 \(url.lastPathComponent, privacy: .private) 失败：密钥不可用")
+            return nil
+        case .unreadable:
+            Self.logger.error("读取 \(url.lastPathComponent, privacy: .private) 失败：密文损坏或不可读")
             return nil
         }
-        return try? decoder.decode(T.self, from: data)
     }
+}
+
+extension NarrativeStore {
+    enum ZeroUInt64Default: DefaultValueProvider {
+        static let defaultValue: UInt64 = 0
+    }
+
+    typealias DefaultZeroUInt64 = Default<ZeroUInt64Default>
 }
 
 extension FileStore {

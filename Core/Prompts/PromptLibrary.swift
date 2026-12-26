@@ -1,4 +1,3 @@
-import CoreTextKit
 import Foundation
 
 /// Trama 提示词模板与辅助格式化函数。
@@ -88,10 +87,6 @@ enum PromptLibrary {
     static let corpusDefaultRules = "提取值得复用的描写、对白、比喻和叙事表达，保留原句；剔除无价值重复、截断句与说明文字。"
 
     // MARK: - 模板渲染与格式化
-
-    static func render(_ template: String, _ values: [String: String]) -> String {
-        PromptTemplate.render(template, values)
-    }
 
     static func singleLine(_ text: String) -> String {
         guard text.contains(where: { $0.isNewline }) else { return text }

@@ -138,10 +138,10 @@ struct ManuscriptReaderSheet: View {
     private func handleExportResult(_ result: Result<URL, Error>) {
         switch result {
         case .success:
-            store.toast = "已导出正文"
+            store.feedback.toast = "已导出正文"
         case .failure(let error):
             guard !settingsIsUserCancelled(error) else { return }
-            store.errorMessage = "导出正文失败：\(error.localizedDescription)"
+            store.feedback.errorMessage = "导出正文失败：\(error.localizedDescription)"
         }
     }
 
@@ -396,7 +396,7 @@ struct ManuscriptReaderSheet: View {
             switch result {
             case .failure(let error):
                 guard !settingsIsUserCancelled(error) else { return }
-                store.errorMessage = "读取正文失败：\(error.localizedDescription)"
+                store.feedback.errorMessage = "读取正文失败：\(error.localizedDescription)"
             case .success(let url):
                 Task { @MainActor in
                     await loadImportedBody(from: url)
@@ -410,7 +410,7 @@ struct ManuscriptReaderSheet: View {
         do {
             let text = try await BodyImportReader.read(from: url)
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                store.errorMessage = "这个文件没有正文内容。"
+                store.feedback.errorMessage = "这个文件没有正文内容。"
                 return
             }
             pendingBodyImport = PendingBodyImport(
@@ -418,7 +418,7 @@ struct ManuscriptReaderSheet: View {
                 text: text
             )
         } catch {
-            store.errorMessage = "读取正文失败：\(error.localizedDescription)"
+            store.feedback.errorMessage = "读取正文失败：\(error.localizedDescription)"
         }
     }
 
@@ -429,7 +429,7 @@ struct ManuscriptReaderSheet: View {
         editing = false
         scrollRequest = ManuscriptScrollRequest(location: 0)
         onCursorInteraction()
-        store.toast = "已导入正文，共 \(pending.text.count.formatted()) 字"
+        store.feedback.toast = "已导入正文，共 \(pending.text.count.formatted()) 字"
     }
 
     @MainActor
@@ -443,7 +443,7 @@ struct ManuscriptReaderSheet: View {
                 format: format
             )
             guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                store.errorMessage = "当前作品暂无可导出的正文。"
+                store.feedback.errorMessage = "当前作品暂无可导出的正文。"
                 return
             }
             bodyExportDocument = PlainTextFileDocument(text: output)

@@ -68,11 +68,6 @@ public enum TokenEstimator {
         messages.reduce(0) { $0 + estimate($1.content) }
     }
 
-    /// 常见模型的上下文窗口大小。未列入的模型默认采用 64k 保守估计。
-    public static func contextWindow(for model: String) -> Int {
-        ModelContextCatalog.contextWindow(for: model)
-    }
-
     /// 将正文截断至指定 token 预算范围内，从文本末尾向前保留。单遍 O(N) 反向累加码点权重避免反复切片。
     public static func trimTail(_ text: String, toTokens budget: Int) -> String {
         guard budget > 0 else { return "" }
@@ -138,7 +133,7 @@ public struct PromptBudget: Equatable, Sendable {
         model: String,
         contextWindowOverride: Int? = nil
     ) throws -> PromptBudget {
-        let rawWindow = contextWindowOverride ?? TokenEstimator.contextWindow(for: model)
+        let rawWindow = contextWindowOverride ?? ModelContextCatalog.contextWindow(for: model)
         let window = rawWindow > 0 ? min(max(rawWindow, 1024), 1_000_000) : 0
         var outputBudget = min(max(reservedOutputTokens, 1024), 100_000)
         let inputBudget: Int

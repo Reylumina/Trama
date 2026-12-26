@@ -3,14 +3,14 @@ import CoreModelKit
 import Foundation
 
 /// 文风提炼器：按预算分段统计语言特征，抽取原著示范节选并生成仿写模板。
-enum StyleDistiller {
+public enum StyleDistiller {
 
     /// 明确请求对白/对话语气场景的意图词表。
-    static let dialogueIntentKeywords = [
+    public static let dialogueIntentKeywords = [
         "对话", "对白", "交谈", "争吵", "质问", "谈话", "辩论", "套话", "审问",
     ]
 
-    static func requestsDialogue(_ text: String) -> Bool {
+    public static func requestsDialogue(_ text: String) -> Bool {
         dialogueIntentKeywords.contains { text.contains($0) }
     }
 
@@ -21,7 +21,6 @@ enum StyleDistiller {
             inQuote = false
         }
 
-        /// 推进引号状态；返回当前字符是否为引号内的对白内容字符。
         mutating func consume(_ ch: Character) -> Bool {
             if ch == "“" || ch == "「" || ch == "『" {
                 inQuote = true
@@ -39,13 +38,25 @@ enum StyleDistiller {
         }
     }
 
-    struct LinguisticFingerprint {
-        let averageSentenceLength: Double
-        let shortSentenceRatio: Double
-        let dialogueRatio: Double
-        let averageParagraphLength: Double
+    public struct LinguisticFingerprint: Equatable, Sendable {
+        public let averageSentenceLength: Double
+        public let shortSentenceRatio: Double
+        public let dialogueRatio: Double
+        public let averageParagraphLength: Double
 
-        var summaryLine: String {
+        public init(
+            averageSentenceLength: Double,
+            shortSentenceRatio: Double,
+            dialogueRatio: Double,
+            averageParagraphLength: Double
+        ) {
+            self.averageSentenceLength = averageSentenceLength
+            self.shortSentenceRatio = shortSentenceRatio
+            self.dialogueRatio = dialogueRatio
+            self.averageParagraphLength = averageParagraphLength
+        }
+
+        public var summaryLine: String {
             let avgSent = String(format: "%.1f", averageSentenceLength)
             let shortPct = Int((shortSentenceRatio * 100).rounded())
             let dlgPct = Int((dialogueRatio * 100).rounded())
@@ -55,7 +66,7 @@ enum StyleDistiller {
     }
 
     /// 分析文本的客观语言指纹。
-    static func analyzeFingerprint(_ text: String) -> LinguisticFingerprint {
+    public static func analyzeFingerprint(_ text: String) -> LinguisticFingerprint {
         let paragraphs = text.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -76,12 +87,9 @@ enum StyleDistiller {
 
         for para in paragraphs {
             totalChars += para.count
-            // 逐段重置引号状态，防止单段未闭合引号污染后续整篇对白占比。
             quoteTracker.resetParagraph()
-            for ch in para {
-                if quoteTracker.consume(ch) {
-                    dialogueChars += 1
-                }
+            for ch in para where quoteTracker.consume(ch) {
+                dialogueChars += 1
             }
             let parts = para.components(separatedBy: sentenceSeparators)
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -107,7 +115,7 @@ enum StyleDistiller {
     }
 
     /// 单遍统计文本对白字符占比，不做分句与数组分配。
-    static func dialogueRatio(of text: String) -> Double {
+    public static func dialogueRatio(of text: String) -> Double {
         var totalChars = 0
         var dialogueChars = 0
         var quoteTracker = QuoteTracker()
@@ -126,7 +134,7 @@ enum StyleDistiller {
     }
 
     /// 统计文本末尾连续对白段落数（段首直接开口或段内对白占比达到 45% 视为对白段）。
-    static func trailingConsecutiveDialogueParagraphs(in text: String) -> Int {
+    public static func trailingConsecutiveDialogueParagraphs(in text: String) -> Int {
         let paragraphs = text.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -142,17 +150,27 @@ enum StyleDistiller {
         return streak
     }
 
-    struct RegisterProfile: Equatable {
-        var sceneType: String?
-        var tempo: String?
-        var dialogueDensity: String?
-        var technique: String
+    public struct RegisterProfile: Equatable, Sendable {
+        public var sceneType: String?
+        public var tempo: String?
+        public var dialogueDensity: String?
+        public var technique: String
+
+        public init(
+            sceneType: String? = nil,
+            tempo: String? = nil,
+            dialogueDensity: String? = nil,
+            technique: String
+        ) {
+            self.sceneType = sceneType
+            self.tempo = tempo
+            self.dialogueDensity = dialogueDensity
+            self.technique = technique
+        }
     }
 
-    private static let exemplarPrefixRegex = try? Regex(#"^(\[\d+\]|\d+[\.、\)]|[-•])\s*"#)
-
     /// 构造文风提炼请求，结合样章与语言统计生成简短仿写规范。
-    static func distillMessages(
+    public static func distillMessages(
         sampleText: String,
         fingerprint: LinguisticFingerprint,
         existingTemplate: String,
@@ -193,9 +211,8 @@ enum StyleDistiller {
         return [.system(system), .user(user)]
     }
 
-    /// 按输入预算做「全书分层信息密度优选采样」：未超预算时保留全文；
-    /// 超预算时把全书切分若干连续区间，在每个区间内挑选兼具对白、句式变化与描写密度的代表段落。
-    static func buildOverviewSample(from text: String, tokenBudget: Int) -> String {
+    /// 按输入预算做全书分层信息密度优选采样。
+    public static func buildOverviewSample(from text: String, tokenBudget: Int) -> String {
         guard TokenEstimator.estimate(text) > tokenBudget else { return text }
         let chunks = WorldDigest.chunks(of: text, tokenBudget: 800, overlapTokens: 0)
             .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -214,7 +231,6 @@ enum StyleDistiller {
                 !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }.count
             let chunkDialogueRatio = analyzeFingerprint(chunk).dialogueRatio
-            // 优先选对白占比接近全书的片段。
             let dialogueAlignment = (1.0 - min(1.0, abs(chunkDialogueRatio - targetDialogueRatio) * 2.0)) * 10.0
             let lengthFactor = min(1.0, Double(count) / 350.0)
             let paceScore = Double(sentEndCount) * 1.4 + Double(commaCount) * 0.35 + Double(paraCount) * 0.8
@@ -231,7 +247,6 @@ enum StyleDistiller {
                 let end = max(start + 1, ((bucket + 1) * chunks.count) / maxSegments)
                 let clampedEnd = min(chunks.count, end)
                 if bucket == 0 {
-                    // 首区间优先保留开篇定调（前两段内择优），兼顾首章笔触。
                     let headEnd = min(clampedEnd, start + 2)
                     let best = (start..<headEnd).max(by: { styleRichnessScore(chunks[$0]) < styleRichnessScore(chunks[$1]) }) ?? start
                     selectedIndices.append(best)
@@ -257,7 +272,7 @@ enum StyleDistiller {
     }
 
     /// 为抽取的原著节选生成结构化语域标签与简短写作技法说明。
-    static func exemplarPromptsMessages(
+    public static func exemplarPromptsMessages(
         for passages: [String],
         fingerprint: LinguisticFingerprint? = nil
     ) -> [LLMMessage] {
@@ -275,7 +290,7 @@ enum StyleDistiller {
     }
 
     /// 解析语域标签与技法指令；无方括号标签时回退为纯技法文本。
-    static func parseRegister(from rawLabel: String) -> RegisterProfile {
+    public static func parseRegister(from rawLabel: String) -> RegisterProfile {
         let trimmed = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("["),
               let closeIdx = trimmed.firstIndex(of: "]") else {
@@ -330,14 +345,171 @@ enum StyleDistiller {
     }
 
     /// 解析反推指令列表；若行数不匹配或为空则按位置安全回退。
-    static func parseExemplarPrompts(_ raw: String, count: Int) -> [String] {
+    public static func parseExemplarPrompts(_ raw: String, count: Int) -> [String] {
         let lines = raw.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         guard lines.count == count else { return [] }
         return lines.map { line in
-            let cleaned = exemplarPrefixRegex.map { line.replacing($0, with: "") } ?? line
+            let cleaned = line.replacing(#/^(\[\d+\]|\d+[\.、\)]|[-•])\s*/#, with: "")
             return String(cleaned.prefix(140))
         }
+    }
+
+    // MARK: - 示范节选抽取
+
+    private struct ExemplarCandidate {
+        let index: Int
+        let text: String
+        let fp: LinguisticFingerprint
+    }
+
+    private static let exemplarMinChars = 180
+    private static let exemplarMinSentences = 3
+    private static let exemplarChunkTokenBudget = 400
+    private static let exemplarScoreBucketScale = 200.0
+
+    /// 按语言特征与篇章分布抽取最多 `maxCount` 段原著示范节选。
+    /// 第 0 位取最接近全书平均特征的基准段，其余覆盖不同节奏与对白密度。
+    public static func selectExemplarPassages(from text: String, maxCount: Int = 5) -> [String] {
+        guard maxCount > 0 else { return [] }
+        let candidates = buildExemplarCandidates(from: text)
+        guard !candidates.isEmpty else { return [] }
+
+        let bookFP = analyzeFingerprint(text)
+        let dialogueCeiling = max(0.55, bookFP.dialogueRatio + 0.25)
+        let safeAvgLen = max(12.0, bookFP.averageSentenceLength)
+        let centroidScorer: (ExemplarCandidate) -> Double = { candidate in
+            centroidDistance(
+                candidate,
+                bookFP: bookFP,
+                dialogueCeiling: dialogueCeiling,
+                safeAvgLen: safeAvgLen,
+                totalCandidates: candidates.count
+            )
+        }
+
+        guard let centroid = bestCandidate(in: candidates, score: centroidScorer) else {
+            return []
+        }
+        if maxCount == 1 { return [centroid.text] }
+        if candidates.count <= maxCount {
+            let others = candidates.filter { $0.index != centroid.index }.map(\.text)
+            return Array(([centroid.text] + others).prefix(maxCount))
+        }
+
+        var selectedIndices = [centroid.index]
+        var usedIndices: Set<Int> = [centroid.index]
+        let minGap = max(1, candidates.count / (maxCount * 2))
+
+        for scorer in registerSlotScorers(bookFP: bookFP, dialogueCeiling: dialogueCeiling, safeAvgLen: safeAvgLen) {
+            guard selectedIndices.count < maxCount else { break }
+            pickNextCandidate(
+                from: candidates,
+                selected: &selectedIndices,
+                used: &usedIndices,
+                minGap: minGap,
+                score: scorer
+            )
+        }
+        while selectedIndices.count < maxCount && usedIndices.count < candidates.count {
+            pickNextCandidate(
+                from: candidates,
+                selected: &selectedIndices,
+                used: &usedIndices,
+                minGap: minGap,
+                score: centroidScorer
+            )
+        }
+        return selectedIndices.map { candidates[$0].text }
+    }
+
+    private static func buildExemplarCandidates(from text: String) -> [ExemplarCandidate] {
+        let sentenceEnds = CharacterSet(charactersIn: "。！？!?")
+        let chunks = WorldDigest.chunks(of: text, tokenBudget: exemplarChunkTokenBudget, overlapTokens: 0)
+            .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { chunk in
+                guard chunk.count >= exemplarMinChars else { return false }
+                return chunk.unicodeScalars.filter { sentenceEnds.contains($0) }.count >= exemplarMinSentences
+            }
+        return chunks.enumerated().map { idx, chunk in
+            ExemplarCandidate(index: idx, text: chunk, fp: analyzeFingerprint(chunk))
+        }
+    }
+
+    private static func centroidDistance(
+        _ c: ExemplarCandidate,
+        bookFP: LinguisticFingerprint,
+        dialogueCeiling: Double,
+        safeAvgLen: Double,
+        totalCandidates: Int
+    ) -> Double {
+        let dialogueDist = abs(c.fp.dialogueRatio - bookFP.dialogueRatio)
+        let shortDist = abs(c.fp.shortSentenceRatio - bookFP.shortSentenceRatio)
+        let lenDist = min(1.5, abs(c.fp.averageSentenceLength - bookFP.averageSentenceLength) / safeAvgLen)
+        let dialogueSpike = c.fp.dialogueRatio > dialogueCeiling
+            ? (c.fp.dialogueRatio - dialogueCeiling) * 2.5
+            : 0.0
+        let openingPenalty = (totalCandidates >= 6 && c.index == 0) ? 0.12 : 0.0
+        return dialogueDist + shortDist * 0.7 + lenDist * 0.5 + dialogueSpike + openingPenalty
+    }
+
+    private static func bestCandidate(
+        in pool: [ExemplarCandidate],
+        score: (ExemplarCandidate) -> Double
+    ) -> ExemplarCandidate? {
+        pool.min { lhs, rhs in
+            let lBucket = Int((score(lhs) * exemplarScoreBucketScale).rounded())
+            let rBucket = Int((score(rhs) * exemplarScoreBucketScale).rounded())
+            if lBucket != rBucket { return lBucket < rBucket }
+            return lhs.index < rhs.index
+        }
+    }
+
+    private static func pickNextCandidate(
+        from candidates: [ExemplarCandidate],
+        selected: inout [Int],
+        used: inout Set<Int>,
+        minGap: Int,
+        score: (ExemplarCandidate) -> Double
+    ) {
+        let remaining = candidates.filter { !used.contains($0.index) }
+        guard !remaining.isEmpty else { return }
+        let spaced = remaining.filter { candidate in
+            selected.allSatisfy { abs(candidate.index - $0) >= minGap }
+        }
+        guard let best = bestCandidate(in: spaced.isEmpty ? remaining : spaced, score: score) else { return }
+        used.insert(best.index)
+        selected.append(best.index)
+    }
+
+    private static func registerSlotScorers(
+        bookFP: LinguisticFingerprint,
+        dialogueCeiling: Double,
+        safeAvgLen: Double
+    ) -> [(ExemplarCandidate) -> Double] {
+        [
+            { c in
+                let overLowDialogue = max(0.0, c.fp.dialogueRatio - 0.15) * 3.0
+                return overLowDialogue + c.fp.dialogueRatio * 0.5 + abs(c.fp.shortSentenceRatio - 0.35) * 0.3
+            },
+            { c in
+                let dialogueCap = max(0.35, bookFP.dialogueRatio)
+                let overCap = c.fp.dialogueRatio > dialogueCap ? (c.fp.dialogueRatio - dialogueCap) * 3.0 : 0.0
+                return (1.0 - c.fp.shortSentenceRatio) + overCap
+            },
+            { c in
+                let floorPenalty = (bookFP.dialogueRatio >= 0.08 && c.fp.dialogueRatio < 0.05) ? 0.6 : 0.0
+                let overCeiling = c.fp.dialogueRatio > dialogueCeiling
+                    ? (c.fp.dialogueRatio - dialogueCeiling) * 2.5
+                    : 0.0
+                return abs(c.fp.dialogueRatio - bookFP.dialogueRatio) * 1.2 + floorPenalty + overCeiling
+            },
+            { c in
+                let overDialogue = c.fp.dialogueRatio > 0.22 ? (c.fp.dialogueRatio - 0.22) * 2.5 : 0.0
+                let lenNorm = min(1.0, c.fp.averageSentenceLength / max(24.0, safeAvgLen * 1.25))
+                return c.fp.shortSentenceRatio * 0.9 + (1.0 - lenNorm) * 0.6 + overDialogue
+            },
+        ]
     }
 }

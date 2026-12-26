@@ -71,11 +71,6 @@ public struct WorldFactEvent: Identifiable, Codable, Hashable {
 
     public var slotKey: String { SlotKey.make(ownerID: entityID, attribute: attribute) }
 
-    /// 规范化动态事实属性槽位：拦截瞬时动作/流水账字段，并将中英文同义属性归一至稳定键名以实现时间线覆写。
-    public static func canonicalAttribute(_ raw: String) -> String? {
-        FactAttribute.canonical(raw)
-    }
-
     public init(
         id: String = UUID().uuidString,
         entityID: String,

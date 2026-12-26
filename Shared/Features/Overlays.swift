@@ -20,7 +20,7 @@ struct ToastView: View {
                 .foregroundStyle(.primary)
             if let actionTitle, let action {
                 Button(actionTitle) {
-                    store.clearToast()
+                    store.feedback.dismissToast()
                     action()
                 }
                 .font(Font.subheadline.weight(.semibold))
@@ -58,7 +58,7 @@ struct ToastPresenter: View {
                 try? await Task.sleep(for: .seconds(2.2))
                 guard !Task.isCancelled else { return }
                 withAnimation(Theme.motion(Theme.motionLayout, reduceMotion: reduceMotion)) {
-                    store.clearToast(id: toast.id)
+                    store.feedback.dismissToast(id: toast.id)
                 }
             }
     }
@@ -101,13 +101,13 @@ struct ErrorBanner: View {
 }
 
 /// sheet 内的轻提示。根视图的 toast 会被 sheet 的展示层盖住，
-/// 在会写 `store.toast` 的 sheet 根上挂这一层。
+/// 在会写 `store.feedback.toast` 的 sheet 根上挂这一层。
 struct SheetToastOverlay: ViewModifier {
     @Environment(AppStore.self) private var store
 
     func body(content: Content) -> some View {
         content.overlay(alignment: .bottom) {
-            if let toast = store.toast {
+            if let toast = store.feedback.toast {
                 ToastPresenter(toast: toast)
             }
         }

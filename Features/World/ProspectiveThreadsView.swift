@@ -45,8 +45,8 @@ struct ProspectiveThreadsView: View {
         .sheet(isPresented: $showingPlantSheet) {
             PlantThreadSheet(session: session)
         }
-        .task(id: session.narrativeRevision) {
-            _ = session.ensureNarrativeState()
+        .task(id: session.narrative.revision) {
+            _ = session.narrative.ensureState()
             reloadSnapshot()
         }
         .narrativeErrorAlert($errorMessage)
@@ -92,7 +92,7 @@ struct ProspectiveThreadsView: View {
     }
 
     private func reloadSnapshot() {
-        guard let state = session.narrativeState?.currentState() else {
+        guard let state = session.narrative.state?.currentState() else {
             activeThreads = []
             terminalThreads = []
             entityNames = [:]
@@ -121,7 +121,7 @@ struct ProspectiveThreadsView: View {
         thread: ProspectiveThread,
         kind: ProspectiveThreadEvent.Kind
     ) {
-        let headID = session.narrativeState?.storyGraph.headNodeID ?? "root"
+        let headID = session.narrative.state?.storyGraph.headNodeID ?? "root"
         let event = ProspectiveThreadEvent(
             threadID: thread.id,
             kind: kind,
@@ -130,12 +130,12 @@ struct ProspectiveThreadsView: View {
         )
         let delta = PlotNodeDelta(threadEvents: [event])
         do {
-            _ = try session.commitNarrativeDelta(
+            _ = try session.narrative.commitDelta(
                 delta,
                 summary: "更新伏笔状态：\(String(thread.goal.prefix(16)))"
             )
             hapticTrigger &+= 1
-            store.toast = "伏笔状态已更新"
+            store.feedback.toast = "伏笔状态已更新"
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -306,7 +306,7 @@ struct PlantThreadSheet: View {
             }
             .narrativeErrorAlert($errorMessage)
             .task {
-                let workspace = session.ensureNarrativeState()
+                let workspace = session.narrative.ensureState()
                 availableEntities = WorldViewSupport.sortedEnabledEntities(from: workspace.currentState())
             }
         }
@@ -341,7 +341,7 @@ struct PlantThreadSheet: View {
     private func plantThread() {
         guard !trimmedGoal.isEmpty else { return }
         let cue = cueDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let headID = session.narrativeState?.storyGraph.headNodeID ?? "root"
+        let headID = session.narrative.state?.storyGraph.headNodeID ?? "root"
         let threadID = "th_\(UUID().uuidString.prefix(8))"
         let orderedRelatedIDs = availableEntities
             .map(\.id)
@@ -357,11 +357,11 @@ struct PlantThreadSheet: View {
             nodeID: headID
         )
         do {
-            _ = try session.commitNarrativeDelta(
+            _ = try session.narrative.commitDelta(
                 PlotNodeDelta(threadEvents: [event]),
                 summary: "埋设伏笔：\(String(trimmedGoal.prefix(16)))"
             )
-            store.toast = "已添加伏笔"
+            store.feedback.toast = "已添加伏笔"
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

@@ -16,8 +16,6 @@ public enum StructuredOutputParseError: Error, LocalizedError, Equatable {
     }
 }
 
-public typealias DeltaParseError = StructuredOutputParseError
-
 /// 叙事结构化抽取统一 `Decodable` 协议层。
 public enum ExtractionSchema {
 

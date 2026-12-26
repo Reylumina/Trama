@@ -37,29 +37,13 @@ public enum ManuscriptTokenizer {
 
     public static func weightedQueryTerms(for query: String) -> [BM25FEngine.QueryTerm] {
         var terms: [BM25FEngine.QueryTerm] = []
-        for token in tokenize(query) where !stopTokens.contains(token.lowercased()) {
+        for token in CJKTokenizerCore.tokenize(query, stopTokens: stopTokens)
+            where !stopTokens.contains(token.lowercased()) {
             terms.append(BM25FEngine.QueryTerm(token: token, weight: 1.0))
         }
         for phrase in literalPhrases(in: query) {
             terms.append(BM25FEngine.QueryTerm(token: phrase, weight: 1.35))
         }
         return BM25FEngine.deduplicateQueryTerms(terms)
-    }
-
-    /// 中文友好分词：简体分词 + 单字碎片 Bigram + 中英/中数混排保留。
-    public static func tokenize(_ text: String) -> [String] {
-        CJKTokenizerCore.tokenize(text, stopTokens: stopTokens)
-    }
-
-    public static func fallbackBigramTokens(_ text: String) -> [String] {
-        CJKTokenizerCore.fallbackBigramTokens(text, stopTokens: stopTokens)
-    }
-
-    public static func containsCJK(_ text: String) -> Bool {
-        CJKTokenizerCore.containsCJK(text)
-    }
-
-    public static func isCJK(_ ch: Character) -> Bool {
-        CJKTokenizerCore.isCJK(ch)
     }
 }

@@ -125,7 +125,7 @@ enum StoryChoicePlanner {
         preferredAxes: [StoryDirectionAxis] = []
     ) async throws -> [StoryChoice] {
         let requestContext = try WorldRequestContext.make(store: store)
-        let workspace = session.ensureNarrativeState()
+        let workspace = session.narrative.ensureState()
         let state = workspace.currentState()
         let tailSource = session.readManuscriptTail(maxUTF16: 3_000)
         let tail = PromptComposer.codePointTail(tailSource, limit: 2_500)
@@ -270,7 +270,7 @@ enum StoryChoicePlanner {
             let cleanBody = universe.body.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleanTitle.isEmpty || !cleanBody.isEmpty else { continue }
             lines.append(
-                PromptLibrary.render(PromptLibrary.universeBlockTemplate, [
+                PromptTemplate.render(PromptLibrary.universeBlockTemplate, [
                     "宇宙名": cleanTitle.isEmpty ? "共享世界书" : cleanTitle,
                     "内容": cleanBody,
                 ])

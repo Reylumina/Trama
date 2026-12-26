@@ -54,8 +54,6 @@ final class WriterController: WriterStreamingHost {
 
     /// 准备阶段的 Task；点停止或切页时取消。
     @ObservationIgnored var prepareTask: Task<Void, Never>?
-    /// 后台组装任务句柄；取消操作显式触发该句柄以防止旧任务并发运行。
-    @ObservationIgnored private var prepareAssemblyTask: Task<PreparedAssembly, Error>?
     /// 每次开始准备或主动取消准备时 +1。旧任务晚一步收尾时靠它认出自己已经过期，
     /// 不去改新一轮的 `isPreparing` / `prepareTask`。
     @ObservationIgnored var prepareGeneration = 0
@@ -69,10 +67,10 @@ final class WriterController: WriterStreamingHost {
     /// 预算不足时挂起的发送，供 `WriterControllerCore` 维护。
     var suspended: SuspendedSend?
 
-    /// 取消后台组装任务句柄，供共享的 `stop()` 调用。
+    /// 取消后台组装任务，供共享的 `stop()` 调用。
     func cancelPrepareAssembly() {
-        prepareAssemblyTask?.cancel()
-        prepareAssemblyTask = nil
+        prepareTask?.cancel()
+        prepareTask = nil
     }
 
     // MARK: - 内部状态
@@ -132,7 +130,7 @@ final class WriterController: WriterStreamingHost {
         guard !isGenerating, !isPreparing else { return }
         guard let index = session.payload.messages.firstIndex(where: { $0.id == messageID }),
               session.payload.messages[index].role == .assistant else {
-            store.toast = "该助手消息已不存在"
+            store.feedback.toast = "该助手消息已不存在"
             return
         }
         session.clearInterrupted(messageID)
@@ -231,8 +229,8 @@ final class WriterController: WriterStreamingHost {
             launchBackgroundAssembly(
                 snapshot: snapshot,
                 resolution: resolution,
-                cachedBM25: shouldSyncBM25 ? session.cachedBM25Index() : nil,
-                domainTerms: shouldSyncBM25 ? session.narrativeDomainTerms() : [],
+                cachedBM25: shouldSyncBM25 ? session.narrative.incrementalBM25 : nil,
+                domainTerms: shouldSyncBM25 ? session.narrative.domainTerms() : [],
                 isRetry: retry != nil,
                 preparation: preparation,
                 session: session,
@@ -240,7 +238,7 @@ final class WriterController: WriterStreamingHost {
             )
             return true
         } catch {
-            store.errorMessage = error.localizedDescription
+            store.feedback.errorMessage = error.localizedDescription
             return false
         }
     }
@@ -265,42 +263,24 @@ final class WriterController: WriterStreamingHost {
         prepareGeneration &+= 1
         let generation = prepareGeneration
         prepareTask?.cancel()
-        prepareAssemblyTask?.cancel()
         // 提示词组装、分页正文拼装与按页 BM25F 索引增量更新都在后台线程执行。
-        let assembly = Task.detached(priority: .userInitiated) { () throws -> PreparedAssembly in
-            var localSnapshot = snapshot
-            if resolution.needsFullInBackground {
-                let pages = ProjectSession.loadManuscriptPages(
-                    projectID: projectID,
-                    canReadByPage: resolution.canReadByPage,
-                    bodyPageCount: resolution.bodyPageCount,
-                    fileStore: fileStore,
-                    fallbackManuscript: nil
-                )
-                localSnapshot.manuscript = pages.joined()
-            }
-            var updatedBM25: ManuscriptIndex.IncrementalBM25Index?
-            if let cachedBM25 {
-                let synced = try ProjectSession.syncBM25Index(
-                    cachedBM25,
-                    projectID: projectID,
-                    canReadByPage: resolution.canReadByPage,
-                    bodyPageCount: resolution.bodyPageCount,
-                    fileStore: fileStore,
-                    fallbackManuscript: fallbackText,
-                    domainTerms: domainTerms
-                )
-                localSnapshot.bm25Index = synced
-                updatedBM25 = synced
-            }
-            let retryResult: WriterPromptRetryResult = isRetry
-                ? try WriterPromptBuilder.retryAfterTrimming(localSnapshot)
-                : .prepared(try WriterPromptBuilder.prepare(localSnapshot))
-            return PreparedAssembly(retryResult: retryResult, bm25Index: updatedBM25)
-        }
-        prepareAssemblyTask = assembly
         prepareTask = Task { @MainActor [weak self] in
-            let outcome = await assembly.result
+            let outcome: Result<PreparedAssembly, Error>
+            do {
+                let assembly = try await Self.prepareAssembly(
+                    snapshot: snapshot,
+                    resolution: resolution,
+                    cachedBM25: cachedBM25,
+                    domainTerms: domainTerms,
+                    isRetry: isRetry,
+                    projectID: projectID,
+                    fileStore: fileStore,
+                    fallbackText: fallbackText
+                )
+                outcome = .success(assembly)
+            } catch {
+                outcome = .failure(error)
+            }
             self?.applyAssemblyOutcome(
                 outcome,
                 generation: generation,
@@ -309,6 +289,47 @@ final class WriterController: WriterStreamingHost {
                 store: store
             )
         }
+    }
+
+    private nonisolated static func prepareAssembly(
+        snapshot: WriterPromptSnapshot,
+        resolution: InlineManuscriptResolution,
+        cachedBM25: ManuscriptIndex.IncrementalBM25Index?,
+        domainTerms: Set<String>,
+        isRetry: Bool,
+        projectID: String,
+        fileStore: FileStore,
+        fallbackText: String?
+    ) async throws -> PreparedAssembly {
+        var localSnapshot = snapshot
+        if resolution.needsFullInBackground {
+            let pages = ProjectSession.loadManuscriptPages(
+                projectID: projectID,
+                canReadByPage: resolution.canReadByPage,
+                bodyPageCount: resolution.bodyPageCount,
+                fileStore: fileStore,
+                fallbackManuscript: nil
+            )
+            localSnapshot.manuscript = pages.joined()
+        }
+        var updatedBM25: ManuscriptIndex.IncrementalBM25Index?
+        if let cachedBM25 {
+            let synced = try ProjectSession.syncBM25Index(
+                cachedBM25,
+                projectID: projectID,
+                canReadByPage: resolution.canReadByPage,
+                bodyPageCount: resolution.bodyPageCount,
+                fileStore: fileStore,
+                fallbackManuscript: fallbackText,
+                domainTerms: domainTerms
+            )
+            localSnapshot.bm25Index = synced
+            updatedBM25 = synced
+        }
+        let retryResult: WriterPromptRetryResult = isRetry
+            ? try WriterPromptBuilder.retryAfterTrimming(localSnapshot)
+            : .prepared(try WriterPromptBuilder.prepare(localSnapshot))
+        return PreparedAssembly(retryResult: retryResult, bm25Index: updatedBM25)
     }
 
     private func applyAssemblyOutcome(
@@ -320,7 +341,6 @@ final class WriterController: WriterStreamingHost {
     ) {
         // 忽略过期批次或已取消的准备回调，防止状态竞争。
         guard prepareGeneration == generation else { return }
-        prepareAssemblyTask = nil
         isPreparing = false
         prepareTask = nil
         guard !Task.isCancelled else { return }
@@ -333,10 +353,10 @@ final class WriterController: WriterStreamingHost {
                 userMessageID: preparation.userMessageID,
                 session: session
             )
-            store.errorMessage = error.localizedDescription
+            store.feedback.errorMessage = error.localizedDescription
         case .success(let preparedAssembly):
             if let updatedBM25 = preparedAssembly.bm25Index {
-                session.storeBM25Index(updatedBM25)
+                session.narrative.incrementalBM25 = updatedBM25
             }
             finishPreparation(
                 preparedAssembly.retryResult,
@@ -360,7 +380,7 @@ final class WriterController: WriterStreamingHost {
         excludingMessageID: String? = nil
     ) throws -> WriterPromptSnapshot {
         let plan = try budget(for: provider, settings: store.settings)
-        let workspace = session.ensureNarrativeState()
+        let workspace = session.narrative.ensureState()
         let enableToolsOverride: Bool? = provider.stream ? nil : false
 
         return WriterPromptSnapshot(
@@ -448,10 +468,10 @@ final class WriterController: WriterStreamingHost {
         if case .regenerate = preparation.action {
             // 保留原有 reFoldBoundary
         } else if let newBoundary = prepared.updatedReFoldBoundary,
-                  var workspace = session.narrativeState,
+                  var workspace = session.narrative.state,
                   workspace.reFoldBoundary != newBoundary {
             workspace.reFoldBoundary = newBoundary
-            session.noteNarrativeStateUpdated(workspace)
+            session.narrative.noteUpdated(workspace)
         }
         switch preparation.action {
         case .send:
@@ -489,7 +509,7 @@ final class WriterController: WriterStreamingHost {
             guard let index = session.payload.messages.firstIndex(where: {
                 $0.id == messageID
             }), session.payload.messages[index].role == .assistant else {
-                store.toast = "该助手消息已不存在"
+                store.feedback.toast = "该助手消息已不存在"
                 return
             }
             // 新版本是空的并被选中，后面的 appendDelta 会写进它。

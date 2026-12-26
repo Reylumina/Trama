@@ -5,7 +5,7 @@ import CoreModelKit
 import CoreTextKit
 import Foundation
 
-/// 运行时自检入口：通过 `-runSelfCheck` 启动参数执行纯业务逻辑断言并输出 PASS/FAIL。
+/// iOS 宿主集成自检入口（`-runSelfCheck`）；纯核心逻辑单测统一在 `Packages/TramaCore/Tests`。
 enum SelfCheck {
 
     static var isRequested: Bool {
@@ -24,15 +24,18 @@ enum SelfCheck {
 
     private struct RunReport {
         var lines: [String] = []
+        var passedCount = 0
         var failureCount = 0
+        var executedCount: Int { passedCount + failureCount }
 
-        mutating func recordPass(_ name: String, detail: String) {
-            lines.append("PASS  \(name)  \(detail)")
+        mutating func recordPass(_ name: String, detail: String, elapsedMs: Int) {
+            passedCount += 1
+            lines.append("PASS  \(name)  [\(elapsedMs)ms]  \(detail)")
         }
 
-        mutating func recordFailure(_ name: String, message: String) {
+        mutating func recordFailure(_ name: String, message: String, elapsedMs: Int) {
             failureCount += 1
-            lines.append("FAIL  \(name)  \(message)")
+            lines.append("FAIL  \(name)  [\(elapsedMs)ms]  \(message)")
         }
     }
 
@@ -40,16 +43,23 @@ enum SelfCheck {
         var result: Result<String, Error>?
     }
 
+    @MainActor
     private static var activeReport = RunReport()
 
+    @MainActor
     static func check(_ name: String, _ body: () throws -> String) {
         if let prefix = filterPrefix, !name.hasPrefix(prefix) { return }
+        let started = Date()
         do {
-            activeReport.recordPass(name, detail: try body())
+            let detail = try body()
+            let elapsedMs = Int(Date().timeIntervalSince(started) * 1000)
+            activeReport.recordPass(name, detail: detail, elapsedMs: elapsedMs)
         } catch let failure as Failure {
-            activeReport.recordFailure(name, message: failure.message)
+            let elapsedMs = Int(Date().timeIntervalSince(started) * 1000)
+            activeReport.recordFailure(name, message: failure.message, elapsedMs: elapsedMs)
         } catch {
-            activeReport.recordFailure(name, message: error.localizedDescription)
+            let elapsedMs = Int(Date().timeIntervalSince(started) * 1000)
+            activeReport.recordFailure(name, message: error.localizedDescription, elapsedMs: elapsedMs)
         }
     }
 
@@ -76,11 +86,13 @@ enum SelfCheck {
     }
 
     /// 在 MainActor 任务中运行异步自检并泵主线程 RunLoop 等待完成（最多 15 秒）。
+    @MainActor
     static func checkAsync(
         _ name: String,
         _ body: @escaping @MainActor () async throws -> String
     ) {
         if let prefix = filterPrefix, !name.hasPrefix(prefix) { return }
+        let started = Date()
         let box = AsyncOutcomeBox()
         Task { @MainActor in
             do {
@@ -89,20 +101,21 @@ enum SelfCheck {
                 box.result = .failure(error)
             }
         }
-        let deadline = Date().addingTimeInterval(15)
+        let deadline = started.addingTimeInterval(15)
         while box.result == nil, Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         }
+        let elapsedMs = Int(Date().timeIntervalSince(started) * 1000)
         guard let result = box.result else {
-            activeReport.recordFailure(name, message: "等待主线程回调超时")
+            activeReport.recordFailure(name, message: "等待主线程回调超时", elapsedMs: elapsedMs)
             return
         }
         switch result {
         case .success(let detail):
-            activeReport.recordPass(name, detail: detail)
+            activeReport.recordPass(name, detail: detail, elapsedMs: elapsedMs)
         case .failure(let error):
             let message = (error as? Failure)?.message ?? error.localizedDescription
-            activeReport.recordFailure(name, message: message)
+            activeReport.recordFailure(name, message: message, elapsedMs: elapsedMs)
         }
     }
 
@@ -114,14 +127,28 @@ enum SelfCheck {
         activeReport = RunReport(lines: ["=== SelfCheck ==="])
         defer { activeReport = RunReport() }
 
+        let started = Date()
         runSessionAndPayloadChecks()
         runArchiveAndStoreChecks()
         runWorldAndWriterChecks()
 
+        let totalElapsedMs = Int(Date().timeIntervalSince(started) * 1000)
+        if activeReport.executedCount == 0 {
+            let filterLabel = filterPrefix ?? "<none>"
+            activeReport.recordFailure(
+                "runner.selection",
+                message: "未匹配到任何自检用例（-only=\(filterLabel)）",
+                elapsedMs: totalElapsedMs
+            )
+        }
+
         let failureCount = activeReport.failureCount
+        activeReport.lines.append(
+            "SUMMARY  passed=\(activeReport.passedCount)  failed=\(failureCount)  elapsed=\(totalElapsedMs)ms"
+        )
         activeReport.lines.append("=== \(failureCount == 0 ? "ALL PASS" : "\(failureCount) FAILED") ===")
         for line in activeReport.lines { print(line) }
-        fflush(stdout)
+        fflush(nil)
         return failureCount == 0 ? 0 : 1
     }
 }

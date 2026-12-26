@@ -10,20 +10,22 @@ import SwiftUI
 struct SettingsStorageSection: View {
     let store: AppStore
 
-    @State private var bytes: Int64 = 0
-    @State private var measured = false
+    @State private var viewModel = StorageMetricsViewModel()
+    @State private var refreshID = UUID()
 
     var body: some View {
         Section {
             AppValueRow(
                 title: "目录占用",
-                value: measured ? settingsByteText(bytes) : "计算中…"
+                value: viewModel.measured ? settingsByteText(viewModel.bytes) : "计算中…"
             )
             AppValueRow(
                 title: "书项目",
                 value: "\(store.projects.count) 本（回收站 \(store.trashedProjects.count)）"
             )
-            Button(action: measure) {
+            Button {
+                refreshID = UUID()
+            } label: {
                 HStack(spacing: Theme.Spacing.s) {
                     Image(systemName: "arrow.clockwise")
                     Text("重新计算")
@@ -32,50 +34,15 @@ struct SettingsStorageSection: View {
                 .contentShape(Rectangle())
                 .frame(minHeight: Theme.Layout.rowContentHeight)
             }
-            .disabled(!measured && bytes == 0)
+            .disabled(!viewModel.measured && viewModel.bytes == 0)
         } header: {
             AppSectionHeader(title: "软件占用")
         }
-        .task { measure() }
-    }
-
-    @MainActor
-    private func measure() {
-        measured = false
-        let root = store.fileStore.root
-        Task { @MainActor in
-            let total = await Task.detached(priority: .utility) {
-                SettingsStorageSection.directoryBytes(root)
-            }.value
-            bytes = total
-            measured = true
+        .task(id: refreshID) {
+            await viewModel.measure(root: store.fileStore.root)
         }
     }
 
-    static func directoryBytes(_ root: URL) -> Int64 {
-        let keys: Set<URLResourceKey> = [
-            .isRegularFileKey,
-            .totalFileAllocatedSizeKey,
-            .fileSizeKey,
-        ]
-        guard
-            let enumerator = FileManager.default.enumerator(
-                at: root,
-                includingPropertiesForKeys: Array(keys),
-                options: [],
-                errorHandler: nil
-            )
-        else { return 0 }
-
-        var total: Int64 = 0
-        for case let url as URL in enumerator {
-            guard let values = try? url.resourceValues(forKeys: keys),
-                  values.isRegularFile == true
-            else { continue }
-            total += Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
-        }
-        return total
-    }
 }
 
 /// Token 消耗构成序列：作为趋势柱状图与构成环形图的单一数据源。
@@ -173,15 +140,16 @@ struct TokenUsageSection: View {
     @State private var selectedDayLabel: String?
     @State private var contentTokens = 0
     @State private var measured = false
+    @State private var refreshID = UUID()
 
     private enum ModelRankingLayout {
         static let maxModels = 6
     }
 
-    private var ledger: TokenUsageLedger { store.tokenUsageLedger }
+    private var ledger: TokenUsageLedger { store.tokenUsage.ledger }
 
     private var effectiveTotal: Int {
-        max(store.settings.tokenUsageTotal, ledger.totalTokens)
+        store.tokenUsage.ledger.totalTokens
     }
 
     private var slices: [TokenSlice] {
@@ -306,7 +274,9 @@ struct TokenUsageSection: View {
                 title: "现存正文估算",
                 value: measured ? settingsTokenText(contentTokens) : "计算中…"
             )
-            Button(action: measureContent) {
+            Button {
+                refreshID = UUID()
+            } label: {
                 HStack(spacing: Theme.Spacing.s) {
                     Image(systemName: "arrow.clockwise")
                     Text("重新统计正文")
@@ -318,7 +288,9 @@ struct TokenUsageSection: View {
         } header: {
             AppSectionHeader(title: "书稿体量")
         }
-        .task { measureContent() }
+        .task(id: refreshID) {
+            await measureContent()
+        }
     }
 
     private var ioRatioText: String {
@@ -328,7 +300,7 @@ struct TokenUsageSection: View {
     }
 
     @MainActor
-    private func measureContent() {
+    private func measureContent() async {
         measured = false
         let projects = store.activeProjects
         let files = store.fileStore
@@ -337,24 +309,21 @@ struct TokenUsageSection: View {
                 map[project.id] = text
             }
         }
-        Task { @MainActor in
-            let total = await Task.detached(priority: .utility) {
-                TokenUsageSection.totalEstimatedTokens(
-                    projects: projects,
-                    liveOverrides: liveOverrides,
-                    files: files
-                )
-            }.value
-            contentTokens = total
-            measured = true
-        }
+        let total = await Self.totalEstimatedTokens(
+            projects: projects,
+            liveOverrides: liveOverrides,
+            files: files
+        )
+        guard !Task.isCancelled else { return }
+        contentTokens = total
+        measured = true
     }
 
-    private static func totalEstimatedTokens(
+    private nonisolated static func totalEstimatedTokens(
         projects: [Project],
         liveOverrides: [String: String],
         files: FileStore
-    ) -> Int {
+    ) async -> Int {
         projects.reduce(0) { partial, project in
             let raw = resolveManuscriptText(
                 projectID: project.id,
@@ -367,7 +336,7 @@ struct TokenUsageSection: View {
         }
     }
 
-    private static func resolveManuscriptText(
+    private nonisolated static func resolveManuscriptText(
         projectID: String,
         liveOverrides: [String: String],
         files: FileStore
@@ -375,10 +344,18 @@ struct TokenUsageSection: View {
         if let override = liveOverrides[projectID], !override.isEmpty {
             return override
         }
-        if let body = files.loadBody(projectID)?.text, !body.isEmpty {
-            return body
+        switch files.loadBodyResult(projectID) {
+        case .loaded(let body):
+            if !body.text.isEmpty { return body.text }
+        case .missing, .corrupted, .keyUnavailable:
+            break
         }
-        return files.loadPayload(projectID).manuscript
+        switch files.loadPayloadResult(projectID) {
+        case .loaded(let payload):
+            return payload.manuscript
+        case .missing, .corrupted, .keyUnavailable:
+            return ""
+        }
     }
 }
 
@@ -664,7 +641,7 @@ struct TokenResetSection: View {
             DestructiveActionRow(
                 title: "清零累计用量与明细",
                 systemImage: "arrow.counterclockwise",
-                isEnabled: store.settings.tokenUsageTotal > 0 || store.tokenUsageLedger.totalTokens > 0
+                isEnabled: store.tokenUsage.ledger.totalTokens > 0
             ) {
                 confirmingReset = true
             }
@@ -675,7 +652,7 @@ struct TokenResetSection: View {
         ) {
             Button("清零", role: .destructive) {
                 store.resetTokenUsage()
-                store.toast = "累计用量与明细已清零"
+                store.feedback.toast = "累计用量与明细已清零"
             }
             Button("取消", role: .cancel) {}
         }

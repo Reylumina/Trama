@@ -21,7 +21,7 @@ enum StyleDistillWorkflow {
 
         let fingerprint = StyleDistiller.analyzeFingerprint(trimmed)
         let exemplars = StyleDistiller.selectExemplarPassages(from: trimmed)
-        let existingTemplate = session.styleTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
+        let existingTemplate = session.narrative.styleTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
         var updatedTemplate = false
 
         if existingTemplate.isEmpty || refreshTemplate {
@@ -41,7 +41,7 @@ enum StyleDistillWorkflow {
             ).trimmingCharacters(in: .whitespacesAndNewlines)
 
             if !distilled.isEmpty {
-                session.updateStyleTemplate(distilled)
+                session.narrative.updateStyleTemplate(distilled)
                 updatedTemplate = true
             }
         }
@@ -86,16 +86,16 @@ enum StyleDistillWorkflow {
         }
 
         if let distilledEntries {
-            var workspace = session.ensureNarrativeState()
+            var workspace = session.narrative.ensureState()
             workspace.preservedStyle.exemplars = distilledEntries
             workspace.preservedStyle.centroidExemplar = distilledEntries.first
             if trimmed.count >= 400 {
                 workspace.preservedStyle.baselineDialogueRatio = fingerprint.dialogueRatio
             }
-            session.noteNarrativeStateUpdated(workspace)
-        } else if trimmed.count >= 400, var workspace = session.narrativeState {
+            session.narrative.noteUpdated(workspace)
+        } else if trimmed.count >= 400, var workspace = session.narrative.state {
             workspace.preservedStyle.baselineDialogueRatio = fingerprint.dialogueRatio
-            session.noteNarrativeStateUpdated(workspace)
+            session.narrative.noteUpdated(workspace)
         }
         return summaryMessage
     }

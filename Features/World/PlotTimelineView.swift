@@ -83,7 +83,7 @@ struct PlotTimelineView: View {
         .sensoryFeedback(.selection, trigger: graph.headNodeID) { _, _ in
             store.settings.hapticsEnabled
         }
-        .task(id: session.narrativeRevision) {
+        .task(id: session.narrative.revision) {
             reloadGraph()
         }
         .onChange(of: externalBeatTrigger) { _, _ in
@@ -214,7 +214,7 @@ struct PlotTimelineView: View {
     }
 
     private func reloadGraph() {
-        let workspace = session.ensureNarrativeState()
+        let workspace = session.narrative.ensureState()
         graph = workspace.storyGraph
         layout = PlotTimelineLayout.build(graph: graph)
 
@@ -289,11 +289,11 @@ private struct AddPlotBeatSheet: View {
     private func saveBeat() {
         guard !trimmedSummary.isEmpty else { return }
         do {
-            try session.addPlotBeat(
+            try session.narrative.addPlotBeat(
                 summary: trimmedSummary,
                 parentID: parentNodeID
             )
-            store.toast = "已添加剧情"
+            store.feedback.toast = "已添加剧情"
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

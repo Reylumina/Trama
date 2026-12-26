@@ -1,18 +1,17 @@
-import Foundation
+import Synchronization
 
-/// 跨平台线程安全状态容器（基于 `NSLock`），用于在 Swift 6 严格并发下替代 Apple 专属的 `OSAllocatedUnfairLock`。
-public final class LockedState<State>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var state: State
+/// 跨平台线程安全状态容器，基于 Swift 6 标准库 `Synchronization.Mutex`。
+public final class LockedState<State: Sendable>: Sendable {
+    private let mutex: Mutex<State>
 
     public init(initialState: State) {
-        self.state = initialState
+        self.mutex = Mutex(initialState)
     }
 
     @discardableResult
     public func withLock<R>(_ body: (inout State) throws -> R) rethrows -> R {
-        lock.lock()
-        defer { lock.unlock() }
-        return try body(&state)
+        try mutex.withLock { state in
+            try body(&state)
+        }
     }
 }

@@ -246,8 +246,7 @@ extension ProjectSession {
         bodyLoaded = true
         bodyDirty = true
         payload.continuationAnchor = nil
-        UserDefaults.standard.removeObject(forKey: ReaderStorageKey.position(project.id))
-        UserDefaults.standard.removeObject(forKey: ReaderStorageKey.bookmark(project.id))
+        PreferencesStore.shared.clearReaderState(projectID: project.id)
         manuscriptRevision += 1
         rescanChapters()
         scheduleSave()
@@ -285,7 +284,15 @@ extension ProjectSession {
         isDirty = false
 
         self.project = project
-        payload = fileStore.loadPayload(project.id)
+        switch fileStore.loadPayloadResult(project.id) {
+        case .loaded(let loaded):
+            payload = loaded
+        case .missing:
+            payload = ProjectPayload()
+        case .corrupted, .keyUnavailable:
+            payload = ProjectPayload()
+            isReadOnly = true
+        }
         recallIndexCache.invalidate()
 
         if let meta = fileStore.loadBodyMeta(project.id) {

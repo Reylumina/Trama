@@ -73,12 +73,12 @@ struct EntityPagesView: View {
             { "删除档案「\($0.name)」？" },
             item: $pendingDeletePage
         ) { target in
-            session.deleteEntityPage(
+            session.narrative.deleteEntityPage(
                 id: target.id
             )
-            store.toast = "已删除档案"
+            store.feedback.toast = "已删除档案"
         }
-        .task(id: session.narrativeRevision) {
+        .task(id: session.narrative.revision) {
             reloadState()
             #if DEBUG
             applyLaunchEntityPageIfNeeded()
@@ -330,11 +330,11 @@ struct EntityPagesView: View {
         var updated = page
         updated.enabled.toggle()
         updated.updatedAt = Date()
-        session.saveEntityPage(
+        session.narrative.saveEntityPage(
             updated,
             isReplacement: true
         )
-        store.showToast(updated.enabled ? "已启用「\(updated.name)」" : "已停用「\(updated.name)」")
+        store.feedback.showToast(updated.enabled ? "已启用「\(updated.name)」" : "已停用「\(updated.name)」")
     }
 
     private func triggerExtractFromManuscript() {
@@ -348,10 +348,10 @@ struct EntityPagesView: View {
         let task = Task { @MainActor in
             await self.extractFromManuscript()
             if let token = tokenBox.value {
-                self.store.finishWorldTask(for: projectID, token: token)
+                self.store.sessionRegistry.finishWorldTask(for: projectID, token: token)
             }
         }
-        tokenBox.value = store.registerWorldTask(task, for: projectID)
+        tokenBox.value = store.sessionRegistry.registerWorldTask(task, for: projectID)
     }
 
     private func extractFromManuscript() async {
@@ -365,9 +365,9 @@ struct EntityPagesView: View {
                 targetKind: activeSelectedKind
             )
             if result.added == 0 && result.updated == 0 {
-                store.toast = "未发现新的档案变更"
+                store.feedback.toast = "未发现新的档案变更"
             } else {
-                store.toast = "已更新档案：新增 \(result.added) 项，更新 \(result.updated) 项"
+                store.feedback.toast = "已更新档案：新增 \(result.added) 项，更新 \(result.updated) 项"
             }
         } catch {
             guard !Task.isCancelled, !error.isLLMCancellation else { return }

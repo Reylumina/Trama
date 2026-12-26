@@ -12,25 +12,23 @@ struct PendingBodyImport: Identifiable, Hashable {
 }
 
 enum BodyImportReader {
-    static func read(from url: URL) async throws -> String {
-        try await Task.detached(priority: .userInitiated) {
-            let accessed = url.startAccessingSecurityScopedResource()
-            defer {
-                if accessed { url.stopAccessingSecurityScopedResource() }
-            }
-            try TextFileCodec.validateExtension(url)
-            let data = try SecurityScopedFileReader.read(
-                url,
-                maxBytes: TextFileCodec.maxImportBytes
-            ) { _ in
-                NSError(
-                    domain: "BodyImport",
-                    code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "正文文件过大（超过 12 MB），无法导入。"]
-                )
-            }
-            return try TextFileCodec.decode(data)
-        }.value
+    nonisolated static func read(from url: URL) async throws -> String {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+        }
+        try TextFileCodec.validateExtension(url)
+        let data = try SecurityScopedFileReader.read(
+            url,
+            maxBytes: TextFileCodec.maxImportBytes
+        ) { _ in
+            NSError(
+                domain: "BodyImport",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "正文文件过大（超过 12 MB），无法导入。"]
+            )
+        }
+        return try TextFileCodec.decode(data)
     }
 }
 

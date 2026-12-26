@@ -1,3 +1,4 @@
+import CoreModelKit
 import Foundation
 
 /// LLM 供应方枚举；兼容端点统一收敛至 `.openAICompatible`。
@@ -48,7 +49,6 @@ public enum ProviderBrand: String, Hashable, Sendable {
     case qwen
     case miniMax
     case hunyuan
-    case grok
     case ollama
     case openCode
     case commandCode
@@ -72,7 +72,6 @@ public enum ProviderBrand: String, Hashable, Sendable {
         Rule(brand: .openDesign, preset: .openDesign, keywords: ["opendesign", "open-design"]),
         Rule(brand: .ollama, preset: .ollamaCloud, keywords: ["ollama"]),
         Rule(brand: .gemini, preset: nil, keywords: ["generativelanguage.googleapis", "aiplatform.googleapis", "gemini"]),
-        Rule(brand: .grok, preset: .grok, keywords: ["x.ai", "grok"]),
         Rule(brand: .openAI, preset: .openAI, keywords: ["openai.com", "openai"]),
     ]
 
@@ -136,7 +135,6 @@ public enum OpenAICompatiblePreset: String, Codable, CaseIterable, Identifiable,
     case qwen
     case miniMax
     case hunyuan
-    case grok
     case ollamaCloud
     case openCodeGo
     case commandCode
@@ -153,7 +151,6 @@ public enum OpenAICompatiblePreset: String, Codable, CaseIterable, Identifiable,
         case .qwen: return "通义千问"
         case .miniMax: return "MiniMax"
         case .hunyuan: return "腾讯混元"
-        case .grok: return "Grok"
         case .ollamaCloud: return "Ollama Cloud"
         case .openCodeGo: return "OpenCode Go"
         case .commandCode: return "Command Code"
@@ -193,11 +190,6 @@ public enum OpenAICompatiblePreset: String, Codable, CaseIterable, Identifiable,
             ]
         case .hunyuan:
             return [.chatCompletions: "https://api.hunyuan.cloud.tencent.com/v1"]
-        case .grok:
-            return [
-                .chatCompletions: "https://api.x.ai/v1",
-                .responses: "https://api.x.ai/v1",
-            ]
         case .ollamaCloud:
             return [
                 .chatCompletions: "https://ollama.com/v1",
@@ -478,6 +470,22 @@ public struct ProviderSetting: Identifiable, Codable, Hashable, Sendable {
     /// OpenCode Go 网关不声明原生只读工具，走本地检索回填。
     public var disablesNativeTools: Bool {
         resolvedPreset == .openCodeGo
+    }
+
+    /// 有效上下文窗口：优先取上游 `/models` 缓存参数，未命中时回退至本地兜底表。
+    public var resolvedContextWindow: Int {
+        resolvedContextWindow(cache: .shared)
+    }
+
+    /// 可注入缓存实例的上下文窗口解析，便于测试隔离。
+    public func resolvedContextWindow(cache: ModelThinkingCache) -> Int {
+        if let cached = cache.contextWindow(
+            providerID: id,
+            model: resolvedModel
+        ) {
+            return cached
+        }
+        return ModelContextCatalog.contextWindow(for: resolvedModel)
     }
 
     /// 判断服务地址是否为本地回环地址（本地服务免填 API Key）。

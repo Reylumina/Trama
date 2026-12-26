@@ -195,14 +195,14 @@ struct CorpusLibrarySheet: View {
         let library = CorpusLibrary(name: name)
         store.updateSettings { $0.corpusLibraries.append(library) }
         activeLibraryID = library.id
-        store.toast = "已新建语料库：\(name)"
+        store.feedback.toast = "已新建语料库：\(name)"
     }
 
     private func rename(_ library: CorpusLibrary, to name: String) {
         var updated = library
         updated.name = name
         save(updated)
-        store.toast = "已重命名语料库"
+        store.feedback.toast = "已重命名语料库"
     }
 
     private func delete(_ library: CorpusLibrary) {
@@ -210,7 +210,7 @@ struct CorpusLibrarySheet: View {
         if activeLibraryID == library.id {
             activeLibraryID = store.settings.corpusLibraries.first?.id
         }
-        store.toast = "已删除语料库"
+        store.feedback.toast = "已删除语料库"
     }
 
     private func save(_ library: CorpusLibrary) {

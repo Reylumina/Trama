@@ -16,7 +16,7 @@ public struct GeminiClient: LLMWireCodec {
     public let provider: ProviderSetting
 
     public var probeFallbackModel: String? {
-        ModelCatalog.latest(for: .gemini) ?? "gemini-4-carbon"
+        ModelCatalog.latest(for: .gemini) ?? "gemini-4-neon"
     }
     public var probeMaxTokens: Int { 256 }
     public var emptyResponseDetail: String { "Gemini 未返回任何文本块" }
@@ -174,6 +174,15 @@ public struct GeminiClient: LLMWireCodec {
                 includeThoughts: true,
                 thinkingLevel: resolved.geminiWireLevel
             )
+        }
+        switch request.responseFormat {
+        case .jsonObject:
+            generationConfig.responseMimeType = "application/json"
+        case .jsonSchema(_, let schema, _):
+            generationConfig.responseMimeType = "application/json"
+            generationConfig.responseSchema = schema
+        case .text, .none:
+            break
         }
 
         var body = GeminiRequestBody(contents: contents, generationConfig: generationConfig)
@@ -392,6 +401,8 @@ public struct GeminiClient: LLMWireCodec {
         var maxOutputTokens: Int
         var temperature: Double? = nil
         var thinkingConfig: GeminiThinkingConfig? = nil
+        var responseMimeType: String? = nil
+        var responseSchema: JSONValue? = nil
     }
 
     private struct GeminiThinkingConfig: Encodable {

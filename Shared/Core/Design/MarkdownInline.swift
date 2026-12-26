@@ -3,9 +3,8 @@ import SwiftUI
 
 /// 回复内容的 Markdown 解析。
 ///
-/// 行内（`**加粗**`、`*斜体*`）由 `runs(_:)` 切分为带样式片段，供流式与完成态共用；
-/// 用户气泡由 `AttributedString(markdown:)` 处理。块级仅识别一到三级标题（`#`/`##`/`###`），
-/// 其余按正文排版，避免小说中的星号与短横线被解析为列表或分隔线。
+/// 行内格式统一交由系统 `AttributedString(markdown:)` 解析；块级仅识别一到三级标题
+/// （`#`/`##`/`###`），其余按正文排版，避免小说中的星号与短横线被解析为列表或分隔线。
 enum MarkdownInline {
     static func attributed(_ raw: String) -> AttributedString? {
         // 加粗与斜体均委托系统解析；解析失败则回退至纯文本，防止残留不完整的格式标记。
@@ -51,41 +50,29 @@ enum MarkdownInline {
     /// 行内样式。
     enum InlineStyle { case normal, bold, italic }
 
-    /// 把一段按 `**` 和 `*` 切成带样式的 run，标记本身不显示。
+    /// 通过系统行内 Markdown 解析生成带样式的 run，标记本身不显示。
     ///
     /// 流式气泡与完成态气泡共享此解析逻辑，避免两套解析差异导致生成结束切换视图时
     /// 出现格式跳变或标记残留。
     static func runs(_ raw: String) -> [(String, InlineStyle)] {
-        guard raw.contains("*") else { return [(raw, .normal)] }
+        guard let attributed = attributed(raw) else { return [(raw, .normal)] }
+
         var runs: [(String, InlineStyle)] = []
-        var buffer = ""
-        var isBold = false
-        var isItalic = false
-
-        func flush() {
-            guard !buffer.isEmpty else { return }
-            let style: InlineStyle = isBold ? .bold : (isItalic ? .italic : .normal)
-            runs.append((buffer, style))
-            buffer = ""
-        }
-
-        var index = raw.startIndex
-        while index < raw.endIndex {
-            if raw[index...].hasPrefix("**") {
-                flush()
-                isBold.toggle()
-                index = raw.index(index, offsetBy: 2)
-            } else if raw[index] == "*" {
-                flush()
-                isItalic.toggle()
-                index = raw.index(after: index)
+        for run in attributed.runs {
+            let text = String(attributed.characters[run.range])
+            guard !text.isEmpty else { continue }
+            let intent = run.inlinePresentationIntent
+            let style: InlineStyle
+            if intent?.contains(.stronglyEmphasized) == true {
+                style = .bold
+            } else if intent?.contains(.emphasized) == true {
+                style = .italic
             } else {
-                buffer.append(raw[index])
-                index = raw.index(after: index)
+                style = .normal
             }
+            runs.append((text, style))
         }
-        flush()
-        return runs
+        return runs.isEmpty ? [(raw, .normal)] : runs
     }
 
     static func text(_ raw: String) -> Text {

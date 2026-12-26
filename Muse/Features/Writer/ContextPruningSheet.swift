@@ -91,7 +91,7 @@ struct MessagePruneSummarySheet: View {
         Section {
             Button("恢复发送原文") {
                 session.setMessageContextMode(.normal, for: message.id)
-                store.toast = "已恢复发送原文"
+                store.feedback.toast = "已恢复发送原文"
                 dismiss()
             }
         }
@@ -105,7 +105,7 @@ struct MessagePruneSummarySheet: View {
         ToolbarItem(placement: .confirmationAction) {
             SheetConfirmButton(title: "保存", isEnabled: !trimmedDraft.isEmpty && !isDistilling) {
                 session.setMessageContextMode(.summaryOnly, summary: trimmedDraft, for: message.id)
-                store.toast = "已转为仅发摘要"
+                store.feedback.toast = "已转为仅发摘要"
                 dismiss()
             }
         }

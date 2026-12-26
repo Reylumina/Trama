@@ -11,7 +11,7 @@ import CoreLLMKit
 /// Application Support/<storageDirectoryName>/
 ///   settings.json
 ///   projects/<projectID>/project.json      : Project 元数据
-///   projects/<projectID>/payload.json      : ProjectPayload，AES-256-GCM 密文
+///   projects/<projectID>/payload.json      : 项目负载，AES-256-GCM 密文
 ///   projects/<projectID>/body.pages/*.bin  : 正文分页，逐页 AES-256-GCM 密文
 ///   projects/<projectID>/body.meta.json    : 字数/UTF-16 长度/章节/页数/块索引，AES-256-GCM 密文
 /// ```
@@ -45,7 +45,7 @@ struct FileStore {
                 in: .userDomainMask
             ).first ?? URL(fileURLWithPath: NSTemporaryDirectory())
             self.root = base.appendingPathComponent(
-                AppRuntimeIdentity.storageDirectoryName,
+                StorageRuntime.config.storageDirectoryName,
                 isDirectory: true
             )
         }
@@ -199,14 +199,6 @@ struct FileStore {
         }
     }
 
-    /// 读取加密文件；返回 nil 表示文件不存在、密文损坏或密钥暂时不可用，调用方按空值处理。
-    func readEncrypted(_ url: URL) -> Data? {
-        if case .loaded(let data) = readEncryptedResult(url) {
-            return data
-        }
-        return nil
-    }
-
     func writeEncrypted(_ data: Data, to url: URL) throws {
         try write(try PayloadCipher.seal(data), to: url)
     }
@@ -243,14 +235,17 @@ struct FileStore {
     // MARK: - 负载
 
     /// payload 的读取结果。缺失、损坏与钥匙串不可用必须分开：损坏或锁屏不可用时不能当空书再覆盖写回。
-    enum PayloadLoadState {
+    enum PayloadLoadResult<Payload: StorableProjectPayload> {
         case missing
         case corrupted
         case keyUnavailable
-        case loaded(ProjectPayload)
+        case loaded(Payload)
     }
 
-    func loadPayloadState(_ projectID: String) -> PayloadLoadState {
+    func loadPayloadResult<Payload: StorableProjectPayload>(
+        _ projectID: String,
+        as type: Payload.Type = Payload.self
+    ) -> PayloadLoadResult<Payload> {
         let url = file(StorageFileName.payload, in: projectID)
         let plain: Data
         switch readEncryptedResult(url) {
@@ -263,7 +258,7 @@ struct FileStore {
         case .loaded(let data):
             plain = data
         }
-        guard let payload = try? makeDecoder().decode(ProjectPayload.self, from: plain) else {
+        guard let payload = try? makeDecoder().decode(type, from: plain) else {
             return .corrupted
         }
 
@@ -277,37 +272,26 @@ struct FileStore {
         return .loaded(payload)
     }
 
-    func loadPayload(_ projectID: String) -> ProjectPayload {
-        if case .loaded(let payload) = loadPayloadState(projectID) {
-            return payload
-        }
-        return ProjectPayload()
-    }
-
-    func savePayload(_ payload: ProjectPayload, projectID: String) throws {
+    func savePayload<Payload: StorableProjectPayload>(
+        _ payload: Payload,
+        projectID: String,
+        as type: Payload.Type = Payload.self
+    ) throws {
         try writeEncrypted(
             try makeEncoder().encode(payload),
             to: file(StorageFileName.payload, in: projectID)
         )
     }
 
-    /// 导出用：把正文密文也读进来。日常打开书不要用它。
-    func loadFullPayload(_ projectID: String) -> ProjectPayload {
-        var payload = loadPayload(projectID)
-        if let body = loadBody(projectID) {
-            payload.manuscript = body.text
-            payload.chapters = body.chapters
-        }
-        return payload
-    }
-
     /// 导出用：拼回全文并校验页数与 UTF-16 长度。
     ///
-    /// `loadFullPayload` 在缺页或解密失败时会静默返回不完整正文；导出备份时若忽略该错误，
-    /// 会产生正文丢失的无效备份包。此处显式抛出缺页与长度校验不匹配异常。
-    func loadVerifiedFullPayload(_ projectID: String) throws -> ProjectPayload {
-        let state = loadPayloadState(projectID)
-        var payload: ProjectPayload
+    /// 缺页或解密失败时显式抛出异常，避免导出正文丢失的无效备份包。
+    func loadVerifiedFullPayload<Payload: StorableProjectPayload>(
+        _ projectID: String,
+        as type: Payload.Type = Payload.self
+    ) throws -> Payload {
+        let state = loadPayloadResult(projectID, as: type)
+        var payload: Payload
         switch state {
         case .loaded(let loaded):
             payload = loaded
@@ -350,7 +334,7 @@ struct FileStore {
         var errorDescription: String? {
             switch self {
             case .payloadUnavailable(let detail):
-                return "\(AppRuntimeIdentity.exportBackupDataLabel)不可用（\(detail)），无法导出完整备份。"
+                return "\(StorageRuntime.config.exportBackupDataLabel)不可用（\(detail)），无法导出完整备份。"
             case .missingPage(let index):
                 return "正文第 \(index + 1) 页文件缺失，无法导出完整备份。"
             case .lengthMismatch(let expected, let actual):
@@ -395,7 +379,7 @@ struct FileStore {
     }
 
     func loadBodyPage(_ projectID: String, index: Int) -> String? {
-        guard let data = readEncrypted(bodyPageURL(projectID, index: index)) else {
+        guard case .loaded(let data) = readEncryptedResult(bodyPageURL(projectID, index: index)) else {
             return nil
         }
         return String(data: data, encoding: .utf8)
@@ -444,14 +428,6 @@ struct FileStore {
             }
         }
         return .loaded(BodyDocument(text: text, chapters: meta.chapters))
-    }
-
-    /// 导出或存储统计等需要全文时使用：把所有页拼回完整正文。打开书不要调用。
-    func loadBody(_ projectID: String) -> BodyDocument? {
-        if case .loaded(let doc) = loadBodyResult(projectID) {
-            return doc
-        }
-        return nil
     }
 
     func saveBody(
@@ -629,7 +605,7 @@ struct FileStore {
     }
 
     func loadBodyMeta(_ projectID: String) -> BodyMeta? {
-        guard let plain = readEncrypted(file(StorageFileName.bodyMeta, in: projectID)) else {
+        guard case .loaded(let plain) = readEncryptedResult(file(StorageFileName.bodyMeta, in: projectID)) else {
             return nil
         }
         return try? makeDecoder().decode(BodyMeta.self, from: plain)
@@ -637,88 +613,26 @@ struct FileStore {
 
     // MARK: - 设置
 
-    func loadSettings() -> AppSettings {
+    func loadSettings<Settings: StorableAppSettings>(
+        as type: Settings.Type = Settings.self
+    ) -> Settings {
         let url = root.appendingPathComponent(StorageFileName.settings)
         guard FileManager.default.fileExists(atPath: url.path) else {
-            return AppSettings()
+            return Settings()
         }
-        let data: Data
         do {
-            data = try Data(contentsOf: url)
+            let data = try Data(contentsOf: url)
+            return try makeDecoder().decode(type, from: data)
         } catch {
-            Self.logger.error("读取设置文件失败：\(error.localizedDescription, privacy: .public)")
-            return AppSettings()
+            Self.logger.error("读取或解码设置失败，已回落默认设置：\(error.localizedDescription, privacy: .public)")
+            return Settings()
         }
-        let decoder = makeDecoder()
-
-        do {
-            var decoded = try decoder.decode(AppSettings.self, from: data)
-            if !decoded.providers.isEmpty
-                && !decoded.providers.contains(where: { $0.id == decoded.activeProviderID }) {
-                decoded.activeProviderID = decoded.providers.first?.id ?? ""
-            }
-            return decoded
-        } catch {
-            Self.logger.error("整份设置解码失败，尝试逐项恢复：\(error.localizedDescription, privacy: .public)")
-        }
-
-        // 整份解码失败时，保留其余可解码配置并逐条补解有效供应方。
-        guard let rootValue = try? decoder.decode(JSONValue.self, from: data),
-              var rootObject = rootValue.objectValue
-        else {
-            Self.logger.error("设置文件不是有效的 JSON 对象，已回落默认设置")
-            return AppSettings()
-        }
-        let rawProviders: [JSONValue]
-        if let providerValue = rootObject["providers"] {
-            if let values = providerValue.arrayValue {
-                rawProviders = values
-            } else {
-                if case .null = providerValue {
-                    rawProviders = []
-                } else {
-                    Self.logger.error("设置文件中的 providers 不是数组，已按空列表处理")
-                    rawProviders = []
-                }
-            }
-        } else {
-            rawProviders = []
-        }
-        let recovered = Self.decodeProviders(rawProviders)
-        if recovered.count < rawProviders.count {
-            Self.logger.error(
-                "设置文件中有 \(rawProviders.count - recovered.count) 条供应方无法解码，已跳过"
-            )
-        }
-        rootObject["providers"] = .array([])
-        var settings: AppSettings
-        if let sanitizedData = try? makeEncoder().encode(JSONValue.object(rootObject)),
-           let decoded = try? decoder.decode(AppSettings.self, from: sanitizedData) {
-            settings = decoded
-        } else {
-            Self.logger.error("设置文件除 providers 外的字段无法解码，已回落默认设置")
-            settings = AppSettings()
-        }
-        settings.providers = recovered.isEmpty ? AppSettings().providers : recovered
-        if !settings.providers.contains(where: { $0.id == settings.activeProviderID }) {
-            settings.activeProviderID = settings.providers.first?.id ?? ""
-        }
-        return settings
     }
 
-    /// 容错解码 `settings.json` 里的供应方条目，跳过单条畸形记录。
-    private static func decodeProviders(_ values: [JSONValue]) -> [ProviderSetting] {
-        guard !values.isEmpty,
-              let data = try? JSONEncoder().encode(JSONValue.array(values)),
-              let providers = try? JSONDecoder().decode(
-                  LossyArray<ProviderSetting>.self,
-                  from: data
-              )
-        else { return [] }
-        return providers.wrappedValue
-    }
-
-    func saveSettings(_ settings: AppSettings) throws {
+    func saveSettings<Settings: StorableAppSettings>(
+        _ settings: Settings,
+        as type: Settings.Type = Settings.self
+    ) throws {
         let data = try makeEncoder().encode(settings)
         try write(data, to: root.appendingPathComponent(StorageFileName.settings))
     }

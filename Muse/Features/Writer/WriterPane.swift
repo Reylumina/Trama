@@ -188,10 +188,10 @@ struct WriterPane: View {
             ) { result in
                 switch result {
                 case .success:
-                    store.toast = "已导出正文"
+                    store.feedback.toast = "已导出正文"
                 case .failure(let error):
                     guard !settingsIsUserCancelled(error) else { return }
-                    store.errorMessage = "导出正文失败：\(error.localizedDescription)"
+                    store.feedback.errorMessage = "导出正文失败：\(error.localizedDescription)"
                 }
             }
             .onChange(of: scenePhase) { _, phase in
@@ -295,7 +295,7 @@ struct WriterPane: View {
         controller.checkpoint(session: session)
 
         // 仅当活跃书稿已切换（而非同书切 Tab）时立即中止旧控制器并清空撤销栈，消除延迟竞态。
-        if store.activeProjectID != session.project.id {
+        if store.sessionRegistry.activeProjectID != session.project.id {
             discardUndoActions()
             if controller.isBusy {
                 controller.stop()

@@ -20,7 +20,7 @@ public struct AnthropicClient: LLMWireCodec {
 
     public var probeFallbackModel: String? {
         provider.kind == .anthropic
-            ? (ModelCatalog.latest(for: .anthropic) ?? "claude-opus-5-5")
+            ? (ModelCatalog.latest(for: .anthropic) ?? "claude-opus-5-6")
             : nil
     }
     public var probeMaxTokens: Int { 16 }

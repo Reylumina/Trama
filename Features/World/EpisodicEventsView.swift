@@ -70,8 +70,8 @@ struct EpisodicEventsView: View {
         .sheet(item: $editingTarget) { target in
             EpisodicEventEditorSheet(session: session, existing: target)
         }
-        .task(id: session.narrativeRevision) {
-            _ = session.ensureNarrativeState()
+        .task(id: session.narrative.revision) {
+            _ = session.narrative.ensureState()
             reloadSnapshot()
         }
         .onChange(of: filterScope) { _, _ in
@@ -128,7 +128,7 @@ struct EpisodicEventsView: View {
     }
 
     private func reloadSnapshot() {
-        guard let state = session.narrativeState?.currentState() else {
+        guard let state = session.narrative.state?.currentState() else {
             arcGroups = []
             entityNames = [:]
             return
@@ -155,19 +155,19 @@ struct EpisodicEventsView: View {
     }
 
     private func toggleStatus(_ event: EpisodicEvent, to nextStatus: EpisodicEventStatus) {
-        let headID = session.narrativeState?.storyGraph.headNodeID ?? "root"
+        let headID = session.narrative.state?.storyGraph.headNodeID ?? "root"
         var updated = event
         updated.status = nextStatus
         updated.authority = .authorDirective
         updated.nodeID = headID
         updated.updatedAt = Date()
         do {
-            _ = try session.commitNarrativeDelta(
+            _ = try session.narrative.commitDelta(
                 PlotNodeDelta(episodicEvents: [updated]),
                 summary: "\(nextStatus.displayName)：\(String(event.title.prefix(16)))"
             )
             hapticTrigger &+= 1
-            store.toast = "已标为\(nextStatus.displayName)"
+            store.feedback.toast = "已标为\(nextStatus.displayName)"
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -175,11 +175,11 @@ struct EpisodicEventsView: View {
 
     private func deleteEvent(_ event: EpisodicEvent) {
         do {
-            _ = try session.commitNarrativeDelta(
+            _ = try session.narrative.commitDelta(
                 PlotNodeDelta(removedEpisodicEventIDs: [event.id]),
                 summary: "删除事件：\(String(event.title.prefix(16)))"
             )
-            store.toast = "已删除事件"
+            store.feedback.toast = "已删除事件"
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -352,7 +352,7 @@ private struct EpisodicEventEditorSheet: View {
             .toolbar { editorToolbar }
             .narrativeErrorAlert($errorMessage)
             .task {
-                let workspace = session.ensureNarrativeState()
+                let workspace = session.narrative.ensureState()
                 availableEntities = WorldViewSupport.sortedEnabledEntities(from: workspace.currentState())
             }
         }
@@ -409,7 +409,7 @@ private struct EpisodicEventEditorSheet: View {
 
     private func saveEvent() {
         guard !trimmedTitle.isEmpty else { return }
-        let headID = session.narrativeState?.storyGraph.headNodeID ?? "root"
+        let headID = session.narrative.state?.storyGraph.headNodeID ?? "root"
         let knownIDs = Set(availableEntities.map(\.id))
         let preservedExtraIDs = selectedEntityIDs
             .filter { !knownIDs.contains($0) }
@@ -439,11 +439,11 @@ private struct EpisodicEventEditorSheet: View {
             removedEpisodicEventIDs: removedIDs
         )
         do {
-            _ = try session.commitNarrativeDelta(
+            _ = try session.narrative.commitDelta(
                 delta,
                 summary: "\(existing == nil ? "新建" : "更新")事件：\(String(trimmedTitle.prefix(16)))"
             )
-            store.showToast(existing == nil ? "已添加关键事件" : "关键事件已更新")
+            store.feedback.showToast(existing == nil ? "已添加关键事件" : "关键事件已更新")
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

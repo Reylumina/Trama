@@ -52,7 +52,7 @@ enum ArchiveImportStage: Equatable {
             let safeTitle = title.isEmpty ? Project.untitledTitle : title
             return "第 \(index + 1)/\(total) 本：\(safeTitle)"
         case .mergingSettings:
-            return "预设、技能、世界书与预算…"
+            return "预设、技能与预算…"
         }
     }
 }
@@ -107,57 +107,32 @@ final class ArchiveImportController {
 
     /// 导航进入导入页后调用一次，按入口类型开始导入。
     func begin(_ request: ArchiveImportRequest) {
-        switch request.kind {
-        case .project:
-            beginProjectImport(from: request.url)
-        case .full:
-            beginFullImport(from: request.url)
-        }
-    }
-
-    /// 单书项目导入入口：导入全量备份时亦仅还原书籍项目，保留本地设置。
-    func beginProjectImport(from url: URL) {
         start { controller in
-            let archive = try await controller.load(url: url)
-            let backups = archive.projects
-            let overrides = backups
-                .filter { controller.existingIDs.contains($0.projectId) }
-                .map { $0.title.isEmpty ? Project.untitledTitle : $0.title }
-            if overrides.isEmpty {
-                try await controller.restore(backups)
-            } else {
-                controller.stage = nil
-                controller.pendingProjectImport = PendingProjectImport(
-                    projects: backups,
-                    overridingTitles: overrides
-                )
-            }
-        }
-    }
-
-    /// 全量存档导入入口：解析后提示二次确认，确认后写入磁盘并合并设置项。
-    func beginFullImport(from url: URL) {
-        start { controller in
-            let archive = try await controller.load(url: url)
-            switch archive {
-            case .full(let backup):
+            let archive = try await controller.load(url: request.url)
+            switch (request.kind, archive) {
+            case (.full, .full(let backup)):
                 controller.stage = nil
                 controller.pendingFullRestore = backup
-            case .projects(let payload):
-                // 仅包含书项目而无设置项时：按单项目导入逻辑处理，保留本地既有设置。
-                let overrides = payload.projects
-                    .filter { controller.existingIDs.contains($0.projectId) }
-                    .map { $0.title.isEmpty ? Project.untitledTitle : $0.title }
-                if overrides.isEmpty {
-                    try await controller.restore(payload.projects)
-                } else {
-                    controller.stage = nil
-                    controller.pendingProjectImport = PendingProjectImport(
-                        projects: payload.projects,
-                        overridingTitles: overrides
-                    )
-                }
+            case (_, .projects(let payload)):
+                try await controller.routeProjectBackups(payload.projects)
+            case (.project, .full(let backup)):
+                try await controller.routeProjectBackups(backup.projects)
             }
+        }
+    }
+
+    private func routeProjectBackups(_ backups: [Archive.ProjectBackup]) async throws {
+        let overrides = backups
+            .filter { existingIDs.contains($0.projectId) }
+            .map { $0.title.isEmpty ? Project.untitledTitle : $0.title }
+        if overrides.isEmpty {
+            try await restore(backups)
+        } else {
+            stage = nil
+            pendingProjectImport = PendingProjectImport(
+                projects: backups,
+                overridingTitles: overrides
+            )
         }
     }
 
@@ -168,24 +143,22 @@ final class ArchiveImportController {
         reset()
     }
 
-    /// 统一的异步任务封装：主线程更新进度、后台读取磁盘，发生异常时跳转至错误页。
     private func start(
         _ work: @escaping @MainActor (ArchiveImportController) async throws -> Void
     ) {
         guard !isFlowPresented else { return }
         reset()
         existingIDs = Set(store.projects.map(\.id))
-        stage = .reading(size: 0)
         runTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
                 try await work(self)
             } catch is CancellationError {
-                // 用户主动退出，页面已经由 cancel() 复位。
+                reset()
             } catch {
-                self.fail(error)
+                fail(error)
             }
-            self.runTask = nil
+            runTask = nil
         }
     }
 
@@ -205,14 +178,11 @@ final class ArchiveImportController {
         runConfirmTask { controller in
             try await controller.restore(backup.projects)
             controller.stage = .mergingSettings
-            // 仅覆盖存档中显式包含的设置键；服务商、本机 Key 与外观偏好由 mergeSettings 保留。
-            let merged = Archive.mergeSettings(
+            // 服务商、本机 Key 与外观偏好由 mergeSettings 保留。
+            controller.store.settings = Archive.mergeSettings(
                 backup.settings,
-                into: controller.store.settings,
-                archivedKeys: backup.settingsKeyNames
+                into: controller.store.settings
             )
-            controller.store.settings = merged
-            controller.mergeUniverseEntries(backup.projects)
             controller.store.saveSettings()
             controller.outcome = ArchiveImportOutcome(
                 isFull: true,
@@ -223,7 +193,6 @@ final class ArchiveImportController {
         }
     }
 
-    /// 启动确认后的写盘任务；取消时复位状态，失败时转入错误页。
     private func runConfirmTask(
         _ work: @escaping @MainActor (ArchiveImportController) async throws -> Void
     ) {
@@ -233,11 +202,11 @@ final class ArchiveImportController {
             do {
                 try await work(self)
             } catch is CancellationError {
-                self.reset()
+                reset()
             } catch {
-                self.fail(error)
+                fail(error)
             }
-            self.runTask = nil
+            runTask = nil
         }
     }
 
@@ -327,7 +296,7 @@ final class ArchiveImportController {
         for (index, backup) in backups.enumerated() {
             try Task.checkCancellation()
             stage = .restoring(index: index, total: backups.count, title: backup.title)
-            let existingSession = store.cachedSession(for: backup.projectId)
+            let existingSession = store.sessionRegistry.session(for: backup.projectId)
             await existingSession?.quiesceSaves()
 
             let restoredProject: Project?
@@ -352,27 +321,12 @@ final class ArchiveImportController {
             // 写入中途取消时，确保当前项目状态处于已完全替换或未改动状态，避免产生不完整数据。
             try Task.checkCancellation()
         }
-        stage = .mergingSettings
-        mergeUniverseEntries(backups)
         outcome = ArchiveImportOutcome(
             isFull: false,
             books: backups.map(\.importSummary),
             settingsHighlights: []
         )
         stage = nil
-    }
-
-    /// 存档里带的宇宙条目并进全局设置，已有条目不动。
-    private func mergeUniverseEntries(_ backups: [Archive.ProjectBackup]) {
-        let imported = backups.flatMap(\.universeEntries)
-        guard !imported.isEmpty else { return }
-        let merged = Archive.mergedUniverseEntries(
-            imported,
-            with: store.settings.universeEntries
-        )
-        guard merged.count != store.settings.universeEntries.count else { return }
-        store.settings.universeEntries = merged
-        store.saveSettings()
     }
 
     private func fail(_ error: Error) {
@@ -382,7 +336,7 @@ final class ArchiveImportController {
         }
         stage = nil
         errorText = error.localizedDescription
-        store.errorMessage = error.localizedDescription
+        store.feedback.errorMessage = error.localizedDescription
     }
 
     private func reset() {
@@ -405,7 +359,7 @@ private enum ArchiveFileReader {
         do {
             return try SecurityScopedFileReader.read(url, maxBytes: maxArchiveBytes) { _ in
                 ArchiveError.importUnreadable(
-                    "存档文件过大（超过 \(Archive.maxBytesText)），无法导入"
+                    "存档文件过大（超过 \(ArchiveLimits.maxBytesText)），无法导入"
                 )
             }
         } catch let error as ArchiveError {

@@ -2,6 +2,13 @@ import CoreContextKit
 import CoreModelKit
 import Foundation
 
+/// 原生响应格式契约：文本、JSON 对象或带 JSON Schema 的严格结构化输出。
+public enum LLMResponseFormat: Sendable, Equatable {
+    case text
+    case jsonObject
+    case jsonSchema(name: String, schema: JSONValue, strict: Bool = true)
+}
+
 /// 一次聊天补全请求。
 ///
 /// 请求体包含基础模型、消息与采样字段；思考档位非关闭时按服务商协议追加推理参数。
@@ -38,6 +45,8 @@ public struct LLMRequest: Sendable {
     public var extendedCacheTTL: Bool
     /// 消息尾部是否为断流续写三元组 `[user, assistant(fragment), user(continue)]`。
     public var hasContinuationTailTuple: Bool
+    /// 原生响应格式；非 nil 时按各服务商协议编码结构化输出字段。
+    public var responseFormat: LLMResponseFormat? = nil
 
     public init(
         model: String,
@@ -57,7 +66,8 @@ public struct LLMRequest: Sendable {
         ephemeralTailInstruction: String? = nil,
         promptCacheKey: String? = nil,
         extendedCacheTTL: Bool = false,
-        hasContinuationTailTuple: Bool = false
+        hasContinuationTailTuple: Bool = false,
+        responseFormat: LLMResponseFormat? = nil
     ) {
         self.model = model
         self.messages = messages
@@ -77,6 +87,7 @@ public struct LLMRequest: Sendable {
         self.promptCacheKey = promptCacheKey
         self.extendedCacheTTL = extendedCacheTTL
         self.hasContinuationTailTuple = hasContinuationTailTuple
+        self.responseFormat = responseFormat
     }
 
     public var hasForcedToolChoice: Bool {

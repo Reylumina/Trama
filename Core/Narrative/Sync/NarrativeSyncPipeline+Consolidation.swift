@@ -1,8 +1,9 @@
 import CoreModelKit
-import Foundation
 import CoreNarrativeKit
+import CoreTextKit
+import Foundation
 
-extension ManuscriptSyncEngine {
+extension NarrativeSyncPipeline {
 
     static func finalizeSyncBatch(
         chunksCount: Int,
@@ -46,10 +47,10 @@ extension ManuscriptSyncEngine {
             onProgress: onProgress
         )
 
-        var tailWorkspace = session.ensureNarrativeState()
+        var tailWorkspace = session.narrative.ensureState()
         if tailWorkspace.syncedManuscriptUTF16Offset < fullUTF16Length {
             tailWorkspace.syncedManuscriptUTF16Offset = fullUTF16Length
-            session.noteNarrativeStateUpdated(tailWorkspace)
+            session.narrative.noteUpdated(tailWorkspace)
         }
 
         await PyramidConsolidator.consolidatePyramidIfNeeded(
@@ -71,14 +72,14 @@ extension ManuscriptSyncEngine {
         context: WorldRequestContext,
         session: ProjectSession
     ) async -> Int {
-        let uniqueCandidateIDs = EntityResolver.deduplicatedNonEmptyStrings(candidateIDs)
+        let uniqueCandidateIDs = NarrativeTextUtilities.deduplicatedNonEmptyStrings(candidateIDs)
         guard !uniqueCandidateIDs.isEmpty else { return 0 }
         let candidateIDSet = Set(uniqueCandidateIDs)
         var removedCount = 0
 
         for kind in [EntityKind.character, .location, .artifact, .lore] {
             if Task.isCancelled { break }
-            let workspaceSnapshot = session.ensureNarrativeState()
+            let workspaceSnapshot = session.narrative.ensureState()
             let allPages = workspaceSnapshot.entityPages
             let candidatesForKind = uniqueCandidateIDs.compactMap { id -> EntityPage? in
                 guard let page = allPages[id], page.kind == kind else { return nil }
@@ -114,7 +115,7 @@ extension ManuscriptSyncEngine {
                 continue
             }
 
-            var latestWorkspace = session.ensureNarrativeState()
+            var latestWorkspace = session.narrative.ensureState()
             let validDirectives = suggestions.compactMap { suggestion -> EntityMergeDirective? in
                 guard suggestion.sourceID != suggestion.targetID,
                       let sourcePage = latestWorkspace.entityPages[suggestion.sourceID],
@@ -137,7 +138,7 @@ extension ManuscriptSyncEngine {
             let beforeCount = latestWorkspace.entityPages.count
             if (try? latestWorkspace.amendHeadLedger(mergeDelta)) != nil {
                 removedCount += max(0, beforeCount - latestWorkspace.entityPages.count)
-                session.noteNarrativeStateUpdated(latestWorkspace)
+                session.narrative.noteUpdated(latestWorkspace)
             }
         }
         return removedCount
@@ -153,7 +154,7 @@ extension ManuscriptSyncEngine {
         onProgress: (@MainActor @Sendable (ManuscriptSyncProgress) -> Void)?
     ) async {
         guard !Task.isCancelled else { return }
-        let workspaceSnapshot = session.ensureNarrativeState()
+        let workspaceSnapshot = session.narrative.ensureState()
         let snapshot = workspaceSnapshot.extractionSnapshot()
         let targets = EntityExtractor.entitiesNeedingConsolidation(
             pages: snapshot.knownEntities.filter { !$0.isLocked },
@@ -179,7 +180,7 @@ extension ManuscriptSyncEngine {
         } catch {
             return
         }
-        var latestWorkspace = session.ensureNarrativeState()
+        var latestWorkspace = session.narrative.ensureState()
         let headID = latestWorkspace.storyGraph.headNodeID
         guard !Task.isCancelled,
               let consolidationDelta = try? EntityExtractor.parseConsolidationResult(
@@ -194,7 +195,7 @@ extension ManuscriptSyncEngine {
         }
 
         if (try? latestWorkspace.amendHeadLedger(consolidationDelta)) != nil {
-            session.noteNarrativeStateUpdated(latestWorkspace)
+            session.narrative.noteUpdated(latestWorkspace)
         }
     }
 }

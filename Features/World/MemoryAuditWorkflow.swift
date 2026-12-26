@@ -11,7 +11,7 @@ enum MemoryAuditWorkflow {
         session: ProjectSession,
         store: AppStore
     ) async throws -> MemoryAuditReport {
-        let workspace = session.ensureNarrativeState()
+        let workspace = session.narrative.ensureState()
         let projectID = session.project.id
         let fileStore = store.fileStore
         let canReadByPage = session.canReadByPage
@@ -23,20 +23,36 @@ enum MemoryAuditWorkflow {
             fallbackManuscript = session.manuscript
         }
 
-        return try await Task.detached(priority: .userInitiated) {
-            let pages: [String]
-            if canReadByPage {
-                pages = (0..<pageCount).compactMap { fileStore.loadBodyPage(projectID, index: $0) }
-            } else {
-                pages = fallbackManuscript
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .isEmpty ? [] : [fallbackManuscript]
-            }
-            return try MemoryAuditor.audit(
-                workspace: workspace,
-                manuscriptPages: pages
-            )
-        }.value
+        return try await Self.performOfflineMemoryAudit(
+            workspace: workspace,
+            fileStore: fileStore,
+            projectID: projectID,
+            canReadByPage: canReadByPage,
+            pageCount: pageCount,
+            fallbackManuscript: fallbackManuscript
+        )
+    }
+
+    private nonisolated static func performOfflineMemoryAudit(
+        workspace: NarrativeState,
+        fileStore: FileStore,
+        projectID: String,
+        canReadByPage: Bool,
+        pageCount: Int,
+        fallbackManuscript: String
+    ) async throws -> MemoryAuditReport {
+        let pages: [String]
+        if canReadByPage {
+            pages = (0..<pageCount).compactMap { fileStore.loadBodyPage(projectID, index: $0) }
+        } else {
+            pages = fallbackManuscript
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty ? [] : [fallbackManuscript]
+        }
+        return try MemoryAuditor.audit(
+            workspace: workspace,
+            manuscriptPages: pages
+        )
     }
 
     @discardableResult
@@ -44,13 +60,13 @@ enum MemoryAuditWorkflow {
         findings: [MemoryFinding],
         session: ProjectSession
     ) throws -> Int {
-        var workspace = session.ensureNarrativeState()
+        var workspace = session.narrative.ensureState()
         let cleaned = try MemoryAuditor.applyCleanup(
             findings: findings,
             workspace: &workspace
         )
         if cleaned > 0 {
-            session.noteNarrativeStateUpdated(workspace)
+            session.narrative.noteUpdated(workspace)
         }
         return cleaned
     }

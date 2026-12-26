@@ -314,7 +314,7 @@ struct CorpusPane: View {
         updatedLibrary.entries = []
         updatedLibrary.deletedTextKeys = []
         saveLibrary(updatedLibrary)
-        store.toast = "已清空「\(library.name)」"
+        store.feedback.toast = "已清空「\(library.name)」"
     }
 
     private func saveLibrary(_ library: CorpusLibrary) {

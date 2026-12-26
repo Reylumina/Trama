@@ -1,20 +1,25 @@
 import Foundation
 
-/// 模型上下文窗口容量单一事实源。
+/// 模型上下文窗口本地兜底表（仅在上游 `/models` 未下发上下文长度时使用）。
 public enum ModelContextCatalog {
-    /// 已知旗舰模型的精确上下文窗口（token）；未命中返回 nil。
+    /// 未知模型的默认上下文窗口（token）。
+    public static let defaultContextWindow = 128_000
+
+    /// 现役主流模型家族的兜底上下文窗口（token）；未命中返回 nil。
     public static func knownContextWindow(for model: String) -> Int? {
         let name = model.lowercased()
-        if name.contains("deepseek") { return 1_000_000 }
-        if name.contains("gpt-6") { return 1_000_000 }
-        if name.contains("gemini") { return 1_000_000 }
-        if name.contains("claude") { return 1_000_000 }
-        if name.contains("qwen") || name.contains("glm") { return 128_000 }
+        let millionFamilies = [
+            "deepseek", "gpt", "gemini", "claude",
+            "qwen", "glm", "kimi", "moonshot", "minimax",
+        ]
+        if millionFamilies.contains(where: { name.contains($0) }) {
+            return 1_000_000
+        }
         return nil
     }
 
-    /// 常见模型上下文窗口，未知模型采用 64K 保守估计。
+    /// 本地兜底上下文窗口；未知模型默认 128K。
     public static func contextWindow(for model: String) -> Int {
-        knownContextWindow(for: model) ?? 64_000
+        knownContextWindow(for: model) ?? defaultContextWindow
     }
 }

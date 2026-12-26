@@ -79,10 +79,6 @@ struct AppSettings: Codable {
     /// 触感反馈。
     @DefaultTrue var hapticsEnabled: Bool
 
-    // MARK: 用量
-
-    /// 累计 token 消耗（估算）。
-    @DefaultZero var tokenUsageTotal: Int
     /// 「世界更新模型」：为自动世界更新与档案提取单独指定供应方，留空则复用当前供应方。
     @DefaultEmptyString var narrativeSyncProviderID: String
 
@@ -133,7 +129,6 @@ struct AppSettings: Codable {
         reservedOutputTokens: Int = AppSettings.defaultReservedOutputTokens,
         limitAnimationFrameRate: Bool = false,
         hapticsEnabled: Bool = true,
-        tokenUsageTotal: Int = 0,
         narrativeSyncProviderID: String = "",
         globalPreset: String = "",
         aiFlavorRules: String = AppSettings.defaultAIFlavorRules,
@@ -162,7 +157,6 @@ struct AppSettings: Codable {
         self.reservedOutputTokens = reservedOutputTokens
         self.limitAnimationFrameRate = limitAnimationFrameRate
         self.hapticsEnabled = hapticsEnabled
-        self.tokenUsageTotal = tokenUsageTotal
         self.narrativeSyncProviderID = narrativeSyncProviderID
         self.globalPreset = globalPreset
         self.aiFlavorRules = aiFlavorRules
@@ -212,5 +206,11 @@ extension PromptBudget {
             model: model,
             contextWindowOverride: contextWindowOverride
         )
+    }
+}
+
+extension AppSettings: StorableAppSettings {
+    init() {
+        self.init(providers: nil)
     }
 }

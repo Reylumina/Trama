@@ -102,28 +102,7 @@ public enum DeltaExtractor {
             beliefs: relevantBeliefs
         )
 
-        let systemPrompt = """
-        【任务】
-        从「本段新增正文」中抽取已明确发生的叙事状态变更（新实体、持久化事实、角色认知、剧情事件、伏笔迁移与场次切换）。
-
-        【输出格式】
-        仅返回严格 JSON 对象（不输出解释文字或额外键名）：
-        {"new_entities":[{"name":"","kind":"character|location|artifact|lore","identity":"","aliases":[""],"trigger_keywords":[""],"quote":""}],"facts":[{"entity_id":"","attribute":"","value":"","quote":"","retracted":false}],"negated_fact_ids":[""],"beliefs":[{"belief_id":"","character_id":"","topic":"","believed_truth":"","knows_secret":false,"quote":""}],"negated_belief_ids":[""],"threads":[{"thread_id":"","action":"plant|ready|enacted|satisfied|invalidated|update","goal":"","activation_cue":"","recurrence":"once|recurring","related_entity_ids":[""],"quote":""}],"events":[{"id":"","title":"","arc":"","scene":"","participants":[""],"cause":"","development":"","outcome":"","status":"ongoing|resolved","quote":""}],"scene_card":"","scene_transition":{"shifted":false,"previous_layer":"canon_ongoing|canon_closed|subjective_insert","time_anchor":"","neutral_bridge":""}}
-
-        【硬性约束】
-        1. 严禁输出未来计划、待办或创作建议，只记录「本段新增正文」中已明确发生的变更。
-        2. 引用已有对象必须使用下方短编号：实体填 `"E1"`（本轮新建实体填 `"NEW:实体名"`），认知填 `"B1"`，进行中事件填 `"EV1"`，伏笔填 `"T1"`；严禁将不同人物混用同一短编号。
-        3. `new_entities` 仅收录不在已知列表内且正文有明确专名的新实体，严格区分 `character` / `location` / `artifact` / `lore`（戏外写作规范不归入 `lore`）。
-        4. 严禁把无归属泛称或临时称谓（如「师父」「掌柜」「小二」「侍卫」「黑衣人」「少年」「老者」「哥哥」「医生」「警官」「路人」）单独建档或写入任何实体的 `aliases`。
-        5. `new_entities`、`facts`、`beliefs`、`events` 必须附上本段正文逐字短引用 `quote`；找不到原文依据时留空或省略，禁止编造。
-        6. `facts.attribute` 严格使用规范英文键：`character` 用 `location` / `possession`（或 `possession:<物件>`） / `condition` / `goal` / `status` / `relation:<对象名>`；`location` 用 `layout` / `atmosphere` / `access` / `status`；`artifact` 用 `owner` / `location` / `capability` / `cost` / `status`；`lore` 用 `rule` / `faction` / `history` / `exception` / `status`。严禁将瞬时动作、修辞或单句试探写入 `facts`。
-        7. `beliefs` 仅在正文明确写出亲眼目睹、听闻、阅读、欺瞒、误判或知情转变时记录；更新已有认知必须在 `belief_id` 填 `"B1"` 原位覆盖，不得换词重复新建。
-        8. `events` 仅记录实质性剧情推进：延续进行中事件必须复用 `"EV1"` 且不擅改原标题，只补充新增的 `development` / `outcome`；`participants` 仅填参与人物短编号；若「近期已完结事件」在本段仅被提及或复盘，严禁重开新事件；因果收束时设 `status` 为 `"resolved"`。
-        9. `threads` 推进或收束优先复用 `"T1"`；一次性伏笔（`once`）彻底兑现时直接设 `action` 为 `"satisfied"`。
-        10. 若本段明确推翻或使下方「当前近况」/「当前认知」失效，将对应短编号填入 `negated_fact_ids` / `negated_belief_ids`。
-        11. `scene_transition` 仅在发生明确时间跳跃、地点转移、视角切换或冲突完结时置 `shifted: true`；`time_anchor` 保留明确时间线索；`neutral_bridge` 用 1 句客观中性事实概括前情结果。若本段属于主观心理、梦境或回忆插曲，将 `previous_layer` 设为 `"subjective_insert"`，且不得向 `facts` 或当前主线 `events` 写入客观变更。
-        12. 若某类无变更，对应数组返回 `[]`。
-        """
+        let systemPrompt = NarrativePromptRegistry.deltaExtractionSystemPrompt
 
         var lines: [String] = []
         if !prioritizedEntities.isEmpty {
@@ -213,23 +192,7 @@ public enum DeltaExtractor {
             beliefs: relevantBeliefs
         )
 
-        let systemPrompt = """
-        【任务】
-        基于已定型的实体列表，从「本段新增正文」中抽取剧情事件、角色认知变化、伏笔状态迁移与叙事层级信号。
-
-        【输出格式】
-        仅返回严格 JSON 对象（不输出解释文字或额外键名）：
-        {"events":[{"id":"","title":"","arc":"","scene":"","participants":[""],"cause":"","development":"","outcome":"","status":"ongoing|resolved","quote":""}],"beliefs":[{"belief_id":"","character_id":"","topic":"","believed_truth":"","knows_secret":false,"quote":""}],"negated_belief_ids":[""],"threads":[{"thread_id":"","action":"plant|ready|enacted|satisfied|invalidated|update","goal":"","activation_cue":"","recurrence":"once|recurring","related_entity_ids":[""],"quote":""}],"scene_card":"","scene_transition":{"shifted":false,"previous_layer":"canon_ongoing|canon_closed|subjective_insert","time_anchor":"","neutral_bridge":""}}
-
-        【硬性约束】
-        1. 严禁输出未来计划、待办或创作建议，也不需要重建实体档案或零散属性。
-        2. 引用已知对象必须填写对应短编号（实体 `"E1"`、认知 `"B1"`、进行中事件 `"EV1"`、伏笔 `"T1"`）。
-        3. `events` 以有剧情意义的场景事件为单位，用连贯叙述概括 `cause` / `development` / `outcome`（避免逐句流水账）；延续进行中事件必须复用 `"EV1"` 且不擅改原标题，只补充本段新增发展或结局；`participants` 仅填参与人物短编号；「近期已完结事件」在本段仅被提及或复盘时禁止重开；因果收束时设 `status` 为 `"resolved"`。
-        4. `beliefs` 严格区分客观事实与角色认知，仅在正文明确写出目睹、听闻、阅读、欺瞒、误判或知情转变且能附上原文逐字短引用 `quote` 时记录，不得把“未提及某人”臆断为不知情；更新已有认知须填 `belief_id: "B1"` 原位覆盖，失效或公开为常识的认知将 `"B1"` 填入 `negated_belief_ids`。
-        5. `threads` 区分计划与已兑现动作；一次性伏笔（`once`）彻底兑现时设 `action` 为 `"satisfied"`，有推进则用 `"ready"` / `"enacted"` / `"update"`。
-        6. 每条 `events` 与 `beliefs` 必须附上本段正文逐字短引用 `quote`；若某类无变更则返回 `[]`。
-        7. 若本段属于主观心理、梦境或回忆插曲而未改变当前现实主线，将 `scene_transition.previous_layer` 设为 `"subjective_insert"`，不要把梦境或回忆写入主线 `events`。
-        """
+        let systemPrompt = NarrativePromptRegistry.plotExtractionSystemPrompt
 
         var lines: [String] = []
         if !prioritizedEntities.isEmpty {
@@ -305,7 +268,7 @@ public enum DeltaExtractor {
 
         var droppedSpeculativeCount = dto.speculativeCount
         if !dto.hasAnyPlotKey && droppedSpeculativeCount == 0 {
-            throw DeltaParseError.invalidStructure("缺少 events / beliefs / threads / scene_card 字段")
+            throw StructuredOutputParseError.invalidStructure("缺少 events / beliefs / threads / scene_card 字段")
         }
 
         let entityLookup = EntityResolver.EntityLookupIndex(pages: knownEntities)
@@ -390,7 +353,7 @@ public enum DeltaExtractor {
 
         var droppedSpeculativeCount = dto.speculativeCount
         if !dto.hasAnyDeltaKey && droppedSpeculativeCount == 0 {
-            throw DeltaParseError.invalidStructure("缺少 facts / beliefs / threads / scene_card 字段")
+            throw StructuredOutputParseError.invalidStructure("缺少 facts / beliefs / threads / scene_card 字段")
         }
 
         let context = parseDeltaEntityContext(

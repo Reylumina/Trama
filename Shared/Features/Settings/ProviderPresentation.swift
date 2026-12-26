@@ -43,7 +43,6 @@ extension ProviderBrand {
         case .qwen: return "ProviderQwen"
         case .miniMax: return "ProviderMiniMax"
         case .hunyuan: return "ProviderHuanyuan"
-        case .grok: return "ProviderGrok"
         case .ollama: return "ProviderOllama"
         case .openCode: return "ProviderOpenCode"
         case .commandCode: return "ProviderCommandCode"

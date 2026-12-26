@@ -104,7 +104,7 @@ enum PromptComposer {
                 key: "world:plot-outline",
                 category: .worldbook,
                 title: "剧情梗概",
-                body: PromptLibrary.render(PromptLibrary.plotOutlineBlockTemplate, [
+                body: PromptTemplate.render(PromptLibrary.plotOutlineBlockTemplate, [
                     "剧情梗概正文": assembly.plotOutline,
                 ])
             ))
@@ -117,7 +117,7 @@ enum PromptComposer {
                 key: "corpus:" + entry.libraryID + ":" + entry.entryID,
                 category: .worldbook,
                 title: entry.libraryName + " · " + entry.entryName,
-                body: PromptLibrary.render(PromptLibrary.corpusEntryBlockTemplate, [
+                body: PromptTemplate.render(PromptLibrary.corpusEntryBlockTemplate, [
                     "语料库名": entry.libraryName,
                     "条目名": entry.entryName,
                     "分类": entry.category,
@@ -133,7 +133,7 @@ enum PromptComposer {
                 key: "worldbook:" + entry.id,
                 category: .worldbook,
                 title: entry.name,
-                body: PromptLibrary.render(PromptLibrary.worldbookBlockTemplate, [
+                body: PromptTemplate.render(PromptLibrary.worldbookBlockTemplate, [
                     "词条名": entry.name,
                     "词条内容": entry.content,
                 ]),
@@ -148,7 +148,7 @@ enum PromptComposer {
                 key: "body:authoritative",
                 category: .authoritativeBody,
                 title: "本书正文（" + assembly.bodyRange.label + "）",
-                body: PromptLibrary.render(PromptLibrary.authoritativeBodyTemplate, [
+                body: PromptTemplate.render(PromptLibrary.authoritativeBodyTemplate, [
                     "范围": assembly.bodyRange.label,
                     "正文": assembly.body,
                 ])
@@ -182,7 +182,7 @@ enum PromptComposer {
             key: "skill:" + id,
             category: .skill,
             title: "技能：" + name,
-            body: PromptLibrary.render(PromptLibrary.skillBlockTemplate, [
+            body: PromptTemplate.render(PromptLibrary.skillBlockTemplate, [
                 "技能名": name,
                 "技能内容": content,
             ]),
@@ -197,7 +197,7 @@ enum PromptComposer {
             key: "preference:style",
             category: .skill,
             title: "全局审查规则",
-            body: PromptLibrary.render(PromptLibrary.stylePreferenceTemplate, [
+            body: PromptTemplate.render(PromptLibrary.stylePreferenceTemplate, [
                 "aiFlavorRules": rules,
             ])
         )
@@ -216,7 +216,7 @@ enum PromptComposer {
             key: "universe:" + id,
             category: .worldbook,
             title: displayName,
-            body: PromptLibrary.render(PromptLibrary.universeBlockTemplate, [
+            body: PromptTemplate.render(PromptLibrary.universeBlockTemplate, [
                 "宇宙名": displayName,
                 "内容": cleanBody,
             ]),
@@ -231,7 +231,7 @@ enum PromptComposer {
             key: "world:imitation-template",
             category: .worldbook,
             title: "本书仿写模板",
-            body: PromptLibrary.render(PromptLibrary.imitationTemplateBlockTemplate, [
+            body: PromptTemplate.render(PromptLibrary.imitationTemplateBlockTemplate, [
                 "仿写模板正文": template,
             ])
         )

@@ -79,22 +79,23 @@ struct ProjectArchiveSection: View {
     @MainActor
     private func prepareExport() {
         guard let project = selectedProject else {
-            store.errorMessage = "书架里还没有书项目"
+            store.feedback.errorMessage = "书架里还没有书项目"
             return
         }
         isPreparingExport = true
-        let session = store.cachedSession(for: project.id)
+        let session = store.sessionRegistry.session(for: project.id)
         let files = store.fileStore
         Task { @MainActor in
             defer { isPreparingExport = false }
             do {
                 await session?.saveNowAndWait()
-                let data = try await Task.detached(priority: .userInitiated) {
-                    try Self.buildProjectArchiveData(project: project, files: files)
-                }.value
+                let data = try await Self.buildProjectArchiveData(
+                    project: project,
+                    files: files
+                )
                 onExportReady(data, Archive.filename(kind: .project))
             } catch {
-                store.errorMessage = error.localizedDescription
+                store.feedback.errorMessage = error.localizedDescription
             }
         }
     }
@@ -102,7 +103,7 @@ struct ProjectArchiveSection: View {
     private nonisolated static func buildProjectArchiveData(
         project: Project,
         files: FileStore
-    ) throws -> Data {
+    ) async throws -> Data {
         let payload = try files.loadVerifiedFullPayload(project.id)
         let backup = Archive.ProjectBackup(project: project, payload: payload)
         return try Archive.makeProjectArchive([backup])
@@ -153,32 +154,30 @@ struct FullArchiveSection: View {
     @MainActor
     private func prepareExport() {
         guard !store.projects.isEmpty else {
-            store.errorMessage = "书架里还没有书项目"
+            store.feedback.errorMessage = "书架里还没有书项目"
             return
         }
         isPreparingExport = true
         let projects = store.projects
-        let sessions = projects.compactMap { store.cachedSession(for: $0.id) }
+        let sessions = projects.compactMap { store.sessionRegistry.session(for: $0.id) }
         let files = store.fileStore
         let settings = store.settings
-        let activeProjectID = store.activeProjectID ?? ""
+        let activeProjectID = store.sessionRegistry.activeProjectID ?? ""
         Task { @MainActor in
             defer { isPreparingExport = false }
             do {
                 for session in sessions {
                     await session.saveNowAndWait()
                 }
-                let data = try await Task.detached(priority: .userInitiated) {
-                    try Self.buildFullArchiveData(
-                        projects: projects,
-                        files: files,
-                        settings: settings,
-                        activeProjectID: activeProjectID
-                    )
-                }.value
+                let data = try await Self.buildFullArchiveData(
+                    projects: projects,
+                    files: files,
+                    settings: settings,
+                    activeProjectID: activeProjectID
+                )
                 onExportReady(data, Archive.filename(kind: .full))
             } catch {
-                store.errorMessage = error.localizedDescription
+                store.feedback.errorMessage = error.localizedDescription
             }
         }
     }
@@ -188,7 +187,7 @@ struct FullArchiveSection: View {
         files: FileStore,
         settings: AppSettings,
         activeProjectID: String
-    ) throws -> Data {
+    ) async throws -> Data {
         let backups = try projects.map { project -> Archive.ProjectBackup in
             Archive.ProjectBackup(
                 project: project,

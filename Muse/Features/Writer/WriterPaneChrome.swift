@@ -123,7 +123,7 @@ extension WriterPane {
     }
 
     private var configuredProviders: [ProviderSetting] {
-        store.settings.providers.filter { store.isProviderConfigured($0) }
+        store.settings.providers.filter { store.credentials.isProviderConfigured($0) }
     }
 
     private func providerModelLabel(_ provider: ProviderSetting) -> String {
@@ -136,7 +136,7 @@ extension WriterPane {
 
     private var modelLabel: String {
         if let provider = store.settings.activeProvider,
-           store.isProviderConfigured(provider) {
+           store.credentials.isProviderConfigured(provider) {
             return providerModelLabel(provider)
         }
         return configuredProviders.isEmpty ? "未配置模型" : "选择模型"
@@ -266,13 +266,13 @@ extension WriterPane {
         let anchor = cursorPlaced ? min(max(cursorOffset, 0), length) : length
         dismissKeyboard()
         session.setContinuationAnchor(anchor)
-        store.toast = "已在光标处放置续写锚"
+        store.feedback.toast = "已在光标处放置续写锚"
     }
 
     private func clearAnchor() {
         dismissKeyboard()
         session.setContinuationAnchor(nil)
-        store.toast = "已恢复从正文末尾续写"
+        store.feedback.toast = "已恢复从正文末尾续写"
     }
 
     var messageActionBinding: Binding<Bool> {

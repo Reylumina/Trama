@@ -349,7 +349,7 @@ extension WriterStreamingHost {
         if cancelled {
             if !produced.isEmpty {
                 session.finishAssistantMessage(messageID, model: model, reasoning: completedReasoning)
-                store.toast = "生成已停止，已收到的部分内容保存在原气泡"
+                store.feedback.toast = "生成已停止，已收到的部分内容保存在原气泡"
             } else {
                 rollbackEmptyMessage(
                     session: session,
@@ -357,7 +357,7 @@ extension WriterStreamingHost {
                     isNewMessage: isNewMessage,
                     fallbackVariant: fallbackVariant
                 )
-                store.toast = "生成已停止"
+                store.feedback.toast = "生成已停止"
             }
             return
         }
@@ -369,7 +369,7 @@ extension WriterStreamingHost {
                 isNewMessage: isNewMessage,
                 fallbackVariant: fallbackVariant
             )
-            store.errorMessage = failure.localizedDescription
+            store.feedback.errorMessage = failure.localizedDescription
             return
         }
 
@@ -381,7 +381,7 @@ extension WriterStreamingHost {
                 isNewMessage: isNewMessage,
                 fallbackVariant: fallbackVariant
             )
-            store.errorMessage = "模型没有返回正文内容，请检查模型是否支持流式输出。"
+            store.feedback.errorMessage = "模型没有返回正文内容，请检查模型是否支持流式输出。"
             return
         }
 

@@ -11,6 +11,22 @@ public enum NarrativeTextUtilities {
     private static let sentenceTerminators: Set<Character> = ["。", "！", "？", "!", "?", "；", ";"]
     private static let trailingClosers: Set<Character> = ["”", "’", "」", "』", "）", ")", "】", "]", "\"", "'"]
 
+    /// 名称归一化：去首尾与内部全部空白、统一小写并折叠常见全半角符号。
+    public static func normalizeName(_ text: String) -> String {
+        var out = ""
+        out.reserveCapacity(text.count)
+        for ch in text.lowercased() {
+            if ch.isWhitespace || ch == "\u{3000}" { continue }
+            switch ch {
+            case "（": out.append("(")
+            case "）": out.append(")")
+            case "－", "—", "–": out.append("-")
+            default: out.append(ch)
+            }
+        }
+        return out
+    }
+
     public static func comparisonKey(_ text: String) -> String {
         text.lowercased().filter {
             !$0.isWhitespace && !comparisonPunctuation.contains($0)

@@ -28,7 +28,7 @@ extension EntityExtractor {
             invalidMessage: "无法解析为设定 JSON 字典"
         )
         guard dto.hasEntitiesKey else {
-            throw DeltaParseError.invalidStructure("缺少 entities 数组字段")
+            throw StructuredOutputParseError.invalidStructure("缺少 entities 数组字段")
         }
 
         let entityResult = applyEntityItems(
@@ -47,12 +47,12 @@ extension EntityExtractor {
         let lookupIndex = EntityResolver.EntityLookupIndex(pages: Array(mergedCatalog.values))
         var newEntityRefs: [String: EntityPage] = [:]
         for page in entityResult.upserts {
-            let nameKey = EntityResolver.normalizeName(page.name)
+            let nameKey = NarrativeTextUtilities.normalizeName(page.name)
             if !nameKey.isEmpty, newEntityRefs[nameKey] == nil {
                 newEntityRefs[nameKey] = page
             }
             for alias in page.aliases where !EntityResolver.isGenericRoleTerm(alias) {
-                let aliasKey = EntityResolver.normalizeName(alias)
+                let aliasKey = NarrativeTextUtilities.normalizeName(alias)
                 if !aliasKey.isEmpty, newEntityRefs[aliasKey] == nil {
                     newEntityRefs[aliasKey] = page
                 }
@@ -108,7 +108,7 @@ extension EntityExtractor {
             invalidMessage: "无法解析为设定 JSON 字典"
         )
         guard dto.hasEntitiesKey else {
-            throw DeltaParseError.invalidStructure("缺少 entities 数组字段")
+            throw StructuredOutputParseError.invalidStructure("缺少 entities 数组字段")
         }
         return applyEntityItems(
             dto.entities,
@@ -247,7 +247,7 @@ extension EntityExtractor {
                 kind: targetKind ?? parseKind(item.kind) ?? .character,
                 aliases: EntityResolver.sanitizedAliases(item.aliases, canonicalName: name),
                 triggerKeywords: item.triggerKeywords.filter {
-                    EntityResolver.normalizeName($0) != EntityResolver.normalizeName(name)
+                    NarrativeTextUtilities.normalizeName($0) != NarrativeTextUtilities.normalizeName(name)
                 },
                 activationMode: item.activationMode == "always" ? .always : .mentioned,
                 identity: item.identity,
@@ -363,7 +363,7 @@ extension EntityExtractor {
             merged.aliases + input.aliases + [input.name],
             canonicalName: merged.name
         )
-        let nextKeywords = EntityResolver.deduplicatedNonEmptyStrings(
+        let nextKeywords = NarrativeTextUtilities.deduplicatedNonEmptyStrings(
             merged.triggerKeywords + input.triggerKeywords
         )
         if input.changed == false,
@@ -398,7 +398,7 @@ extension EntityExtractor {
             )
         }
         if !input.hardBoundaries.isEmpty {
-            merged.hardBoundaries = EntityResolver.deduplicatedNonEmptyStrings(
+            merged.hardBoundaries = NarrativeTextUtilities.deduplicatedNonEmptyStrings(
                 merged.hardBoundaries + input.hardBoundaries
             )
         }
@@ -429,7 +429,7 @@ extension EntityExtractor {
             merged.aliases + input.aliases + [input.name],
             canonicalName: merged.name
         )
-        let nextKeywords = EntityResolver.deduplicatedNonEmptyStrings(
+        let nextKeywords = NarrativeTextUtilities.deduplicatedNonEmptyStrings(
             merged.triggerKeywords + input.triggerKeywords
         )
         let changed = nextAliases != merged.aliases
@@ -516,11 +516,11 @@ extension EntityExtractor {
             maxLength: NarrativeConfig.EntityFieldLimit.identity,
             referenceTexts: []
         )
-        let dedupedSummary = EntityResolver.deduplicateCrossFieldText(
+        let dedupedSummary = NarrativeTextUtilities.deduplicateCrossFieldText(
             primary: input.summary,
             referenceTexts: [cleanIdentity]
         )
-        let cleanSummary = EntityResolver.trimToSentenceBoundary(
+        let cleanSummary = NarrativeTextUtilities.trimToSentenceBoundary(
             dedupedSummary.isEmpty ? input.summary : dedupedSummary,
             maxLength: NarrativeConfig.EntityFieldLimit.summary
         )
@@ -537,12 +537,12 @@ extension EntityExtractor {
             kind: input.kind,
             name: input.name,
             aliases: input.aliases,
-            triggerKeywords: EntityResolver.deduplicatedNonEmptyStrings(input.triggerKeywords),
+            triggerKeywords: NarrativeTextUtilities.deduplicatedNonEmptyStrings(input.triggerKeywords),
             activationMode: input.kind == .lore ? input.activationMode : .mentioned,
             summary: cleanSummary,
             identity: cleanIdentity,
             voiceProfile: cleanVoice,
-            hardBoundaries: EntityResolver.deduplicatedNonEmptyStrings(input.hardBoundaries),
+            hardBoundaries: NarrativeTextUtilities.deduplicatedNonEmptyStrings(input.hardBoundaries),
             updatedAt: now
         )
     }
@@ -577,7 +577,7 @@ extension EntityExtractor {
             name: input.name,
             aliases: input.aliases,
             triggerKeywords: input.triggerKeywords,
-            identity: EntityResolver.trimToSentenceBoundary(
+            identity: NarrativeTextUtilities.trimToSentenceBoundary(
                 incomingIdentity,
                 maxLength: NarrativeConfig.EntityFieldLimit.identity
             ),
@@ -592,16 +592,16 @@ extension EntityExtractor {
         page: EntityPage,
         into refs: inout [String: EntityPage]
     ) {
-        let nameKey = EntityResolver.normalizeName(name)
+        let nameKey = NarrativeTextUtilities.normalizeName(name)
         if !nameKey.isEmpty, refs[nameKey] == nil {
             refs[nameKey] = page
         }
-        let pageNameKey = EntityResolver.normalizeName(page.name)
+        let pageNameKey = NarrativeTextUtilities.normalizeName(page.name)
         if !pageNameKey.isEmpty, refs[pageNameKey] == nil {
             refs[pageNameKey] = page
         }
         for alias in aliases where !EntityResolver.isGenericRoleTerm(alias) {
-            let key = EntityResolver.normalizeName(alias)
+            let key = NarrativeTextUtilities.normalizeName(alias)
             if !key.isEmpty, refs[key] == nil {
                 refs[key] = page
             }
@@ -674,7 +674,7 @@ extension EntityExtractor {
             }
 
             if !item.hardBoundaries.isEmpty {
-                updated.hardBoundaries = EntityResolver.deduplicatedNonEmptyStrings(item.hardBoundaries)
+                updated.hardBoundaries = NarrativeTextUtilities.deduplicatedNonEmptyStrings(item.hardBoundaries)
             }
 
             let changed = updated.identity != baseline.identity
@@ -745,11 +745,11 @@ extension EntityExtractor {
     ) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
-        let deduped = EntityResolver.deduplicateCrossFieldText(
+        let deduped = NarrativeTextUtilities.deduplicateCrossFieldText(
             primary: trimmed,
             referenceTexts: referenceTexts
         )
-        return EntityResolver.trimToSentenceBoundary(deduped, maxLength: maxLength)
+        return NarrativeTextUtilities.trimToSentenceBoundary(deduped, maxLength: maxLength)
     }
 
     private static func isEntityMentionedInGrounding(
@@ -761,12 +761,12 @@ extension EntityExtractor {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && !EntityResolver.isGenericRoleTerm($0) }
         guard !candidates.isEmpty else { return false }
-        let normalizedText = EntityResolver.normalizeName(text)
+        let normalizedText = NarrativeTextUtilities.normalizeName(text)
         return candidates.contains { candidate in
             if text.localizedCaseInsensitiveContains(candidate) {
                 return true
             }
-            let normCandidate = EntityResolver.normalizeName(candidate)
+            let normCandidate = NarrativeTextUtilities.normalizeName(candidate)
             return normCandidate.count >= 2 && normalizedText.contains(normCandidate)
         }
     }
@@ -786,19 +786,4 @@ extension EntityExtractor {
         }
     }
 
-    public static func parseStringArray(_ value: Any?) -> [String] {
-        if let strings = value as? [String] {
-            return EntityResolver.deduplicatedNonEmptyStrings(strings)
-        }
-        if let raw = value as? String {
-            let parts = raw
-                .replacingOccurrences(of: "，", with: "\n")
-                .replacingOccurrences(of: "、", with: "\n")
-                .replacingOccurrences(of: ",", with: "\n")
-                .split(whereSeparator: \.isNewline)
-                .map(String.init)
-            return EntityResolver.deduplicatedNonEmptyStrings(parts)
-        }
-        return []
-    }
 }

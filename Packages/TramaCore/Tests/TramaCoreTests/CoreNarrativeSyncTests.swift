@@ -3,7 +3,7 @@ import CoreNarrativeKit
 import Foundation
 import Testing
 
-@Suite("CoreNarrativeSync")
+@Suite("CoreNarrativeSync", .tags(.narrative))
 struct CoreNarrativeSyncTests {
 
     @Test("短编号与 NEW: 映射、反向别名回填、泛称过滤与带引号引用放行")
@@ -343,5 +343,68 @@ struct CoreNarrativeSyncTests {
         #expect(replayed.entityPages[dup.id] == nil)
         #expect(replayed.entityPages[linHan.id]?.aliases.contains("清寒") == true)
         #expect(replayed.facts(for: linHan.id).contains(where: { $0.attribute == "location" && $0.value == "山门" }))
+    }
+
+    @Test("提示词注册表动态覆盖全部实体类型与事实属性规范键")
+    func promptRegistryCoversEntityKindsAndFactAttributes() {
+        let deltaPrompt = NarrativePromptRegistry.deltaExtractionSystemPrompt
+        let entityPrompt = NarrativePromptRegistry.entityExtractionSystemPrompt(includeFacts: true)
+
+        for kind in EntityKind.allCases {
+            #expect(NarrativePromptRegistry.entityKindPattern.contains(kind.rawValue))
+            #expect(deltaPrompt.contains("`\(kind.rawValue)`"))
+            #expect(entityPrompt.contains("`\(kind.rawValue)`"))
+        }
+
+        let coreKeys: [String] = [
+            FactAttribute.Key.location,
+            FactAttribute.Key.possession,
+            FactAttribute.Key.condition,
+            FactAttribute.Key.goal,
+            FactAttribute.Key.status,
+            FactAttribute.Key.relation,
+            FactAttribute.Key.layout,
+            FactAttribute.Key.atmosphere,
+            FactAttribute.Key.access,
+            FactAttribute.Key.owner,
+            FactAttribute.Key.capability,
+            FactAttribute.Key.cost,
+            FactAttribute.Key.rule,
+            FactAttribute.Key.faction,
+            FactAttribute.Key.history,
+            FactAttribute.Key.exception,
+        ]
+
+        for key in coreKeys {
+            #expect(deltaPrompt.contains("`\(key)`"))
+            #expect(entityPrompt.contains("`\(key)`"))
+            #expect(NarrativePromptRegistry.allCanonicalFactAttributeKeys.contains(key))
+        }
+    }
+
+    @Test("提示词注册表的属性白名单与 FactAttribute 描述表保持一致")
+    func promptRegistryWhitelistMatchesFactAttributeDescriptors() {
+        let descriptorKeys = Set(FactAttribute.descriptors.map(\.key))
+        let registryKeys = Set(NarrativePromptRegistry.allCanonicalFactAttributeKeys)
+        #expect(registryKeys.isSubset(of: descriptorKeys))
+
+        for kind in EntityKind.allCases {
+            let prompt = NarrativePromptRegistry.entityExtractionSystemPrompt(
+                targetKind: kind,
+                includeFacts: true
+            )
+            #expect(prompt.contains(kind.rawValue))
+            #expect(prompt.contains(kind.displayName))
+            for key in NarrativePromptRegistry.canonicalFactAttributeKeys(for: kind) {
+                #expect(prompt.contains("`\(key)`"))
+            }
+        }
+
+        #expect(
+            NarrativePromptRegistry.entityExtractionSystemPrompt()
+                .contains(NarrativePromptRegistry.entityKindDescriptions)
+        )
+        #expect(!NarrativePromptRegistry.plotExtractionSystemPrompt.isEmpty)
+        #expect(!NarrativePromptRegistry.consolidationSystemPrompt.isEmpty)
     }
 }

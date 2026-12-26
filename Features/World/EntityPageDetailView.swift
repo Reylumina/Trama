@@ -71,12 +71,12 @@ struct EntityPageDetailView: View {
                 "删除档案「\(page?.name ?? "")」？",
                 isPresented: $showingDeleteConfirm
             ) {
-                session.deleteEntityPage(id: entityID)
-                store.toast = "已删除档案"
+                session.narrative.deleteEntityPage(id: entityID)
+                store.feedback.toast = "已删除档案"
                 dismiss()
             }
-            .task(id: session.narrativeRevision) {
-                _ = session.ensureNarrativeState()
+            .task(id: session.narrative.revision) {
+                _ = session.narrative.ensureState()
                 reloadSnapshot()
             }
             .narrativeErrorAlert($errorMessage)
@@ -111,7 +111,7 @@ struct EntityPageDetailView: View {
     }
 
     private func reloadSnapshot() {
-        guard let state = session.narrativeState?.currentState(),
+        guard let state = session.narrative.state?.currentState(),
               let resolved = state.entityPages[entityID] else {
             page = nil
             facts = []
@@ -296,7 +296,7 @@ struct EntityPageDetailView: View {
                     .padding(.vertical, Theme.Spacing.xs)
 
                 CopyFeedbackButton(title: "复制 Markdown", text: markdown) {
-                    store.toast = "已复制设定文本"
+                    store.feedback.toast = "已复制设定文本"
                 }
             }
         }
@@ -341,7 +341,7 @@ struct EntityPageDetailView: View {
         let attr = newFactAttribute.trimmingCharacters(in: .whitespacesAndNewlines)
         let val = newFactValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !attr.isEmpty, !val.isEmpty else { return }
-        let headID = session.narrativeState?.storyGraph.headNodeID ?? "root"
+        let headID = session.narrative.state?.storyGraph.headNodeID ?? "root"
         let event = WorldFactEvent(
             entityID: entityID,
             attribute: attr,
@@ -350,18 +350,18 @@ struct EntityPageDetailView: View {
             authority: .authorDirective
         )
         do {
-            _ = try session.commitNarrativeDelta(
+            _ = try session.narrative.commitDelta(
                 PlotNodeDelta(factEvents: [event]),
                 summary: "添加档案事实：\(attr)"
             )
-            store.toast = "已添加事实"
+            store.feedback.toast = "已添加事实"
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
     private func retractFact(_ fact: WorldFactEvent) {
-        let headID = session.narrativeState?.storyGraph.headNodeID ?? "root"
+        let headID = session.narrative.state?.storyGraph.headNodeID ?? "root"
         let event = WorldFactEvent(
             entityID: entityID,
             attribute: fact.attribute,
@@ -372,11 +372,11 @@ struct EntityPageDetailView: View {
             isRetracted: true
         )
         do {
-            _ = try session.commitNarrativeDelta(
+            _ = try session.narrative.commitDelta(
                 PlotNodeDelta(factEvents: [event]),
                 summary: "删除档案事实：\(fact.attribute)"
             )
-            store.toast = "已删除事实"
+            store.feedback.toast = "已删除事实"
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -388,11 +388,11 @@ struct EntityPageDetailView: View {
             allowLockedEntityOverwrite: true
         )
         do {
-            _ = try session.commitNarrativeDelta(
+            _ = try session.narrative.commitDelta(
                 delta,
                 summary: summary
             )
-            store.toast = "已确认"
+            store.feedback.toast = "已确认"
         } catch {
             errorMessage = error.localizedDescription
         }

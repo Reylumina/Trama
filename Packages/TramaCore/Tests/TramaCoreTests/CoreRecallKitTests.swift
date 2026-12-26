@@ -1,14 +1,18 @@
 import CoreModelKit
 import CoreRecallKit
+import CoreTextKit
 import Foundation
 import Testing
 
-@Suite("CoreRecallKitTests")
+@Suite("CoreRecallKitTests", .tags(.recall))
 struct CoreRecallKitTests {
 
     @Test("中文分词与停用词过滤")
     func chineseTokenization() {
-        let tokens = ManuscriptTokenizer.tokenize("请帮我回顾前文里沈青拿着青铜灯的细节")
+        let tokens = CJKTokenizerCore.tokenize(
+            "请帮我回顾前文里沈青拿着青铜灯的细节",
+            stopTokens: ManuscriptTokenizer.stopTokens
+        )
         #expect(tokens.contains("沈青") || tokens.contains("青铜灯") || tokens.contains("青铜"))
         #expect(!tokens.contains("请"))
         #expect(!tokens.contains("前文"))

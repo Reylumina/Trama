@@ -90,7 +90,7 @@ struct StyleLintCardView: View {
         .sensoryFeedback(.success, trigger: hapticTrigger) { _, _ in
             store.settings.hapticsEnabled
         }
-        .task(id: session.narrativeRevision) {
+        .task(id: session.narrative.revision) {
             loadLatestReport()
         }
         .task(id: runTrigger) {
@@ -191,11 +191,11 @@ struct StyleLintCardView: View {
     private func openRewrite(for span: TextSpanAnchor) {
         let ns = session.manuscript as NSString
         guard ns.length > 0 else {
-            store.toast = "当前正文为空"
+            store.feedback.toast = "当前正文为空"
             return
         }
         guard let found = findMatchRange(for: span, in: ns) else {
-            store.toast = "未在最新正文中找到该片段，建议重新检查"
+            store.feedback.toast = "未在最新正文中找到该片段，建议重新检查"
             return
         }
         let paragraphRange = trimmedParagraphRange(for: found, in: ns)
@@ -239,7 +239,7 @@ struct StyleLintCardView: View {
     }
 
     private func loadLatestReport() {
-        let workspace = session.ensureNarrativeState()
+        let workspace = session.narrative.ensureState()
         report = workspace.latestStyleLint
     }
 
@@ -259,17 +259,15 @@ struct StyleLintCardView: View {
             thresholds: activeThresholds
         )
 
-        let generated = await Task.detached(priority: .userInitiated) {
-            Self.lintTail(context)
-        }.value
+        let generated = await Self.lintTail(context)
 
         guard let generated else { return }
-        var workspace = session.ensureNarrativeState()
+        var workspace = session.narrative.ensureState()
         workspace.latestStyleLint = generated
-        session.noteNarrativeStateUpdated(workspace)
+        session.narrative.noteUpdated(workspace)
         report = generated
         hapticTrigger &+= 1
-        store.showToast(generated.flaggedSpans.isEmpty
+        store.feedback.showToast(generated.flaggedSpans.isEmpty
             ? "行文顺畅自然，未见明显套路表达"
             : "标出 \(generated.flaggedSpans.count) 处可润色表达")
     }
@@ -285,7 +283,7 @@ struct StyleLintCardView: View {
         let thresholds: StyleLintThresholds
     }
 
-    private nonisolated static func lintTail(_ context: TailLintContext) -> StyleLintReport? {
+    private nonisolated static func lintTail(_ context: TailLintContext) async -> StyleLintReport? {
         guard context.canReadByPage,
               context.pageCount > 0,
               let lastPage = context.fileStore.loadBodyPage(context.projectID, index: context.pageCount - 1) else {

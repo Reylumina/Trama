@@ -9,8 +9,8 @@ struct WriterMaterialsSheet: View {
     let session: ProjectSession
 
     private var liveState: NarrativeSnapshot? {
-        _ = session.narrativeRevision
-        return session.narrativeState?.currentState()
+        _ = session.narrative.revision
+        return session.narrative.state?.currentState()
     }
 
     private var entityCount: Int {
@@ -18,8 +18,8 @@ struct WriterMaterialsSheet: View {
     }
 
     private var plotNodeCount: Int {
-        _ = session.narrativeRevision
-        return session.narrativeState?.storyGraph.nodes.count ?? 0
+        _ = session.narrative.revision
+        return session.narrative.state?.storyGraph.nodes.count ?? 0
     }
 
     private var activeThreadCount: Int {
@@ -44,7 +44,7 @@ struct WriterMaterialsSheet: View {
                 }
             }
             .task {
-                _ = session.ensureNarrativeState()
+                _ = session.narrative.ensureState()
             }
         }
     }
@@ -77,7 +77,7 @@ struct WriterMaterialsSheet: View {
     }
 
     private var promptMaterialsSection: some View {
-        let activeStyleTemplate = session.styleTemplate
+        let activeStyleTemplate = session.narrative.styleTemplate
         return Section {
             materialLink(
                 title: "仿写模板",

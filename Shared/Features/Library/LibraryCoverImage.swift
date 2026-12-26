@@ -90,16 +90,14 @@ struct LibraryCoverImage: View {
         }
 
         image = nil
-        let decoded = await Task.detached(priority: .utility) {
-            LibraryCoverImage.decodeThumbnail(raw: raw, key: key)
-        }.value
+        let decoded = await LibraryCoverImage.decodeThumbnail(raw: raw, key: key)
 
         guard !Task.isCancelled else { return }
         image = decoded
     }
 
     /// 在后台将 Base64 解码为 240×320 缩略图；解码失败返回 nil 并降级显示书脊占位。
-    private nonisolated static func decodeThumbnail(raw: String, key: String) -> UIImage? {
+    private nonisolated static func decodeThumbnail(raw: String, key: String) async -> UIImage? {
         if let cached = CoverThumbnailCache.shared.image(for: key) {
             return cached
         }

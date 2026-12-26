@@ -245,7 +245,7 @@ enum ContextOrchestrator {
         var seenKeys = Set<String>()
         let candidates = workspace.preservedStyle.exemplars
             + settings.corpusLibraries
-                .filter { $0.enabled && $0.projectID == nil }
+                .filter(\.enabled)
                 .flatMap(\.entries)
         for entry in candidates {
             let trimmedText = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -316,7 +316,7 @@ enum ContextOrchestrator {
         if continuationAnchor != nil, !tailSlice.causalPrefix.isEmpty {
             let anchorTail = PromptComposer.codePointTail(tailSlice.causalPrefix, limit: 200)
             sections.append(
-                PromptLibrary.render(PromptLibrary.continuationAnchorTemplate, ["锚点文本": anchorTail])
+                PromptTemplate.render(PromptLibrary.continuationAnchorTemplate, ["锚点文本": anchorTail])
             )
         }
         return sections

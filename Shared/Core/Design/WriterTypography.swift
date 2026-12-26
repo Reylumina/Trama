@@ -2,7 +2,7 @@
 //
 // 集中管理正文与气泡排版换算，确保流式视图与静态气泡具有一致的高度与行距。
 
-import os
+import Foundation
 import SwiftUI
 import UIKit
 
@@ -14,44 +14,60 @@ enum WriterTypography {
         let alpha: CGFloat
     }
 
-    private struct AttributedDocCacheKey: Hashable, Sendable {
+    private final class AttributedDocCacheKey: NSObject, @unchecked Sendable {
         let text: String
         let fontSize: CGFloat
         let lineHeight: Double
         let alignsLastLine: Bool
         let lightColor: ColorSignature
         let darkColor: ColorSignature
-    }
 
-    private struct AttributedDocCache: @unchecked Sendable {
-        private let limit = 64
-        private var entries: [AttributedDocCacheKey: NSAttributedString] = [:]
-        private var order: [AttributedDocCacheKey] = []
-
-        mutating func value(for key: AttributedDocCacheKey) -> NSAttributedString? {
-            guard let cached = entries[key] else { return nil }
-            if order.last != key {
-                order.removeAll { $0 == key }
-                order.append(key)
-            }
-            return cached
+        init(
+            text: String,
+            fontSize: CGFloat,
+            lineHeight: Double,
+            alignsLastLine: Bool,
+            lightColor: ColorSignature,
+            darkColor: ColorSignature
+        ) {
+            self.text = text
+            self.fontSize = fontSize
+            self.lineHeight = lineHeight
+            self.alignsLastLine = alignsLastLine
+            self.lightColor = lightColor
+            self.darkColor = darkColor
+            super.init()
         }
 
-        mutating func insert(_ value: NSAttributedString, for key: AttributedDocCacheKey) {
-            if entries[key] != nil {
-                order.removeAll { $0 == key }
-            } else if order.count >= limit, let oldest = order.first {
-                order.removeFirst()
-                entries.removeValue(forKey: oldest)
-            }
-            entries[key] = value
-            order.append(key)
+        override func isEqual(_ object: Any?) -> Bool {
+            guard let other = object as? AttributedDocCacheKey else { return false }
+            return text == other.text
+                && fontSize == other.fontSize
+                && lineHeight == other.lineHeight
+                && alignsLastLine == other.alignsLastLine
+                && lightColor == other.lightColor
+                && darkColor == other.darkColor
+        }
+
+        override var hash: Int {
+            var hasher = Hasher()
+            hasher.combine(text)
+            hasher.combine(fontSize)
+            hasher.combine(lineHeight)
+            hasher.combine(alignsLastLine)
+            hasher.combine(lightColor)
+            hasher.combine(darkColor)
+            return hasher.finalize()
         }
     }
 
     private static let lightTraits = UITraitCollection(userInterfaceStyle: .light)
     private static let darkTraits = UITraitCollection(userInterfaceStyle: .dark)
-    private static let documentCache = OSAllocatedUnfairLock(initialState: AttributedDocCache())
+    private static let documentCache: NSCache<AttributedDocCacheKey, NSAttributedString> = {
+        let cache = NSCache<AttributedDocCacheKey, NSAttributedString>()
+        cache.countLimit = 64
+        return cache
+    }()
     /// 正文行高倍数。流式气泡、正文编辑器、阅读页默认 1.3。
     static let lineHeight: Double = 1.3
 
@@ -159,8 +175,7 @@ enum WriterTypography {
             alignsLastLine: alignsLastLine,
             foregroundColor: foregroundColor
         )
-        if let cacheKey,
-           let cached = documentCache.withLock({ $0.value(for: cacheKey) }) {
+        if let cacheKey, let cached = documentCache.object(forKey: cacheKey) {
             return cached
         }
 
@@ -172,7 +187,7 @@ enum WriterTypography {
             foregroundColor: foregroundColor
         )
         if let cacheKey {
-            documentCache.withLock { $0.insert(result, for: cacheKey) }
+            documentCache.setObject(result, forKey: cacheKey)
         }
         return result
     }

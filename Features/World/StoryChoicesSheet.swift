@@ -133,7 +133,7 @@ struct StoryChoicesSheet: View {
     }
 
     private func resolvedEntityName(_ entityID: String) -> String {
-        session.narrativeState?.entityPages[entityID]?.name ?? entityID
+        session.narrative.state?.entityPages[entityID]?.name ?? entityID
     }
 
     private func formattedInstruction(_ choice: StoryChoice) -> String {

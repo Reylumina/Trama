@@ -222,20 +222,25 @@ enum TextFileCodec {
     }
 
     @MainActor
-    static func loadPlainExport(session: ProjectSession, files: FileStore) async -> String {
-        await loadExport(session: session, files: files, format: .plainText)
-    }
-
-    @MainActor
-    static func loadExport(
-        session: ProjectSession,
+    static func loadExport<S: WindowedManuscriptSession>(
+        session: S,
         files: FileStore,
         format: BodyExportFormat
     ) async -> String {
         let projectID = session.project.id
         let loadedText = session.canReadByPage ? nil : session.manuscript
         return await Task.detached(priority: .userInitiated) {
-            let raw = loadedText ?? files.loadBody(projectID)?.text ?? ""
+            let raw: String
+            if let loadedText {
+                raw = loadedText
+            } else {
+                switch files.loadBodyResult(projectID) {
+                case .loaded(let body):
+                    raw = body.text
+                case .missing, .corrupted, .keyUnavailable:
+                    raw = ""
+                }
+            }
             return switch format {
             case .markdown: normalizeNewlines(raw)
             case .plainText: plainTextForExport(from: raw)

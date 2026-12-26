@@ -3,7 +3,7 @@ import CoreModelKit
 import Foundation
 import Testing
 
-@Suite("CoreContextKit")
+@Suite("CoreContextKit", .tags(.context))
 struct CoreContextKitTests {
 
     @Test(
@@ -15,11 +15,21 @@ struct CoreContextKitTests {
     }
 
     @Test(
-        "TokenEstimator 返回已知与未知模型的默认上下文窗口",
-        arguments: [("deepseek-flash", 1_000_000), ("unknown-model", 64_000)]
+        "ModelContextCatalog 返回现役模型与未知模型的本地兜底上下文窗口",
+        arguments: [
+            ("deepseek-flash", 1_000_000),
+            ("gpt-6.3-astra", 1_000_000),
+            ("claude-opus-5-6", 1_000_000),
+            ("gemini-4-neon", 1_000_000),
+            ("qwen4-max", 1_000_000),
+            ("glm-5.4", 1_000_000),
+            ("kimi-k3.1-pro", 1_000_000),
+            ("minimax-m4", 1_000_000),
+            ("unknown-model", 128_000),
+        ]
     )
     func tokenEstimatorContextWindow(model: String, expected: Int) {
-        #expect(TokenEstimator.contextWindow(for: model) == expected)
+        #expect(ModelContextCatalog.contextWindow(for: model) == expected)
     }
 
     @Test func tokenEstimatorScalarsAndSlices() {
@@ -62,9 +72,18 @@ struct CoreContextKitTests {
         let plan = try PromptBudget.make(
             inputBudgetTokens: 32_768,
             reservedOutputTokens: 30_000,
-            model: "deepseek-flash"
+            model: "deepseek-flash",
+            contextWindowOverride: 64_000
         )
         #expect(plan.effectiveInputBudget == 32_768)
+
+        let followModel = try PromptBudget.make(
+            inputBudgetTokens: 0,
+            reservedOutputTokens: 30_000,
+            model: "deepseek-flash",
+            contextWindowOverride: 1_000_000
+        )
+        #expect(followModel.effectiveInputBudget == 1_000_000 - 30_000 - 1_024)
 
         #expect(throws: (any Error).self) {
             try PromptBudget.make(
@@ -136,5 +155,86 @@ struct CoreContextKitTests {
         let restored = ReFoldManager.restoreTurns(stepRange: "0-1", from: history)
         #expect(restored.contains("第0轮："))
         #expect(restored.contains("回复0："))
+
+        let horizon = ReFoldManager.adaptiveHorizonTokens(effectiveInputBudget: 100_000)
+        #expect(ReFoldManager.maxHistoryHorizonTokens == 64_000)
+        #expect(horizon == 64_000)
+        #expect(ReFoldManager.adaptiveHorizonTokens(effectiveInputBudget: 24_000) == 24_000)
+        #expect(ReFoldManager.lowWaterTokens(for: horizon) == 41_600)
+
+        let alignedHistory: [LLMMessage] = [
+            .user("第零轮：" + String(repeating: "雨夜码头旧事。", count: 35)),
+            .assistant("第零轮回复：" + String(repeating: "码头风声未歇。", count: 35)),
+            .toolResult(callID: "tc_0", content: "工具返回：" + String(repeating: "旧账册记录。", count: 35)),
+            .user("第一轮：" + String(repeating: "查验旧船契。", count: 35)),
+            .assistant("第一轮回复：" + String(repeating: "核对签押。", count: 35)),
+            .toolResult(callID: "tc_1", content: "工具返回：" + String(repeating: "签押无误。", count: 35)),
+            .user("最近一轮：继续追问。" + String(repeating: "灯火未熄。", count: 35)),
+            .assistant("最近回复：暂不回应。" + String(repeating: "雨声渐急。", count: 35)),
+            .user("保留一。"),
+            .assistant("保留一回复。"),
+            .user("保留二。"),
+            .assistant("保留二回复。"),
+        ]
+        let aligned = ReFoldManager.apply(
+            history: alignedHistory,
+            boundary: ReFoldBoundary(boundaryTurnIndex: 0, stride: 4),
+            effectiveInputBudget: 1_024,
+            allowRestoreTool: false
+        )
+        #expect(aligned.updatedBoundary.boundaryTurnIndex == 6)
+        #expect(aligned.foldedTurnCount == 6)
+        #expect(aligned.messages.count > 1)
+        #expect(aligned.messages[1].role == .user)
+        #expect(aligned.messages[1].content.hasPrefix("最近一轮"))
+    }
+
+    @Test("ReFold 禁用恢复工具时跨折叠边界不得留下悬空工具存根")
+    func reFoldNoDanglingToolStub() {
+        let duplicateOutput = "第 12 页：" + String(repeating: "旧码头账册记录盐引去向。", count: 14)
+        let history: [LLMMessage] = [
+            .user("第零轮：" + String(repeating: "旧日船契。", count: 60)),
+            .assistant("第一轮：" + String(repeating: "码头往事。", count: 60)),
+            .toolResult(callID: "tc_old", content: duplicateOutput),
+            .user("第二轮：" + String(repeating: "核对账册。", count: 8)),
+            .assistant("第二轮回复：" + String(repeating: "查验细节。", count: 8)),
+            .toolResult(callID: "tc_new", content: duplicateOutput),
+            .user("最近第一轮。"),
+            .assistant("最近回复一。"),
+            .user("最近第二轮。"),
+            .assistant("最近回复二。"),
+            .user("最近第三轮。"),
+            .assistant("最近回复三。"),
+        ]
+        let plan = ReFoldManager.apply(
+            history: history,
+            boundary: ReFoldBoundary(boundaryTurnIndex: 0, stride: 3),
+            effectiveInputBudget: 1_024,
+            allowRestoreTool: false
+        )
+        let joined = plan.messages.map(\.content).joined(separator: "\n")
+        #expect(plan.updatedBoundary.boundaryTurnIndex >= 3)
+        #expect(plan.deduplicatedToolCount == 0)
+        #expect(plan.deduplicatedToolCount == 0 && plan.updatedBoundary.deduplicatedStubs.isEmpty)
+        #expect(!joined.contains("重复工具结果"))
+        #expect(!joined.contains("step:2"))
+        #expect(joined.contains("旧码头账册记录盐引去向"))
+    }
+
+    @Test("WorldDigest 按 token 预算切段并保留准确的全文码点范围")
+    func worldDigestChunkRanges() {
+        let line = "第一卷 雨夜\n她把伞收起来，走进书店。\n\n"
+        let source = String(repeating: line, count: 12)
+        let chunks = WorldDigest.chunks(of: source, tokenBudget: 24, overlapTokens: 6)
+        #expect(chunks.count > 1)
+        let scalars = Array(source.unicodeScalars)
+        for chunk in chunks {
+            #expect(chunk.startCodePoint >= 0 && chunk.endCodePoint <= scalars.count)
+            #expect(chunk.startCodePoint < chunk.endCodePoint)
+            let slice = String(String.UnicodeScalarView(scalars[chunk.startCodePoint..<chunk.endCodePoint]))
+            #expect(slice == chunk.text)
+        }
+        #expect(chunks.first?.startCodePoint == 0)
+        #expect(chunks.last?.endCodePoint == scalars.count)
     }
 }

@@ -589,3 +589,5 @@ final class ProjectSession: WindowedManuscriptSession {
         return FileStore.pageRanges(source).map { ns.substring(with: $0) }
     }
 }
+
+extension ProjectSession: ManagedProjectSession {}

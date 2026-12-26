@@ -1,5 +1,9 @@
 import Foundation
 
+enum ArchiveLimits {
+    static let maxBytesText = "300 MiB"
+}
+
 /// 存档层错误定义，供导入失败时在界面展示具体原因。
 enum ArchiveError: LocalizedError {
     case emptyOrDamaged
@@ -24,15 +28,15 @@ enum ArchiveError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .emptyOrDamaged:
-            "文件为空、损坏或超过 \(Archive.maxBytesText)"
+            "文件为空、损坏或超过 \(ArchiveLimits.maxBytesText)"
         case .fileTooLarge(let isFull):
             isFull
-                ? "全量备份文件超过 \(Archive.maxBytesText)"
-                : "书项目存档文件超过 \(Archive.maxBytesText)"
+                ? "全量备份文件超过 \(ArchiveLimits.maxBytesText)"
+                : "书项目存档文件超过 \(ArchiveLimits.maxBytesText)"
         case .notAnArchive(let isFull):
             isFull ? "不是有效的全量备份文件" : "不是有效的备份文件"
         case .unsupportedFormat:
-            AppRuntimeIdentity.unsupportedArchiveMessage
+            StorageRuntime.config.unsupportedArchiveMessage
         case .unsupportedCompression:
             "备份压缩格式无效"
         case .corrupted(let isFull):

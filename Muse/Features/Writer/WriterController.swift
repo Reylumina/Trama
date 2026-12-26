@@ -52,8 +52,6 @@ final class WriterController: WriterStreamingHost {
 
     /// 准备阶段的 Task；点停止或切页时取消。
     @ObservationIgnored var prepareTask: Task<Void, Never>?
-    /// 后台组装任务句柄；取消操作显式触发该句柄以防止旧任务并发运行。
-    @ObservationIgnored private var prepareAssemblyTask: Task<PreparedAssembly, Error>?
     /// 每次开始准备 +1。旧任务晚一步收尾时靠它认出自己已经过期，
     /// 不去改新一轮的 `isPreparing` / `prepareTask`。
     @ObservationIgnored var prepareGeneration = 0
@@ -67,10 +65,10 @@ final class WriterController: WriterStreamingHost {
     /// 预算不足时挂起的发送，供 `WriterControllerCore` 维护。
     var suspended: SuspendedSend?
 
-    /// 取消后台组装任务句柄，供共享的 `stop()` 调用。
+    /// 取消后台组装任务，供共享的 `stop()` 调用。
     func cancelPrepareAssembly() {
-        prepareAssemblyTask?.cancel()
-        prepareAssemblyTask = nil
+        prepareTask?.cancel()
+        prepareTask = nil
     }
 
     // MARK: - 内部状态
@@ -130,7 +128,7 @@ final class WriterController: WriterStreamingHost {
         guard !isGenerating, !isPreparing else { return }
         guard let index = session.payload.messages.firstIndex(where: { $0.id == messageID }),
               session.payload.messages[index].role == .assistant else {
-            store.toast = "该助手消息已不存在"
+            store.feedback.toast = "该助手消息已不存在"
             return
         }
         session.clearInterrupted(messageID)
@@ -223,7 +221,7 @@ final class WriterController: WriterStreamingHost {
             )
             return true
         } catch {
-            store.errorMessage = error.localizedDescription
+            store.feedback.errorMessage = error.localizedDescription
             return false
         }
     }
@@ -243,28 +241,21 @@ final class WriterController: WriterStreamingHost {
         prepareGeneration &+= 1
         let generation = prepareGeneration
         prepareTask?.cancel()
-        prepareAssemblyTask?.cancel()
         // 提示词组装与分页正文拼装都在后台线程执行，不阻塞主线程或破坏分页窗口。
-        let assembly = Task.detached(priority: .userInitiated) { () throws -> PreparedAssembly in
-            var localSnapshot = snapshot
-            if resolution.needsFullInBackground {
-                let pages = ProjectSession.loadManuscriptPages(
-                    projectID: projectID,
-                    canReadByPage: resolution.canReadByPage,
-                    bodyPageCount: resolution.bodyPageCount,
-                    fileStore: fileStore,
-                    fallbackManuscript: nil
-                )
-                localSnapshot.manuscript = pages.joined()
-            }
-            let retryResult: MusePromptRetryResult = isRetry
-                ? try MusePromptBuilder.retryAfterTrimming(localSnapshot)
-                : .prepared(try MusePromptBuilder.prepareCancellable(localSnapshot))
-            return PreparedAssembly(retryResult: retryResult)
-        }
-        prepareAssemblyTask = assembly
         prepareTask = Task { @MainActor [weak self] in
-            let outcome = await assembly.result
+            let outcome: Result<PreparedAssembly, Error>
+            do {
+                let assembly = try await Self.prepareAssembly(
+                    snapshot: snapshot,
+                    resolution: resolution,
+                    isRetry: isRetry,
+                    projectID: projectID,
+                    fileStore: fileStore
+                )
+                outcome = .success(assembly)
+            } catch {
+                outcome = .failure(error)
+            }
             self?.applyAssemblyOutcome(
                 outcome,
                 generation: generation,
@@ -273,6 +264,30 @@ final class WriterController: WriterStreamingHost {
                 store: store
             )
         }
+    }
+
+    private nonisolated static func prepareAssembly(
+        snapshot: MusePromptSnapshot,
+        resolution: InlineManuscriptResolution,
+        isRetry: Bool,
+        projectID: String,
+        fileStore: FileStore
+    ) async throws -> PreparedAssembly {
+        var localSnapshot = snapshot
+        if resolution.needsFullInBackground {
+            let pages = ProjectSession.loadManuscriptPages(
+                projectID: projectID,
+                canReadByPage: resolution.canReadByPage,
+                bodyPageCount: resolution.bodyPageCount,
+                fileStore: fileStore,
+                fallbackManuscript: nil
+            )
+            localSnapshot.manuscript = pages.joined()
+        }
+        let retryResult: MusePromptRetryResult = isRetry
+            ? try MusePromptBuilder.retryAfterTrimming(localSnapshot)
+            : .prepared(try MusePromptBuilder.prepareCancellable(localSnapshot))
+        return PreparedAssembly(retryResult: retryResult)
     }
 
     private func applyAssemblyOutcome(
@@ -284,7 +299,6 @@ final class WriterController: WriterStreamingHost {
     ) {
         // 忽略过期批次或已取消的准备回调，防止状态竞争。
         guard prepareGeneration == generation else { return }
-        prepareAssemblyTask = nil
         isPreparing = false
         prepareTask = nil
         guard !Task.isCancelled else { return }
@@ -297,7 +311,7 @@ final class WriterController: WriterStreamingHost {
                 userMessageID: preparation.userMessageID,
                 session: session
             )
-            store.errorMessage = error.localizedDescription
+            store.feedback.errorMessage = error.localizedDescription
         case .success(let preparedAssembly):
             finishPreparation(
                 preparedAssembly.retryResult,
@@ -448,7 +462,7 @@ final class WriterController: WriterStreamingHost {
             guard let index = session.payload.messages.firstIndex(where: {
                 $0.id == messageID
             }), session.payload.messages[index].role == .assistant else {
-                store.toast = "该助手消息已不存在"
+                store.feedback.toast = "该助手消息已不存在"
                 return
             }
             // 新版本是空的并被选中，后面的 appendDelta 会写进它。

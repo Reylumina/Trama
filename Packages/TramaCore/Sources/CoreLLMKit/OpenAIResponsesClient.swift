@@ -106,8 +106,22 @@ public struct OpenAIResponsesClient: LLMWireCodec {
             body.tool_choice = ResponsesToolChoice(type: "function", name: choiceName)
         }
         body.parallel_tool_calls = request.parallelToolCalls
+        if let format = request.responseFormat {
+            body.text = ResponsesTextConfig(format: encodeResponseFormat(format))
+        }
 
         return LLMWireJSON.encode(body)
+    }
+
+    private static func encodeResponseFormat(_ format: LLMResponseFormat) -> ResponsesTextFormat {
+        switch format {
+        case .text:
+            return ResponsesTextFormat(type: "text")
+        case .jsonObject:
+            return ResponsesTextFormat(type: "json_object")
+        case .jsonSchema(let name, let schema, let strict):
+            return ResponsesTextFormat(type: "json_schema", name: name, schema: schema, strict: strict)
+        }
     }
 
     private static func encodeInputItems(from messages: [LLMMessage]) -> [ResponsesInputItem] {
@@ -464,6 +478,18 @@ public struct OpenAIResponsesClient: LLMWireCodec {
         var tools: [ResponsesTool]? = nil
         var tool_choice: ResponsesToolChoice? = nil
         var parallel_tool_calls: Bool? = nil
+        var text: ResponsesTextConfig? = nil
+    }
+
+    private struct ResponsesTextConfig: Encodable {
+        var format: ResponsesTextFormat
+    }
+
+    private struct ResponsesTextFormat: Encodable {
+        var type: String
+        var name: String? = nil
+        var schema: JSONValue? = nil
+        var strict: Bool? = nil
     }
 
     private struct ResponsesReasoning: Encodable {

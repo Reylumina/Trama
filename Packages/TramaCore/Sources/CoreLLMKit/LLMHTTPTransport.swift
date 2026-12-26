@@ -13,7 +13,36 @@ public protocol LLMHTTPExecutor: Sendable {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)
     func bytes(
         for request: URLRequest
-    ) async throws -> (AsyncThrowingStream<UInt8, Error>, HTTPURLResponse)
+    ) async throws -> (AsyncThrowingStream<Data, Error>, HTTPURLResponse)
+}
+
+/// 纯同步字节行解码器：按 LF 分行并剥离行尾可选 CR，跨 chunk 保留未完成行与 UTF-8 字节。
+public struct ByteLineDecoder: Sendable {
+    private var lineBuffer: [UInt8] = []
+
+    public init() {}
+
+    public mutating func push(_ chunk: Data) -> [String] {
+        var lines: [String] = []
+        for byte in chunk {
+            if byte == 0x0A {
+                if lineBuffer.last == 0x0D { lineBuffer.removeLast() }
+                lines.append(String(decoding: lineBuffer, as: UTF8.self))
+                lineBuffer.removeAll(keepingCapacity: true)
+            } else {
+                lineBuffer.append(byte)
+            }
+        }
+        return lines
+    }
+
+    public mutating func finish() -> String? {
+        guard !lineBuffer.isEmpty else { return nil }
+        if lineBuffer.last == 0x0D { lineBuffer.removeLast() }
+        let line = String(decoding: lineBuffer, as: UTF8.self)
+        lineBuffer.removeAll(keepingCapacity: true)
+        return line
+    }
 }
 
 /// 各协议非流式响应解码后的统一载荷，由通用传输客户端完成用量统计、截断与空响应判定。
@@ -104,7 +133,7 @@ private struct UnconfiguredLLMHTTPExecutor: LLMHTTPExecutor {
 
     func bytes(
         for request: URLRequest
-    ) async throws -> (AsyncThrowingStream<UInt8, Error>, HTTPURLResponse) {
+    ) async throws -> (AsyncThrowingStream<Data, Error>, HTTPURLResponse) {
         throw LLMError.decoding("未注册 LLMHTTPExecutor")
     }
 }
@@ -232,7 +261,7 @@ public enum LLMHTTPTransport {
     public static func openBytes(
         _ urlRequest: URLRequest,
         executor: (any LLMHTTPExecutor)? = nil
-    ) async throws -> AsyncThrowingStream<UInt8, Error> {
+    ) async throws -> AsyncThrowingStream<Data, Error> {
         let activeExecutor = executor ?? currentExecutor
         let (bytes, http) = try await activeExecutor.bytes(for: urlRequest)
         guard (200..<300).contains(http.statusCode) else {
@@ -245,52 +274,16 @@ public enum LLMHTTPTransport {
     /// 非 2xx 错误体读取上限（16 KB，按 UTF-8 字节计数），防止异常响应占满内存。
     public static let errorDrainLimitBytes = 16_384
 
-    public static func drain(_ bytes: AsyncThrowingStream<UInt8, Error>) async throws -> String {
+    public static func drain(_ bytes: AsyncThrowingStream<Data, Error>) async throws -> String {
         var buffer = Data()
-        for try await byte in bytes {
-            buffer.append(byte)
+        for try await chunk in bytes {
+            buffer.append(chunk)
             if buffer.count >= errorDrainLimitBytes { break }
         }
         if buffer.count > errorDrainLimitBytes {
             buffer = Data(buffer.prefix(errorDrainLimitBytes))
         }
         return String(decoding: buffer, as: UTF8.self)
-    }
-
-    /// 按 LF 分隔读取 UTF-8 文本行（移除行尾可选 CR）。
-    public static func lines(
-        from bytes: AsyncThrowingStream<UInt8, Error>
-    ) -> AsyncThrowingStream<String, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                var lineBuffer: [UInt8] = []
-                do {
-                    for try await byte in bytes {
-                        if byte == 0x0A {
-                            if lineBuffer.last == 0x0D {
-                                lineBuffer.removeLast()
-                            }
-                            continuation.yield(String(decoding: lineBuffer, as: UTF8.self))
-                            lineBuffer.removeAll(keepingCapacity: true)
-                        } else {
-                            lineBuffer.append(byte)
-                        }
-                    }
-                    if !lineBuffer.isEmpty {
-                        if lineBuffer.last == 0x0D {
-                            lineBuffer.removeLast()
-                        }
-                        continuation.yield(String(decoding: lineBuffer, as: UTF8.self))
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in
-                task.cancel()
-            }
-        }
     }
 
     /// W3C SSE 帧：支持 `event:`、多行 `data:` 合并与空行分帧。
@@ -421,7 +414,7 @@ public enum LLMHTTPTransport {
         return markers.contains { lower.contains($0) }
     }
 
-    static func isUnsupportedReasoning(status: Int, body: String) -> Bool {
+    public static func isUnsupportedReasoning(status: Int, body: String) -> Bool {
         guard (400..<500).contains(status) else { return false }
         let lower = body.lowercased()
         let mandatoryPhrases = [
@@ -505,13 +498,14 @@ public struct LLMTransportClient<Codec: LLMWireCodec>: LLMClient {
     }
 
     private func consumeStream(
-        _ bytes: AsyncThrowingStream<UInt8, Error>,
+        _ bytes: AsyncThrowingStream<Data, Error>,
         request: LLMRequest,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) async throws {
         var collector = LLMStreamCollector()
         var state = codec.makeStreamState()
         var parser = LLMHTTPTransport.SSEFrameParser()
+        var decoder = ByteLineDecoder()
 
         defer {
             collector.reportUsageIfNeeded(
@@ -522,17 +516,29 @@ public struct LLMTransportClient<Codec: LLMWireCodec>: LLMClient {
             )
         }
 
-        for try await line in LLMHTTPTransport.lines(from: bytes) {
+        streamLoop: for try await chunk in bytes {
             try Task.checkCancellation()
-            collector.recordRawLine(line)
-            guard let frame = parser.consume(line) else { continue }
-            try handle(
-                frame,
+            for line in decoder.push(chunk) {
+                if try consumeLine(
+                    line,
+                    parser: &parser,
+                    collector: &collector,
+                    state: &state,
+                    continuation: continuation
+                ) {
+                    break streamLoop
+                }
+            }
+        }
+
+        if !collector.sawDone, let trailingLine = decoder.finish() {
+            _ = try consumeLine(
+                trailingLine,
+                parser: &parser,
                 collector: &collector,
                 state: &state,
                 continuation: continuation
             )
-            if collector.sawDone { break }
         }
 
         if !collector.sawDone, let frame = parser.finish() {
@@ -551,6 +557,25 @@ public struct LLMTransportClient<Codec: LLMWireCodec>: LLMClient {
             emptyDetailFallback: codec.emptyResponseDetail,
             failOnTruncatedReason: request.failOnLength ? "length" : nil
         )
+    }
+
+    /// 消费一行 SSE 文本，返回是否已收到 `[DONE]` 结束标记。
+    private func consumeLine(
+        _ line: String,
+        parser: inout LLMHTTPTransport.SSEFrameParser,
+        collector: inout LLMStreamCollector,
+        state: inout Codec.StreamState,
+        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
+    ) throws -> Bool {
+        collector.recordRawLine(line)
+        guard let frame = parser.consume(line) else { return false }
+        try handle(
+            frame,
+            collector: &collector,
+            state: &state,
+            continuation: continuation
+        )
+        return collector.sawDone
     }
 
     private func handle(

@@ -175,7 +175,7 @@ struct WorldPane: View {
     private var auditRefreshKey: AuditRefreshKey {
         AuditRefreshKey(
             projectID: session.project.id,
-            narrativeRevision: session.narrativeRevision,
+            narrativeRevision: session.narrative.revision,
             auditRefreshTrigger: auditRefreshTrigger
         )
     }
@@ -262,7 +262,7 @@ struct WorldPane: View {
     private var rulesMoreMenu: some View {
         Menu {
             Button("提炼文风", systemImage: "wand.and.stars") {
-                let hasTemplate = !session.styleTemplate
+                let hasTemplate = !session.narrative.styleTemplate
                     .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 startStyleDistillation(refreshTemplate: hasTemplate)
             }
@@ -408,14 +408,14 @@ struct WorldPane: View {
             await work()
             self.worldTask = nil
             if let value = token.value {
-                self.store.finishWorldTask(
+                self.store.sessionRegistry.finishWorldTask(
                     for: self.session.project.id,
                     token: value
                 )
             }
         }
         worldTask = task
-        token.value = store.registerWorldTask(task, for: session.project.id)
+        token.value = store.sessionRegistry.registerWorldTask(task, for: session.project.id)
     }
 
     private func startWorldTask(
@@ -462,7 +462,7 @@ struct WorldPane: View {
             kind: .syncingManuscript(progressText: initialText),
             cancelled: "已暂停同步，下次可从断点继续。"
         ) {
-            let result = try await ManuscriptSyncEngine.syncManuscript(
+            let result = try await NarrativeSyncPipeline.syncManuscript(
                 session: self.session,
                 store: self.store,
                 rescanFromStart: rescanFromStart,
@@ -494,9 +494,9 @@ struct WorldPane: View {
                 lastRawResponse = raw
                 message += "\n\n原始响应片段：\n" + JSONExtract.snippet(raw, limit: 240)
             }
-            store.errorMessage = message
+            store.feedback.errorMessage = message
         } else {
-            store.errorMessage = error.localizedDescription
+            store.feedback.errorMessage = error.localizedDescription
         }
     }
 }

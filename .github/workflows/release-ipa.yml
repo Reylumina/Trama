@@ -7,12 +7,12 @@ on:
       target:
         description: App target to package
         required: true
-        default: all
+        default: trama
         type: choice
         options:
-          - all
           - trama
           - muse
+          - all
 
 permissions:
   contents: read

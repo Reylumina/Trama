@@ -1,5 +1,6 @@
 // 文风页：管理仿写模板（含文风数据、预览与编辑）与跨书写作基准。
 
+import CoreNarrativeKit
 import Foundation
 import SwiftUI
 import UIKit
@@ -28,20 +29,34 @@ private enum StyleFingerprintLoader {
         let pageCount = session.bodyPageCount
         let fallbackManuscript = (canReadByPage && pageCount > 0) ? nil : session.manuscript
 
-        return await Task.detached(priority: .utility) {
-            let pages = ProjectSession.loadManuscriptPages(
-                projectID: projectID,
-                canReadByPage: canReadByPage,
-                bodyPageCount: pageCount,
-                fileStore: fileStore,
-                fallbackManuscript: fallbackManuscript
-            )
-            let combined = pages.suffix(6).joined(separator: "\n")
-            guard !combined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return nil
-            }
-            return StyleDistiller.analyzeFingerprint(combined)
-        }.value
+        return await Self.loadFingerprint(
+            projectID: projectID,
+            canReadByPage: canReadByPage,
+            pageCount: pageCount,
+            fileStore: fileStore,
+            fallbackManuscript: fallbackManuscript
+        )
+    }
+
+    private nonisolated static func loadFingerprint(
+        projectID: String,
+        canReadByPage: Bool,
+        pageCount: Int,
+        fileStore: FileStore,
+        fallbackManuscript: String?
+    ) async -> StyleDistiller.LinguisticFingerprint? {
+        let pages = ProjectSession.loadManuscriptPages(
+            projectID: projectID,
+            canReadByPage: canReadByPage,
+            bodyPageCount: pageCount,
+            fileStore: fileStore,
+            fallbackManuscript: fallbackManuscript
+        )
+        let combined = pages.suffix(6).joined(separator: "\n")
+        guard !combined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        return StyleDistiller.analyzeFingerprint(combined)
     }
 }
 
@@ -105,7 +120,7 @@ struct WorldStyleView: View {
     @State private var fingerprint: StyleDistiller.LinguisticFingerprint?
 
     private var trimmedTemplate: String {
-        session.styleTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
+        session.narrative.styleTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var hasManuscriptContent: Bool {
@@ -242,7 +257,7 @@ struct StyleTemplateDetailView: View {
     @State private var fingerprint: StyleDistiller.LinguisticFingerprint?
 
     private var template: String {
-        session.styleTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
+        session.narrative.styleTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var body: some View {
@@ -303,7 +318,7 @@ struct StyleTemplateDetailView: View {
                     .padding(.vertical, Theme.Spacing.xs)
 
                 CopyFeedbackButton(title: "复制模板文本", text: template) {
-                    store.toast = "已复制仿写模板"
+                    store.feedback.toast = "已复制仿写模板"
                 }
             }
         } header: {
@@ -362,7 +377,7 @@ private struct StyleTemplateEditorPage: View {
 
     init(session: ProjectSession) {
         self.session = session
-        let initial = session.styleTemplate
+        let initial = session.narrative.styleTemplate
         _draft = State(initialValue: initial)
         _baseline = State(initialValue: initial)
     }
@@ -386,7 +401,7 @@ private struct StyleTemplateEditorPage: View {
                 }
             }
         }
-        .onChange(of: session.styleTemplate) { _, newValue in
+        .onChange(of: session.narrative.styleTemplate) { _, newValue in
             guard StyleTemplateDraftSync.decision(draft: draft, baseline: baseline) == .adoptExternal else {
                 return
             }
@@ -400,7 +415,7 @@ private struct StyleTemplateEditorPage: View {
 
     private func commitDraft() {
         guard draft != baseline else { return }
-        session.updateStyleTemplate(draft)
+        session.narrative.updateStyleTemplate(draft)
         baseline = draft
     }
 }

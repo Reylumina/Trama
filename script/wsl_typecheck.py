@@ -21,7 +21,18 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WSL_DISTRO = os.environ.get("TRAMA_WSL_DISTRO", "Ubuntu")
-WSL_REPO = "/mnt/c/Projects/Trama"
+
+
+def _to_wsl_path(path: pathlib.Path) -> str:
+    resolved = path.resolve()
+    if resolved.drive:
+        drive = resolved.drive.rstrip(":").lower()
+        rest = resolved.as_posix().split(":", 1)[1].lstrip("/")
+        return f"/mnt/{drive}/{rest}"
+    return resolved.as_posix()
+
+
+WSL_REPO = _to_wsl_path(ROOT)
 SCRATCH_ROOT = "/tmp/trama-wsl-check"
 
 STUB_MODULES: dict[str, str] = {
@@ -265,14 +276,22 @@ struct PlotTimelineLayout {
 }
 
 enum MarkdownDocumentView {
-    enum Block: Equatable {
-        case heading(id: Int, level: Int, text: String)
-        case divider(id: Int)
-        case quote(id: Int, lines: [String])
-        case bullet(id: Int, text: String)
-        case numbered(id: Int, marker: String, text: String)
+    enum Block: Identifiable, Equatable, Sendable {
+        case heading(id: Int, level: Int, content: AttributedString)
+        case bullet(id: Int, content: AttributedString)
+        case numbered(id: Int, marker: String, content: AttributedString)
+        case quote(id: Int, paragraphs: [AttributedString])
         case codeBlock(id: Int, code: String)
-        case paragraph(id: Int, text: String)
+        case divider(id: Int)
+        case paragraph(id: Int, content: AttributedString)
+
+        var id: Int {
+            switch self {
+            case .heading(let id, _, _), .bullet(let id, _), .numbered(let id, _, _),
+                 .quote(let id, _), .codeBlock(let id, _), .divider(let id), .paragraph(let id, _):
+                return id
+            }
+        }
     }
     static func parseBlocks(from text: String) -> [Block] { [] }
 }
@@ -481,7 +500,7 @@ def build_check_script(run_tests: bool, targets: list[str]) -> str:
         )
         arg_str = " ".join(f"'{a}'" for a in compile_args)
         lines.append(
-            f"swiftc -typecheck -DDEBUG -module-name {module_name} "
+            f"swiftc -typecheck -DDEBUG -swift-version 6 -module-name {module_name} "
             f"-I \"$BIN_DIR/Modules\" "
             f"-I \"$BIN_DIR\" "
             f"-I {SCRATCH_ROOT}/stubs "

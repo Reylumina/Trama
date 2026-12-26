@@ -120,6 +120,9 @@ public struct OpenAICompatibleClient: LLMWireCodec {
             body.stream_options = StreamOptions(include_usage: true)
         }
         applyThinkingConfig(to: &body, request: request, resolved: resolved)
+        if let format = request.responseFormat {
+            body.response_format = encodeResponseFormat(format)
+        }
 
         let mappedTools: [ChatTool] = (request.tools ?? []).compactMap { tool in
             guard let parameters = JSONValue.parse(tool.parametersJSON) else { return nil }
@@ -143,6 +146,20 @@ public struct OpenAICompatibleClient: LLMWireCodec {
             body.parallel_tool_calls = request.parallelToolCalls
         }
         return LLMWireJSON.encode(body)
+    }
+
+    private static func encodeResponseFormat(_ format: LLMResponseFormat) -> ChatResponseFormat {
+        switch format {
+        case .text:
+            return ChatResponseFormat(type: "text")
+        case .jsonObject:
+            return ChatResponseFormat(type: "json_object")
+        case .jsonSchema(let name, let schema, let strict):
+            return ChatResponseFormat(
+                type: "json_schema",
+                json_schema: ChatResponseFormatSchema(name: name, schema: schema, strict: strict)
+            )
+        }
     }
 
     private static func encodeMessage(
@@ -421,18 +438,6 @@ public struct OpenAICompatibleClient: LLMWireCodec {
     // MARK: - 4xx 判定与辅助
 
     public func shouldRetryWithoutThinking(status: Int, body: String) -> Bool {
-        Self.isUnsupportedReasoning(status: status, body: body)
-    }
-
-    public static func isUnsupportedStreamOptions(status: Int, body: String) -> Bool {
-        LLMHTTPTransport.isUnsupportedStreamOptions(status: status, body: body)
-    }
-
-    public static func isUnsupportedTools(status: Int, body: String) -> Bool {
-        LLMHTTPTransport.isUnsupportedTools(status: status, body: body)
-    }
-
-    public static func isUnsupportedReasoning(status: Int, body: String) -> Bool {
         LLMHTTPTransport.isUnsupportedReasoning(status: status, body: body)
     }
 
@@ -476,10 +481,22 @@ public struct OpenAICompatibleClient: LLMWireCodec {
         var tools: [ChatTool]? = nil
         var tool_choice: ChatToolChoice? = nil
         var parallel_tool_calls: Bool? = nil
+        var response_format: ChatResponseFormat? = nil
         var reasoning_effort: String? = nil
         var reasoning: ChatReasoning? = nil
         var thinking: ChatThinking? = nil
         var enable_thinking: Bool? = nil
+    }
+
+    private struct ChatResponseFormat: Encodable {
+        var type: String
+        var json_schema: ChatResponseFormatSchema? = nil
+    }
+
+    private struct ChatResponseFormatSchema: Encodable {
+        var name: String
+        var schema: JSONValue
+        var strict: Bool
     }
 
     private struct StreamOptions: Encodable {

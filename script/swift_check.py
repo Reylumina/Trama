@@ -184,6 +184,10 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         regex=re.compile(r"\bUserDefaults\.standard\b"),
         label="direct UserDefaults.standard in Core",
         source_prefixes=CORE_PREFIXES,
+        exclude_files=frozenset({
+            "Shared/Core/Store/PreferencesStore.swift",
+            "../Shared/Core/Store/PreferencesStore.swift",
+        }),
     ),
     PatternRule(
         rule_id="ui-calls-sync-parser",

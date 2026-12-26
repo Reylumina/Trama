@@ -1,4 +1,5 @@
 import Foundation
+import CoreTextKit
 import CoreNarrativeKit
 
 /// 提示词集成管理器里的「技能」条目。
@@ -28,7 +29,7 @@ struct Skill: Identifiable, Codable, Hashable {
         guard enabled,
               !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
-        return PromptLibrary.render(PromptLibrary.skillBlockTemplate, [
+        return PromptTemplate.render(PromptLibrary.skillBlockTemplate, [
             "技能名": name,
             "技能内容": renderedContent(hasGlobalPreset: false),
         ])

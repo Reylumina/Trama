@@ -55,7 +55,7 @@ public enum ManuscriptIndex {
                 separatedBy: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
             ) {
                 let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if lower.count >= 2 && lower.count <= 6 && !stopTokens.contains(lower) {
+                if lower.count >= 2 && lower.count <= 6 && !CJKTokenizerCore.baseStopTokens.contains(lower) {
                     weighted.append(BM25FEngine.QueryTerm(token: lower, weight: Config.instructionQueryWeight))
                 }
             }
@@ -73,7 +73,7 @@ public enum ManuscriptIndex {
             }
             for term in explicitTerms {
                 let lower = term.lowercased()
-                if !stopTokens.contains(lower) {
+                if !CJKTokenizerCore.baseStopTokens.contains(lower) {
                     weighted.append(BM25FEngine.QueryTerm(token: lower, weight: explicitWeight))
                 }
             }
@@ -545,9 +545,10 @@ public enum ManuscriptIndex {
             )
         }
 
-        let hits = BM25FEngine.rank(
+        let hits = BM25FEngine.InvertedIndex(
             documents: documents,
-            fieldSpecs: windowFieldSpecs,
+            fieldSpecs: windowFieldSpecs
+        ).search(
             queryTerms: weightedQuery,
             k1: Config.bm25K1,
             minScore: Config.minScoreThreshold,

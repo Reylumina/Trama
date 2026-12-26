@@ -251,7 +251,7 @@ extension SelfCheck {
             > 第二行引用
             - 无序条目
             1. 第一项
-            2、第二项
+            2. 第二项
             ```
             let x = 1
             ```
@@ -260,14 +260,34 @@ extension SelfCheck {
             let mdBlocks = MarkdownDocumentView.parseBlocks(from: mdSample)
             try expect(
                 mdBlocks.count == 8
-                    && mdBlocks[0] == .heading(id: 0, level: 1, text: "标题")
+                    && {
+                        if case .heading(0, 1, let c) = mdBlocks[0] { return String(c.characters) == "标题" }
+                        return false
+                    }()
                     && mdBlocks[1] == .divider(id: 1)
-                    && mdBlocks[2] == .quote(id: 2, lines: ["第一行引用", "第二行引用"])
-                    && mdBlocks[3] == .bullet(id: 4, text: "无序条目")
-                    && mdBlocks[4] == .numbered(id: 5, marker: "1.", text: "第一项")
-                    && mdBlocks[5] == .numbered(id: 6, marker: "2、", text: "第二项")
-                    && mdBlocks[6] == .codeBlock(id: 7, code: "let x = 1")
-                    && mdBlocks[7] == .paragraph(id: 10, text: "普通正文段落。"),
+                    && {
+                        if case .quote(2, let ps) = mdBlocks[2] {
+                            return ps.map { String($0.characters) }.joined(separator: "\n").contains("第一行引用")
+                        }
+                        return false
+                    }()
+                    && {
+                        if case .bullet(3, let c) = mdBlocks[3] { return String(c.characters) == "无序条目" }
+                        return false
+                    }()
+                    && {
+                        if case .numbered(4, "1.", let c) = mdBlocks[4] { return String(c.characters) == "第一项" }
+                        return false
+                    }()
+                    && {
+                        if case .numbered(5, "2.", let c) = mdBlocks[5] { return String(c.characters) == "第二项" }
+                        return false
+                    }()
+                    && mdBlocks[6] == .codeBlock(id: 6, code: "let x = 1")
+                    && {
+                        if case .paragraph(7, let c) = mdBlocks[7] { return String(c.characters) == "普通正文段落。" }
+                        return false
+                    }(),
                 "MarkdownDocumentView.parseBlocks 应完整识别标题、分隔线、引用块、代码块、无序与有序列表及段落"
             )
 
@@ -478,7 +498,7 @@ extension SelfCheck {
                 indexedUTF16Length: 120
             )
             var checkSettings = AppSettings()
-            checkSettings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-chat")]
+            checkSettings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-flash")]
             checkSettings.activeProviderID = checkSettings.providers[0].id
             let composedWithPrefetch = ContextOrchestrator.compose(
                 workspace: ws,
@@ -641,7 +661,7 @@ extension SelfCheck {
             )
 
             // 1. 删除实体后默认 syncWorldChangesIntoNarrativeState 不得复活旧人物；清空仿写模板应同步清空工作区。
-            var ws = session.ensureNarrativeState()
+            var ws = session.narrative.ensureState()
             ws.applyLedgerDelta(
                 PlotNodeDelta(
                     entityPageUpserts: [EntityPage(id: "c_lin", kind: .character, name: "林昭", identity: "新人物")]
@@ -663,10 +683,10 @@ extension SelfCheck {
                 foldedStepNotes: [0: "[已折叠步骤 #0]", 2: "[已折叠步骤 #2]"],
                 deduplicatedStubs: [1: "step:0"]
             )
-            session.noteNarrativeStateUpdated(ws)
+            session.narrative.noteUpdated(ws)
 
-            session.updateStyleTemplate("")
-            let afterDefaultSync = session.ensureNarrativeState()
+            session.narrative.updateStyleTemplate("")
+            let afterDefaultSync = session.narrative.ensureState()
             try expect(
                 afterDefaultSync.currentState().entityPages["c_ghost"] == nil
                     && afterDefaultSync.preservedStyle.styleTemplate.isEmpty,
@@ -698,7 +718,7 @@ extension SelfCheck {
             )
 
             _ = session.withdraw(from: "m2")
-            let invalidatedBoundary = session.ensureNarrativeState().reFoldBoundary
+            let invalidatedBoundary = session.narrative.ensureState().reFoldBoundary
             try expect(
                 invalidatedBoundary.boundaryTurnIndex == 0
                     && invalidatedBoundary.foldedStepNotes.isEmpty
@@ -707,7 +727,7 @@ extension SelfCheck {
             )
 
             // 3. 语境感知改写提示词应带上前/下文衔接、规则、在场角色与仿写模板。
-            var rewriteWS = session.ensureNarrativeState()
+            var rewriteWS = session.narrative.ensureState()
             rewriteWS.preservedStyle = StyleDistillation(styleTemplate: "短句动作流")
             let fullManuscript = "雾港夜雨敲着码头石阶，林昭攥紧掌心半枚残令。\n\n他在街角停步回头。\n\n对面楼上沈清秋正冷眼看着。"
             let targetText = "他在街角停步回头。"

@@ -15,40 +15,48 @@ public struct RemoteThinkingSpec: Codable, Equatable, Sendable {
 }
 
 /// 运行时模型能力缓存：持久化 `/models` 接口返回的思考能力（线程安全）。
-public final class ModelThinkingCache: @unchecked Sendable {
+public final class ModelThinkingCache: Sendable {
     public static let shared = ModelThinkingCache()
 
-    private struct RuntimeConfig: Sendable {
-        var fileName: String = "model_thinking_specs.json"
-        var queueLabel: String = "trama.model-thinking-cache.io"
-    }
+    private static let configuredFileName = LockedState<String>(
+        initialState: "model_thinking_specs.json"
+    )
 
-    private static let runtimeConfig = LockedState(initialState: RuntimeConfig())
-
+    /// `queueLabel` 保留应用层既有配置签名；落盘改由后台 `Task` 串行排空，不再创建专用串行队列。
     public static func configure(fileName: String, queueLabel: String) {
-        runtimeConfig.withLock {
-            $0.fileName = fileName
-            $0.queueLabel = queueLabel
-        }
+        _ = queueLabel
+        configuredFileName.withLock { $0 = fileName }
     }
 
-    private let ioQueue: DispatchQueue
+    private struct PersistedSnapshot: Codable, Equatable, Sendable {
+        var specs: [String: RemoteThinkingSpec]
+        var contextWindows: [String: Int]
+    }
+
+    private struct State: Sendable {
+        var specs: [String: RemoteThinkingSpec]
+        var contextWindows: [String: Int]
+        var pendingSnapshot: PersistedSnapshot?
+        var isPersisting = false
+    }
+
     private let fileURL: URL
-    private let specMap: LockedState<[String: RemoteThinkingSpec]>
+    private let state: LockedState<State>
 
     public init(fileURL: URL? = nil) {
-        let config = Self.runtimeConfig.withLock { $0 }
-        self.ioQueue = DispatchQueue(label: config.queueLabel, qos: .utility)
-        let resolvedURL = fileURL ?? Self.defaultFileURL(fileName: config.fileName)
-        let loaded: [String: RemoteThinkingSpec]
+        let fileName = Self.configuredFileName.withLock { $0 }
+        let resolvedURL = fileURL ?? Self.defaultFileURL(fileName: fileName)
+        let loaded: PersistedSnapshot
         if let data = try? Data(contentsOf: resolvedURL),
-           let saved = try? JSONDecoder().decode([String: RemoteThinkingSpec].self, from: data) {
+           let saved = try? JSONDecoder().decode(PersistedSnapshot.self, from: data) {
             loaded = saved
         } else {
-            loaded = [:]
+            loaded = PersistedSnapshot(specs: [:], contextWindows: [:])
         }
         self.fileURL = resolvedURL
-        self.specMap = LockedState(initialState: loaded)
+        self.state = LockedState(
+            initialState: State(specs: loaded.specs, contextWindows: loaded.contextWindows)
+        )
     }
 
     public func record(providerID: String, model: String, spec: RemoteThinkingSpec) {
@@ -58,42 +66,73 @@ public final class ModelThinkingCache: @unchecked Sendable {
     public func recordBatch(
         providerID: String,
         specs: [String: RemoteThinkingSpec],
+        contextWindows: [String: Int] = [:],
         replaceProvider: Bool = true
     ) {
         let prefix = "\(providerID)|"
-        specMap.withLock { map in
+        var shouldStartPersist = false
+        state.withLock { state in
             var changed = false
             if replaceProvider {
-                let previousCount = map.count
-                map = map.filter { !$0.key.hasPrefix(prefix) }
-                if map.count != previousCount {
+                let previousSpecCount = state.specs.count
+                state.specs = state.specs.filter { !$0.key.hasPrefix(prefix) }
+                if state.specs.count != previousSpecCount {
+                    changed = true
+                }
+                let previousWindowCount = state.contextWindows.count
+                state.contextWindows = state.contextWindows.filter { !$0.key.hasPrefix(prefix) }
+                if state.contextWindows.count != previousWindowCount {
                     changed = true
                 }
             }
             for (model, spec) in specs {
                 let key = Self.cacheKey(providerID: providerID, model: model)
-                if map[key] != spec {
-                    map[key] = spec
+                if state.specs[key] != spec {
+                    state.specs[key] = spec
+                    changed = true
+                }
+            }
+            for (model, window) in contextWindows where window >= 1024 {
+                let key = Self.cacheKey(providerID: providerID, model: model)
+                if state.contextWindows[key] != window {
+                    state.contextWindows[key] = window
                     changed = true
                 }
             }
             if changed {
-                enqueuePersist(map)
+                state.pendingSnapshot = PersistedSnapshot(
+                    specs: state.specs,
+                    contextWindows: state.contextWindows
+                )
+                if !state.isPersisting {
+                    state.isPersisting = true
+                    shouldStartPersist = true
+                }
             }
+        }
+        if shouldStartPersist {
+            drainPendingSnapshots()
         }
     }
 
     public func hasCachedSpecs(providerID: String) -> Bool {
         let prefix = "\(providerID)|"
-        return specMap.withLock { map in
-            map.keys.contains { $0.hasPrefix(prefix) }
+        return state.withLock { state in
+            state.specs.keys.contains { $0.hasPrefix(prefix) }
         }
     }
 
     public func spec(providerID: String, model: String) -> RemoteThinkingSpec? {
         let key = Self.cacheKey(providerID: providerID, model: model)
-        return specMap.withLock { map in
-            map[key]
+        return state.withLock { state in
+            state.specs[key]
+        }
+    }
+
+    public func contextWindow(providerID: String, model: String) -> Int? {
+        let key = Self.cacheKey(providerID: providerID, model: model)
+        return state.withLock { state in
+            state.contextWindows[key]
         }
     }
 
@@ -103,15 +142,31 @@ public final class ModelThinkingCache: @unchecked Sendable {
         return directory.appendingPathComponent(fileName)
     }
 
-    /// 持锁按状态变更顺序派发后台串行写盘；快照已拷贝，实际写盘不持有 `specMap` 锁。
-    private func enqueuePersist(_ snapshot: [String: RemoteThinkingSpec]) {
-        let url = fileURL
-        ioQueue.async {
-            guard let encoded = try? JSONEncoder().encode(snapshot) else { return }
-            let directory = url.deletingLastPathComponent()
-            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try? encoded.write(to: url, options: .atomic)
+    /// 后台任务串行排空最新快照；同一时刻仅存在一个排空循环，写盘期间不持有状态锁。
+    private func drainPendingSnapshots() {
+        Task.detached(priority: .utility) { [self] in
+            while let snapshot = takePendingSnapshot() {
+                Self.write(snapshot, to: fileURL)
+            }
         }
+    }
+
+    private func takePendingSnapshot() -> PersistedSnapshot? {
+        state.withLock { state in
+            guard let snapshot = state.pendingSnapshot else {
+                state.isPersisting = false
+                return nil
+            }
+            state.pendingSnapshot = nil
+            return snapshot
+        }
+    }
+
+    private static func write(_ snapshot: PersistedSnapshot, to url: URL) {
+        guard let encoded = try? JSONEncoder().encode(snapshot) else { return }
+        let directory = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? encoded.write(to: url, options: .atomic)
     }
 
     private static func cacheKey(providerID: String, model: String) -> String {
@@ -131,15 +186,28 @@ public enum RemoteModelMetadataExtractor {
         var levels: Set<ThinkingLevel> = []
     }
 
-    public static func parseOpenAIStyleModels(from data: Data, providerID: String) throws -> [String] {
+    public static func parseOpenAIStyleModels(
+        from data: Data,
+        providerID: String,
+        cache: ModelThinkingCache = .shared
+    ) throws -> [String] {
         guard let root = try? JSONDecoder().decode(JSONValue.self, from: data),
               let list = root["data"]?.arrayValue else {
             throw LLMError.decoding("模型列表结构不符合预期")
         }
-        return extractList(list, idTransform: { $0["id"]?.stringValue }, providerID: providerID)
+        return extractList(
+            list,
+            idTransform: { $0["id"]?.stringValue },
+            providerID: providerID,
+            cache: cache
+        )
     }
 
-    public static func parseGeminiModels(from data: Data, providerID: String) throws -> [String] {
+    public static func parseGeminiModels(
+        from data: Data,
+        providerID: String,
+        cache: ModelThinkingCache = .shared
+    ) throws -> [String] {
         guard let root = try? JSONDecoder().decode(JSONValue.self, from: data),
               let list = root["models"]?.arrayValue else {
             throw LLMError.decoding("模型列表结构不符合预期")
@@ -150,30 +218,55 @@ public enum RemoteModelMetadataExtractor {
                 guard let name = item["name"]?.stringValue else { return nil }
                 return name.hasPrefix("models/") ? String(name.dropFirst("models/".count)) : name
             },
-            providerID: providerID
+            providerID: providerID,
+            cache: cache
         )
     }
 
     private static func extractList(
         _ items: [JSONValue],
         idTransform: (JSONValue) -> String?,
-        providerID: String
+        providerID: String,
+        cache: ModelThinkingCache
     ) -> [String] {
         var seen = Set<String>()
         var ids: [String] = []
         var specs: [String: RemoteThinkingSpec] = [:]
+        var contextWindows: [String: Int] = [:]
         for item in items {
             guard let raw = idTransform(item)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !raw.isEmpty else { continue }
             if let spec = extractSpec(from: item) {
                 specs[raw] = spec
             }
+            if let window = extractContextWindow(from: item) {
+                contextWindows[raw] = window
+            }
             if seen.insert(raw).inserted {
                 ids.append(raw)
             }
         }
-        ModelThinkingCache.shared.recordBatch(providerID: providerID, specs: specs)
+        cache.recordBatch(
+            providerID: providerID,
+            specs: specs,
+            contextWindows: contextWindows
+        )
         return ids.sorted()
+    }
+
+    /// 从上游 `/models` 单条模型记录中提取上下文窗口长度（token）。
+    public static func extractContextWindow(from item: JSONValue) -> Int? {
+        let candidates: [Int?] = [
+            item["context_length"]?.intValue,
+            item["context_window"]?.intValue,
+            item["max_context_length"]?.intValue,
+            item["max_input_tokens"]?.intValue,
+            item["inputTokenLimit"]?.intValue,
+            item["input_token_limit"]?.intValue,
+            item["top_provider"]?["context_length"]?.intValue,
+            item["capabilities"]?["context_window"]?.intValue,
+        ]
+        return candidates.compactMap { $0 }.first { $0 >= 1024 }
     }
 
     public static func extractSpec(from item: JSONValue) -> RemoteThinkingSpec? {

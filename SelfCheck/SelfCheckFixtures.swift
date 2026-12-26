@@ -20,7 +20,7 @@ extension SelfCheck {
     /// 构造默认单渠道测试设置，可按需通过闭包微调。
     static func makeSettings(
         kind: ProviderKind = .deepseek,
-        model: String = "deepseek-chat",
+        model: String = "deepseek-flash",
         preset: OpenAICompatiblePreset = .custom,
         configure: ((inout AppSettings) -> Void)? = nil
     ) -> AppSettings {

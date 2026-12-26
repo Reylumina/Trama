@@ -1,7 +1,7 @@
 // 全局写作基准：管理跨书通用的技能、全局预设与去 AI 味规则。
 //
-// 列表仅提供入口与开关；详细内容推入二级页面编辑，
-// 预览调用 `PromptIntegration`，与实际发送内容保持一致。
+// 列表提供入口、开关与恢复默认；详细内容推入子页面编辑，
+// 预览与实际发送共用同一份提示词块装配。
 
 import SwiftUI
 
@@ -18,7 +18,7 @@ struct PromptManagerPane: View {
         case edit(Skill)
     }
 
-    init(store: AppStore) {
+    init(store: AppStore, session: ProjectSession? = nil) {
         self.store = store
     }
 
@@ -27,12 +27,13 @@ struct PromptManagerPane: View {
     }
 
     private var previewBlocks: [PromptBlock] {
-        PromptIntegration.blocks(
-            projectID: "",
-            globalPreset: store.settings.globalPreset,
-            skills: skills,
-            aiFlavorRules: store.settings.aiFlavorRules
-        )
+        var assembly = PromptAssembly()
+        assembly.globalPreset = store.settings.globalPreset
+        assembly.skills = skills
+            .filter { $0.enabled && !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map { PromptAssembly.Skill(id: $0.id, name: $0.name, content: $0.content) }
+        assembly.aiFlavorRules = store.settings.aiFlavorRules
+        return PromptComposer.writingBlocks(assembly)
     }
 
     var body: some View {
@@ -193,7 +194,7 @@ struct PromptManagerPane: View {
 
             Button("恢复默认") {
                 store.updateSettings { $0.aiFlavorRules = AppSettings.defaultAIFlavorRules }
-                store.toast = "已恢复默认规则"
+                store.feedback.toast = "已恢复默认规则"
             }
         } header: {
             AppSectionHeader(title: "预设与规则")
@@ -252,7 +253,7 @@ struct PromptManagerPane: View {
 
     private func delete(_ skill: Skill) {
         store.updateSettings { $0.skills.removeAll { $0.id == skill.id } }
-        store.toast = "已删除技能"
+        store.feedback.toast = "已删除技能"
     }
 
     private var deleteAlertTitle: String {

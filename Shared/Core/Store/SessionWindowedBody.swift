@@ -14,8 +14,10 @@ struct WindowedEditorState {
 /// 窗口正文编辑引擎的宿主契约：提供分页元数据、正文载荷与持久化入口。
 @MainActor
 protocol WindowedManuscriptSession: AnyObject {
+    associatedtype Payload: StorableProjectPayload
+
     var project: Project { get set }
-    var payload: ProjectPayload { get set }
+    var payload: Payload { get set }
     var store: FileStore { get }
     var isReadOnly: Bool { get set }
     var manuscriptRevision: Int { get set }

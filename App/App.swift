@@ -16,6 +16,16 @@ struct TramaApp: App {
     }()
 
     init() {
+        StorageRuntime.configure(
+            StorageRuntimeConfig(
+                keychainAPIKeyService: AppRuntimeIdentity.keychainAPIKeyService,
+                keychainPayloadService: AppRuntimeIdentity.keychainPayloadService,
+                payloadCipherMagic: AppRuntimeIdentity.payloadCipherMagic,
+                storageDirectoryName: AppRuntimeIdentity.storageDirectoryName,
+                unsupportedArchiveMessage: AppRuntimeIdentity.unsupportedArchiveMessage,
+                exportBackupDataLabel: AppRuntimeIdentity.exportBackupDataLabel
+            )
+        )
         LLMHTTPTransport.register(URLSessionLLMHTTPExecutor.shared)
         ProviderSession.register(UserDefaultsProviderSessionStore.shared)
         ProviderSession.configure(keyBuilder: AppStorageKey.providerSessionID)

@@ -8,24 +8,7 @@ import Foundation
 extension SelfCheck {
     @MainActor
     static func runWorldAndWriterChecks() {
-        // 说明文字包含括号时不可误作为 JSON 截断边界；代码块围栏需支持正确提取。
-        check("world.jsonExtraction") {
-            let withNote = "先说明一下（[别名] 也要写全）：\n{\"characters\":[{\"name\":\"林昭\"}]}"
-            let extracted = JSONExtract.extractJSON(from: withNote) ?? ""
-            try expect(
-                extracted.contains("\"林昭\""),
-                "前置说明里的方括号截走了 JSON"
-            )
-            let fenced = "```json\n{\"characters\":[{\"name\":\"沈默\"}]}\n```"
-            try expect(
-                (JSONExtract.extractJSON(from: fenced) ?? "").contains("\"沈默\""),
-                "围栏 JSON 未提取"
-            )
-            return "JSON 提取 / 围栏 ok"
-        }
-
-        // 规则编辑页：页面处于打开状态且 AI 更新相同字段时，若草稿未被修改则采用新值，
-        // 若已被修改则保留用户编辑内容（防止「完成」操作以旧草稿覆盖 AI 生成结果）。
+        // 草稿未改时采纳外部新值，已改时保留草稿
         check("world.ruleDraftSync") {
             try expect(
                 StyleTemplateDraftSync.decision(draft: "旧", baseline: "旧") == .adoptExternal,
@@ -36,22 +19,6 @@ extension SelfCheck {
                 "用户改过草稿时不应被外部新值覆盖"
             )
             return "规则草稿同步判定 ok"
-        }
-
-        // 取消状态归一化：世界任务统一使用该谓词判断
-        // 用户是否终止操作，误判将导致错误提示或将取消判定为成功。
-        check("world.cancellationShape") {
-            try expect(CancellationError().isLLMCancellation, "结构化取消未识别")
-            try expect(LLMError.cancelled.isLLMCancellation, "LLMError.cancelled 未识别")
-            try expect(
-                URLError(.cancelled).isLLMCancellation,
-                "URLSession 取消未识别"
-            )
-            try expect(
-                !URLError(.timedOut).isLLMCancellation,
-                "超时被当成了取消"
-            )
-            return "取消三形状归一 ok"
         }
 
         // 正文尾部窗口保存：窗口之前的页不动，窗口页替换后能拼回全文
@@ -70,9 +37,11 @@ extension SelfCheck {
                 chapters: [],
                 projectID: projectID
             )
-            let loaded = files.loadFullPayload(projectID)
+            guard case .loaded(let loaded) = files.loadBodyResult(projectID) else {
+                throw Failure(message: "窗口保存后正文无法读取")
+            }
             try expect(
-                loaded.manuscript == prefix + newTail,
+                loaded.text == prefix + newTail,
                 "窗口保存后拼回的正文不对"
             )
             try expect(
@@ -85,7 +54,6 @@ extension SelfCheck {
             return "窗口页替换 / 全文拼回 ok"
         }
 
-        // 阅读分页取文：块索引稳定，块跨页时拼接正确
         check("stream.window") {
             var window = StreamingTextWindow(maxCharacters: 8, trimStep: 4)
             let first = window.rendered(String(repeating: "a", count: 10))
@@ -127,8 +95,7 @@ extension SelfCheck {
             return "跨页切片 / 块索引 ok"
         }
 
-        // 提示词组装迁移至后台后，输出结构需严格保持：system与历史上下文与当前轮指令；
-        // 续写场景将正文片段注入为 assistant 消息。
+        // 提示词组装：system / 历史 / 当前轮顺序，续写正文注入 assistant 消息
         check("writer.promptAssembly") {
             var settings = AppSettings()
             settings.globalPreset = "全局预设"
@@ -261,7 +228,7 @@ extension SelfCheck {
             let big = String(repeating: "字", count: 120_000)
             for _ in 0..<4 {
                 session.recordRequestSnapshot(
-                    model: "deepseek-chat",
+                    model: "deepseek-flash",
                     messages: [.user(big)],
                     sourceIds: [],
                     omittedHistoryMessages: 0,
@@ -276,7 +243,7 @@ extension SelfCheck {
             )
             for index in 0..<40 {
                 session.recordRequestSnapshot(
-                    model: "deepseek-chat",
+                    model: "deepseek-flash",
                     messages: [.user("短消息 \(index)")],
                     sourceIds: [],
                     omittedHistoryMessages: 0,
@@ -292,8 +259,7 @@ extension SelfCheck {
             return "\(session.payload.requestSnapshots.count) 条快照 ok"
         }
 
-        // 切至后台、切换书稿及导出操作均依赖持久化完全结束：saveNowAndWait 返回后磁盘
-        // 必须已写入最新数据。此项需实际 await 异步写盘任务，置于最后独立执行。
+        // saveNowAndWait 返回后磁盘必须已是最新内容
         checkAsync("archive.saveNowAndWait") {
             let root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("wait-\(UUID().uuidString)")
@@ -315,44 +281,6 @@ extension SelfCheck {
                 "saveNowAndWait 返回后磁盘还是旧内容：\(reloaded.manuscript)"
             )
             return "saveNowAndWait 后读盘一致"
-        }
-
-        // 工具请求序列化：omitThinking 与 400 无条件关 thinking 重试
-        check("llm.toolRequestThinkingRetry") {
-            let sampleTool = LLMToolDefinition(
-                name: NarrativeReadTools.grepManuscriptName,
-                description: "测试工具",
-                parametersJSON: #"{"type":"object","properties":{}}"#
-            )
-            var req = LLMRequest(
-                model: "deepseek-chat",
-                messages: [.user("林昭收剑入鞘")],
-                stream: false,
-                temperature: 0.2,
-                maxTokens: 8_192,
-                tools: [sampleTool],
-                toolChoiceName: NarrativeReadTools.grepManuscriptName,
-                parallelToolCalls: false,
-                omitThinking: true
-            )
-            let firstData = req.jsonBody(
-                provider: ProviderSetting(kind: .deepseek, model: "deepseek-chat", thinkingLevel: .high)
-            )
-            let firstObj = (try? JSONSerialization.jsonObject(with: firstData)) as? [String: Any] ?? [:]
-            try expect(firstObj["thinking"] == nil, "首次工具调用不应发送 thinking")
-            try expect(firstObj["parallel_tool_calls"] as? Bool == false, "parallel_tool_calls 应为 false")
-            try expect(firstObj["max_tokens"] as? Int == 8_192, "max_tokens 应为 8192")
-            try expect((firstObj["tools"] as? [[String: Any]])?.count == 1, "tools 应含 1 个函数定义")
-
-            req.omitThinking = false
-            req.forceThinkingDisabledLiteral = true
-            let retryData = req.jsonBody(
-                provider: ProviderSetting(kind: .openAICompatible, model: "m", thinkingLevel: .high)
-            )
-            let retryObj = (try? JSONSerialization.jsonObject(with: retryData)) as? [String: Any] ?? [:]
-            let thinking = retryObj["thinking"] as? [String: String]
-            try expect(thinking == ["type": "disabled"], "400 重试未无条件附带 thinking disabled")
-            return "首次 omitThinking + 重试 thinking disabled ok"
         }
 
     }

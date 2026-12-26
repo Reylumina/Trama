@@ -137,10 +137,10 @@ struct ReaderPane: View {
     private func handleBodyExportResult(_ result: Result<URL, Error>) {
         switch result {
         case .success:
-            store.toast = "已导出正文"
+            store.feedback.toast = "已导出正文"
         case .failure(let error):
             guard !settingsIsUserCancelled(error) else { return }
-            store.errorMessage = "导出正文失败：\(error.localizedDescription)"
+            store.feedback.errorMessage = "导出正文失败：\(error.localizedDescription)"
         }
     }
 
@@ -248,7 +248,7 @@ struct ReaderPane: View {
     private var bookmarkMenuItems: some View {
         Button {
             bookmarkOffset = anchorOffset
-            store.toast = "已在此处加书签"
+            store.feedback.toast = "已在此处加书签"
         } label: {
             Label("在此处加书签", systemImage: "bookmark")
         }
@@ -258,7 +258,7 @@ struct ReaderPane: View {
             }
             Button(role: .destructive) {
                 bookmarkOffset = -1
-                store.toast = "已清除书签"
+                store.feedback.toast = "已清除书签"
             } label: {
                 Label("清除书签", systemImage: "trash")
             }
@@ -270,9 +270,13 @@ struct ReaderPane: View {
         let title = session.project.title
         let files = store.fileStore
         Task { @MainActor in
-            let plain = await TextFileCodec.loadPlainExport(session: session, files: files)
+            let plain = await TextFileCodec.loadExport(
+                session: session,
+                files: files,
+                format: .plainText
+            )
             guard !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                store.errorMessage = "当前作品暂无可导出的正文。"
+                store.feedback.errorMessage = "当前作品暂无可导出的正文。"
                 return
             }
             bodyExportDocument = PlainTextFileDocument(text: plain)
@@ -407,18 +411,18 @@ struct ReaderPane: View {
     private func stepChapter(_ delta: Int) {
         let offsets = chapterDisplayOffsets
         guard !offsets.isEmpty else {
-            store.toast = "正文里还没扫到章节标题"
+            store.feedback.toast = "正文里还没扫到章节标题"
             return
         }
         if delta < 0 {
             guard let index = offsets.lastIndex(where: { $0 < anchorOffset - 1 }) else {
-                store.toast = "已经是第一章"
+                store.feedback.toast = "已经是第一章"
                 return
             }
             jump(to: offsets[index])
         } else {
             guard let index = offsets.firstIndex(where: { $0 > anchorOffset + 1 }) else {
-                store.toast = "已经是最后一章"
+                store.feedback.toast = "已经是最后一章"
                 return
             }
             jump(to: offsets[index])
@@ -470,7 +474,7 @@ struct ReaderPane: View {
 
     private func stepMatch(_ delta: Int) {
         guard !matches.isEmpty else {
-            store.toast = "没有可以跳转的命中"
+            store.feedback.toast = "没有可以跳转的命中"
             return
         }
         var index = matchIndex + delta
@@ -524,13 +528,15 @@ struct ReaderPane: View {
             }
 
             let text = session.manuscript
-            let rebuilt = await Task.detached(priority: .userInitiated) {
-                ReaderDocument(text: text)
-            }.value
+            let rebuilt = await Self.buildDocument(text: text)
             guard !Task.isCancelled else { return }
             document = rebuilt
             applyRebuiltDocument(preferredOffset: preferredOffset)
         }
+    }
+
+    private nonisolated static func buildDocument(text: String) async -> ReaderDocument {
+        ReaderDocument(text: text)
     }
 
     /// 分页读取：分块索引读取自 body.meta，滚动时仅解密覆盖到的页。

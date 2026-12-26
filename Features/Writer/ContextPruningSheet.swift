@@ -80,7 +80,7 @@ struct MessagePruneSummarySheet: View {
         Section {
             Button("恢复发送原文") {
                 session.setMessageContextMode(.normal, for: message.id)
-                store.toast = "已恢复发送原文"
+                store.feedback.toast = "已恢复发送原文"
                 dismiss()
             }
         }
@@ -94,7 +94,7 @@ struct MessagePruneSummarySheet: View {
         ToolbarItem(placement: .confirmationAction) {
             SheetConfirmButton(title: "保存", isEnabled: !trimmedDraft.isEmpty && !isDistilling) {
                 session.setMessageContextMode(.summaryOnly, summary: trimmedDraft, for: message.id)
-                store.toast = "已转为仅发摘要"
+                store.feedback.toast = "已转为仅发摘要"
                 dismiss()
             }
         }
@@ -200,7 +200,7 @@ struct SceneBoundarySheet: View {
 
             Button("将正文末尾设为新场起点") {
                 session.setSceneBoundaryOffset(session.manuscriptLength)
-                store.toast = "已将正文末尾设为新场起点"
+                store.feedback.toast = "已将正文末尾设为新场起点"
             }
             .disabled(
                 session.manuscriptLength == 0
@@ -210,7 +210,7 @@ struct SceneBoundarySheet: View {
             if canSetCursorBoundary {
                 Button("将当前光标位置（第 \(cursorOffset.formatted()) 字）设为起点") {
                     session.setSceneBoundaryOffset(cursorOffset)
-                    store.toast = "已将光标处设为本场起点"
+                    store.feedback.toast = "已将光标处设为本场起点"
                 }
                 .disabled(session.payload.sceneBoundaryOffset == cursorOffset)
             }
@@ -218,7 +218,7 @@ struct SceneBoundarySheet: View {
             if session.payload.sceneBoundaryOffset != nil {
                 Button("取消换场起点") {
                     session.setSceneBoundaryOffset(nil)
-                    store.toast = "已取消换场起点"
+                    store.feedback.toast = "已取消换场起点"
                 }
             }
         } header: {

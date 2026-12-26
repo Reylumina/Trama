@@ -63,11 +63,6 @@ struct AppSettings: Codable {
     @DefaultFalse var limitAnimationFrameRate: Bool
     @DefaultTrue var hapticsEnabled: Bool
 
-    // MARK: 用量
-
-    /// 累计 token 消耗（估算）。
-    @DefaultZero var tokenUsageTotal: Int
-
     enum AIFlavorRulesDefault: DefaultValueProvider {
         static let defaultValue = AppSettings.defaultAIFlavorRules
     }
@@ -112,7 +107,6 @@ struct AppSettings: Codable {
         reservedOutputTokens: Int = AppSettings.defaultReservedOutputTokens,
         limitAnimationFrameRate: Bool = false,
         hapticsEnabled: Bool = true,
-        tokenUsageTotal: Int = 0,
         globalPreset: String = "",
         aiFlavorRules: String = AppSettings.defaultAIFlavorRules,
         skills: [Skill]? = nil,
@@ -134,7 +128,6 @@ struct AppSettings: Codable {
         self.reservedOutputTokens = reservedOutputTokens
         self.limitAnimationFrameRate = limitAnimationFrameRate
         self.hapticsEnabled = hapticsEnabled
-        self.tokenUsageTotal = tokenUsageTotal
         self.globalPreset = globalPreset
         self.aiFlavorRules = aiFlavorRules
         self.skills = skills ?? Skill.defaults
@@ -173,5 +166,11 @@ extension PromptBudget {
             model: model,
             contextWindowOverride: contextWindowOverride
         )
+    }
+}
+
+extension AppSettings: StorableAppSettings {
+    init() {
+        self.init(providers: nil)
     }
 }

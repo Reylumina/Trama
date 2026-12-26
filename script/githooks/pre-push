@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-# Push 前自动执行 Trama 与 Muse 静态架构守卫、设计规范、表述严格检查与 Swift 语法校验。
+# Push 前自动执行 Trama 静态架构守卫、设计规范、表述严格检查、核心包单测与类型检查。
 if command -v task >/dev/null 2>&1; then
   exec task check:all
 fi
@@ -9,6 +9,3 @@ fi
 uv run python script/swift_check.py .
 uv run python script/design_check.py .
 uv run python script/prose_check.py --strict .
-uv run python script/swift_check.py Muse
-uv run python script/design_check.py Muse
-uv run python script/prose_check.py --strict Muse

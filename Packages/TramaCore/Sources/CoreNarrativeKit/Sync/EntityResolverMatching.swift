@@ -55,24 +55,8 @@ extension EntityResolver {
         "哥", "姐", "弟", "妹", "叔", "姨", "伯", "爷", "奶", "爹", "娘", "总", "老", "小",
     ]
 
-    /// 名称归一化：去首尾与内部全部空白、统一小写并折叠常见全半角符号。
-    public static func normalizeName(_ text: String) -> String {
-        var out = ""
-        out.reserveCapacity(text.count)
-        for ch in text.lowercased() {
-            if ch.isWhitespace || ch == "\u{3000}" { continue }
-            switch ch {
-            case "（": out.append("(")
-            case "）": out.append(")")
-            case "－", "—", "–": out.append("-")
-            default: out.append(ch)
-            }
-        }
-        return out
-    }
-
     public static func isGenericRoleTerm(_ text: String) -> Bool {
-        let key = normalizeName(text)
+        let key = NarrativeTextUtilities.normalizeName(text)
         guard !key.isEmpty else { return true }
         if genericRoleTerms.contains(key) || pronounTerms.contains(key) || singleCharTitleTerms.contains(key) {
             return true
@@ -113,17 +97,17 @@ extension EntityResolver {
 
     /// 校验抽取项的 `name` 是否与已有实体兼容，防止模型把短编号 `E1` 标错给另一个人物导致别名污染。
     public static func isNameCompatible(_ incomingName: String, with existing: EntityPage) -> Bool {
-        let incomingKey = normalizeName(incomingName)
+        let incomingKey = NarrativeTextUtilities.normalizeName(incomingName)
         guard !incomingKey.isEmpty else { return true }
         if isGenericRoleTerm(incomingName) {
             return true
         }
-        let existingNameKey = normalizeName(existing.name)
+        let existingNameKey = NarrativeTextUtilities.normalizeName(existing.name)
         if incomingKey == existingNameKey {
             return true
         }
         for alias in existing.aliases where !isGenericRoleTerm(alias) {
-            if normalizeName(alias) == incomingKey {
+            if NarrativeTextUtilities.normalizeName(alias) == incomingKey {
                 return true
             }
         }
@@ -182,12 +166,12 @@ extension EntityResolver {
 
     /// 过滤空串、主名本身与无归属泛称，并按归一化键保序去重。
     public static func sanitizedAliases(_ aliases: [String], canonicalName: String) -> [String] {
-        let canonicalKey = normalizeName(canonicalName)
+        let canonicalKey = NarrativeTextUtilities.normalizeName(canonicalName)
         var seen: Set<String> = canonicalKey.isEmpty ? [] : [canonicalKey]
         var result: [String] = []
         for raw in aliases {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            let key = normalizeName(trimmed)
+            let key = NarrativeTextUtilities.normalizeName(trimmed)
             guard !key.isEmpty,
                   !isGenericRoleTerm(trimmed),
                   seen.insert(key).inserted else { continue }
@@ -196,49 +180,13 @@ extension EntityResolver {
         return result
     }
 
-    public static func deduplicatedNonEmptyStrings(_ items: [String]) -> [String] {
-        NarrativeTextUtilities.deduplicatedNonEmptyStrings(items)
-    }
-
-    // MARK: - 句级去重追加
-
-    public static func appendUniqueSentences(
-        _ existing: String,
-        _ incoming: String,
-        separator: String = "\n"
-    ) -> String {
-        NarrativeTextUtilities.appendUniqueSentences(existing, incoming, separator: separator)
-    }
-
-    private static func comparisonKey(_ text: String) -> String {
-        NarrativeTextUtilities.comparisonKey(text)
-    }
-
-    public static func splitSentences(_ text: String) -> [String] {
-        NarrativeTextUtilities.splitSentences(text)
-    }
-
-    public static func trimToSentenceBoundary(_ text: String, maxLength: Int) -> String {
-        NarrativeTextUtilities.trimToSentenceBoundary(text, maxLength: maxLength)
-    }
-
-    public static func deduplicateCrossFieldText(
-        primary: String,
-        referenceTexts: [String]
-    ) -> String {
-        NarrativeTextUtilities.deduplicateCrossFieldText(
-            primary: primary,
-            referenceTexts: referenceTexts
-        )
-    }
-
     /// 判断实体档案是否存在句内重复或跨字段（identity / summary / voiceProfile）重复句。
     public static func hasDuplicateSentencesAcrossFields(in page: EntityPage) -> Bool {
         var seen = Set<String>()
         let fields = [page.identity, page.summary, page.voiceProfile]
         for field in fields {
-            for sentence in splitSentences(field) {
-                let key = comparisonKey(sentence)
+            for sentence in NarrativeTextUtilities.splitSentences(field) {
+                let key = NarrativeTextUtilities.comparisonKey(sentence)
                 guard !key.isEmpty else { continue }
                 if !seen.insert(key).inserted {
                     return true
@@ -260,18 +208,18 @@ extension EntityResolver {
         }
         let candidateNameChars = Set(
             candidates.flatMap { [$0.name] + $0.aliases }
-                .flatMap { Array(normalizeName($0)) }
+                .flatMap { Array(NarrativeTextUtilities.normalizeName($0)) }
         )
         let candidateProfileChars = Set(
             candidates.flatMap { [$0.identity, $0.summary] }
-                .flatMap { Array(comparisonKey($0)) }
+                .flatMap { Array(NarrativeTextUtilities.comparisonKey($0)) }
         )
         return existing
             .sorted { lhs, rhs in
-                let lhsNameOverlap = Set(normalizeName(lhs.name)).intersection(candidateNameChars).count
-                let rhsNameOverlap = Set(normalizeName(rhs.name)).intersection(candidateNameChars).count
-                let lhsProfileOverlap = Set(comparisonKey(lhs.identity)).intersection(candidateProfileChars).count
-                let rhsProfileOverlap = Set(comparisonKey(rhs.identity)).intersection(candidateProfileChars).count
+                let lhsNameOverlap = Set(NarrativeTextUtilities.normalizeName(lhs.name)).intersection(candidateNameChars).count
+                let rhsNameOverlap = Set(NarrativeTextUtilities.normalizeName(rhs.name)).intersection(candidateNameChars).count
+                let lhsProfileOverlap = Set(NarrativeTextUtilities.comparisonKey(lhs.identity)).intersection(candidateProfileChars).count
+                let rhsProfileOverlap = Set(NarrativeTextUtilities.comparisonKey(rhs.identity)).intersection(candidateProfileChars).count
                 let lhsScore = lhsNameOverlap * 3 + min(lhsProfileOverlap, 8)
                 let rhsScore = rhsNameOverlap * 3 + min(rhsProfileOverlap, 8)
                 if lhsScore != rhsScore { return lhsScore > rhsScore }

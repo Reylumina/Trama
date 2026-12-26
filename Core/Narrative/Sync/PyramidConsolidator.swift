@@ -7,14 +7,14 @@ import CoreNarrativeKit
 /// 并将溢出的阶段摘要滚动合成为全书卷纲（`volumeOneLiners`），保持上下文常量预算且有确定性离线回退。
 enum PyramidConsolidator {
 
-    private struct RollupRule<Root> {
-        let source: WritableKeyPath<Root, [String]>
-        let destination: WritableKeyPath<Root, [String]>
+    private struct RollupRule<Root>: Sendable {
+        let source: WritableKeyPath<Root, [String]> & Sendable
+        let destination: WritableKeyPath<Root, [String]> & Sendable
         let threshold: Int
         let retainedCount: Int
         let fallbackMaxChars: Int
-        let buildMessages: ([String]) -> [LLMMessage]
-        let makePatch: (String, Int) -> NarrativePyramidPatch
+        let buildMessages: @Sendable ([String]) -> [LLMMessage]
+        let makePatch: @Sendable (String, Int) -> NarrativePyramidPatch
 
         func needsRollup(in root: Root) -> Bool {
             root[keyPath: source].count >= threshold
@@ -178,7 +178,7 @@ extension PyramidConsolidator {
         context: WorldRequestContext,
         session: ProjectSession
     ) async {
-        guard !Task.isCancelled, let workspace = session.narrativeState else { return }
+        guard !Task.isCancelled, let workspace = session.narrative.state else { return }
         let items = rule.pendingItems(in: workspace.pyramid)
         guard !items.isEmpty else { return }
 
@@ -189,13 +189,13 @@ extension PyramidConsolidator {
             context: context
         )
         let cleanSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !Task.isCancelled, !cleanSummary.isEmpty, var latest = session.narrativeState else { return }
+        guard !Task.isCancelled, !cleanSummary.isEmpty, var latest = session.narrative.state else { return }
         let currentPrefix = Array(latest.pyramid[keyPath: rule.source].prefix(items.count))
         guard currentPrefix == items else { return }
 
         let patch = rule.makePatch(cleanSummary, items.count)
         if (try? latest.amendHeadLedger(PlotNodeDelta(pyramidPatch: patch))) != nil {
-            session.noteNarrativeStateUpdated(latest)
+            session.narrative.noteUpdated(latest)
         }
     }
 

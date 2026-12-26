@@ -8,7 +8,9 @@ import os
 /// 加密范围覆盖正文、元数据与分页密文；书目清单文件保持未加密，便于书架直接读取。
 enum PayloadCipher {
     /// 文件头标识。固定 8 字节；变更该标识将视为格式变更，既有密文将无法解密。
-    private static let magic = Data(AppRuntimeIdentity.payloadCipherMagic.utf8)
+    private static var magic: Data {
+        Data(StorageRuntime.config.payloadCipherMagic.utf8)
+    }
 
     /// 主密钥在进程内单例缓存；Keychain 读写涉及跨进程系统调用，
     /// 缓存可避免高频自动保存任务产生不必要的系统调用开销。

@@ -2,9 +2,9 @@
 //
 // 本页只提供当前服务商查看、切换与编辑入口，详细参数收拢至三级页面。
 
+import CoreLLMKit
 import SwiftUI
 import UIKit
-import CoreLLMKit
 
 struct SettingsConnectionPage: View {
     let store: AppStore
@@ -20,6 +20,7 @@ struct SettingsConnectionPage: View {
         List {
             currentSection
             providersSection
+            SettingsConnectionExtraSection(store: store)
             advancedSection
         }
         .listStyle(.insetGrouped)
@@ -96,7 +97,7 @@ struct SettingsConnectionPage: View {
         if !store.isLockedProvider(provider) {
             Button(role: .destructive) {
                 store.deleteProvider(provider)
-                store.toast = "已删除 \(provider.displayTitle)"
+                store.feedback.toast = "已删除 \(provider.displayTitle)"
             } label: {
                 Label("删除", systemImage: "trash")
             }
@@ -131,7 +132,7 @@ struct SettingsConnectionPage: View {
     private var hasActiveKey: Bool {
         _ = keyRevision
         guard let provider = store.settings.activeProvider else { return false }
-        return !provider.requiresAPIKey || !store.apiKey(for: provider).isEmpty
+        return !provider.requiresAPIKey || !store.credentials.apiKey(for: provider).isEmpty
     }
 
     @MainActor
@@ -157,7 +158,7 @@ struct SettingsConnectionPage: View {
         store.selectActiveProvider(id: provider.id)
         testMessage = nil
         testFailed = false
-        store.toast = "当前 AI 服务商：\(provider.displayTitle)"
+        store.feedback.toast = "当前 AI 服务商：\(provider.displayTitle)"
     }
 
     @MainActor
@@ -336,7 +337,7 @@ private struct AddProviderMenuRow: View {
     }
 
     private var presetMenuItems: some View {
-        ForEach([OpenAICompatiblePreset.openAI, .kimi, .zai, .qwen, .miniMax, .grok]) { preset in
+        ForEach([OpenAICompatiblePreset.openAI, .kimi, .zai, .qwen, .miniMax]) { preset in
             Button(preset.title) { onAddPreset(preset) }
         }
     }

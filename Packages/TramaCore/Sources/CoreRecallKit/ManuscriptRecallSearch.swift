@@ -33,26 +33,19 @@ extension ManuscriptRecallIndex {
         let phrases = ManuscriptTokenizer.literalPhrases(in: query)
         guard !weightedTerms.isEmpty || !phrases.isEmpty else { return [] }
 
-        let documents: [BM25FEngine.Document<Int>] = scoped.map { paragraph in
-            BM25FEngine.Document(
-                id: paragraph.paragraphNumber,
-                fields: [
-                    "title": titleTokensByChapter[paragraph.chapterNumber] ?? [],
-                    "body": bodyTokensByParagraph[paragraph.paragraphNumber] ?? [],
-                ],
-                recencyBias: 0
-            )
-        }
-
         var entries: [Int: SearchEntry] = [:]
-        if !weightedTerms.isEmpty {
-            let hits = BM25FEngine.rank(
-                documents: documents,
-                fieldSpecs: [Self.titleFieldSpec, Self.bodyFieldSpec],
+        if !weightedTerms.isEmpty,
+           let first = scoped.first,
+           let last = scoped.last {
+            let scopeRange: Range<Int>? = chapterIndex == nil
+                ? nil
+                : (first.paragraphNumber - 1)..<last.paragraphNumber
+            let hits = bm25Index.search(
                 queryTerms: weightedTerms,
                 k1: 1.5,
                 minScore: minimumScore,
-                limit: scoped.count
+                limit: scoped.count,
+                documentIndexRange: scopeRange
             )
             for hit in hits {
                 guard let paragraph = paragraphByNumber[hit.id] else { continue }
@@ -281,24 +274,11 @@ extension ManuscriptRecallIndex {
         }
         guard !weightedTerms.isEmpty || !signals.scoringPhrases.isEmpty else { return [] }
 
-        let documents: [BM25FEngine.Document<Int>] = paragraphs.map { paragraph in
-            BM25FEngine.Document(
-                id: paragraph.paragraphNumber,
-                fields: [
-                    "title": titleTokensByChapter[paragraph.chapterNumber] ?? [],
-                    "body": bodyTokensByParagraph[paragraph.paragraphNumber] ?? [],
-                ],
-                recencyBias: 0
-            )
-        }
-
         var combined: [Int: Double] = [:]
         var bm25Scores: [Int: Double] = [:]
         var strongSignals = Set<Int>()
         if !weightedTerms.isEmpty {
-            let hits = BM25FEngine.rank(
-                documents: documents,
-                fieldSpecs: [Self.titleFieldSpec, Self.bodyFieldSpec],
+            let hits = bm25Index.search(
                 queryTerms: weightedTerms,
                 k1: 1.5,
                 minScore: minimumScore,

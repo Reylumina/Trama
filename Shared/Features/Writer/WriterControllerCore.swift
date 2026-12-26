@@ -113,17 +113,6 @@ enum WriterStreamingShared {
     }
 }
 
-/// 保留 `WriterController` 上的嵌套类型访问方式。
-extension WriterController {
-    typealias SuspendedSend = WriterStreamingShared.SuspendedSend
-    typealias BudgetDismissal = WriterStreamingShared.BudgetDismissal
-    typealias BudgetAlert = WriterStreamingShared.BudgetAlert
-    typealias PendingAction = WriterStreamingShared.PendingAction
-    typealias Preparation = WriterStreamingShared.Preparation
-    typealias InlineManuscriptResolution = WriterStreamingShared.InlineManuscriptResolution
-    typealias WriterStreamRoundOutcome = WriterStreamingShared.WriterStreamRoundOutcome
-}
-
 /// 双端共用的写作台预算控制、取消收尾、挂起发送与公共查询。
 @MainActor
 extension WriterStreamingHost {
@@ -235,7 +224,7 @@ extension WriterStreamingHost {
                 userMessageID: suspended.userMessageID,
                 session: session
             )
-            store.errorMessage = "上下文预算信息已过期，请重新发送。"
+            store.feedback.errorMessage = "上下文预算信息已过期，请重新发送。"
             return
         }
         budgetAlert = nil
@@ -264,7 +253,7 @@ extension WriterStreamingHost {
             userMessageID: preparation.userMessageID,
             session: session
         )
-        store.errorMessage = message
+        store.feedback.errorMessage = message
     }
 
     /// 估算输入超出预算时挂起当前发送并触发预算确认弹窗。
@@ -317,7 +306,7 @@ extension WriterStreamingHost {
     func budget(for provider: ProviderSetting, settings: AppSettings) throws -> PromptBudget {
         let window = settings.contextWindowTokens > 0
             ? settings.contextWindowTokens
-            : TokenEstimator.contextWindow(for: provider.resolvedModel)
+            : provider.resolvedContextWindow
         return try PromptBudget.make(
             settings: settings,
             model: provider.resolvedModel,

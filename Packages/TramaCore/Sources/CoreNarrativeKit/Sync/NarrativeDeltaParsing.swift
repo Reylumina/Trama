@@ -1,4 +1,5 @@
 import CoreModelKit
+import CoreTextKit
 import Foundation
 
 extension DeltaExtractor {
@@ -74,7 +75,7 @@ extension DeltaExtractor {
                 continue
             }
 
-            guard let canonicalAttr = WorldFactEvent.canonicalAttribute(item.attribute) else {
+            guard let canonicalAttr = FactAttribute.canonical(item.attribute) else {
                 continue
             }
 
@@ -353,8 +354,8 @@ extension DeltaExtractor {
         incomingTopic: String
     ) -> Bool {
         guard !existing.isRetracted else { return false }
-        let normTopic = EntityResolver.normalizeName(incomingTopic)
-        let existingNorm = EntityResolver.normalizeName(existing.topic)
+        let normTopic = NarrativeTextUtilities.normalizeName(incomingTopic)
+        let existingNorm = NarrativeTextUtilities.normalizeName(existing.topic)
         guard !normTopic.isEmpty, !existingNorm.isEmpty else { return false }
         if normTopic == existingNorm { return true }
         let shorter = min(normTopic.count, existingNorm.count)
@@ -526,6 +527,6 @@ extension DeltaExtractor {
                 newEntityRefs: newEntityRefs
             )?.id
         }
-        return EntityResolver.deduplicatedNonEmptyStrings(mappedIDs)
+        return NarrativeTextUtilities.deduplicatedNonEmptyStrings(mappedIDs)
     }
 }

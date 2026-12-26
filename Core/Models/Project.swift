@@ -89,3 +89,9 @@ struct ProjectPayload: Codable {
         return id
     }
 }
+
+extension ProjectPayload: StorableProjectPayload {
+    init() {
+        self.init(manuscript: "")
+    }
+}

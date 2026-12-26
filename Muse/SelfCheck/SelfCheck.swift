@@ -15,14 +15,14 @@ enum SelfCheck {
 
         if failures.isEmpty {
             print("[SELF CHECK] ALL PASS")
-            fflush(stdout)
+            fflush(nil)
             return 0
         }
         for failure in failures {
             print("[SELF CHECK] FAIL: \(failure)")
         }
         print("[SELF CHECK] \(failures.count) FAILED")
-        fflush(stdout)
+        fflush(nil)
         return 1
     }
 }

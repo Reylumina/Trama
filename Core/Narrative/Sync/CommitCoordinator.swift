@@ -38,7 +38,7 @@ enum CommitCoordinator {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        var workspace = session.ensureNarrativeState()
+        var workspace = session.narrative.ensureState()
         let previousHeadID = workspace.storyGraph.headNodeID
         let stateBeforeCommit = workspace.currentState()
         let previousAnchorIndex = workspace.anchorIndex
@@ -79,7 +79,7 @@ enum CommitCoordinator {
             quote: String(trimmed.prefix(80)),
             paragraphText: trimmed
         )
-        let summarySnippet = compactLineSnippet(trimmed, limit: 32)
+        let summarySnippet = NarrativeSyncPipeline.compactLineSnippet(trimmed, limit: 32)
         let nodeDelta = PlotNodeDelta(
             pyramidPatch: NarrativePyramidPatch(anchorIndexVersion: workspace.anchorIndex.version)
         )
@@ -104,7 +104,7 @@ enum CommitCoordinator {
             workspace.pendingSyncNodeIDs.append(nodeID)
         }
 
-        session.noteNarrativeStateUpdated(
+        session.narrative.noteUpdated(
             workspace,
             persistSynchronously: persistSynchronously
         )
@@ -131,7 +131,7 @@ enum CommitCoordinator {
 
         if store.settings.sleepTimeStateSync, trimmed.count >= NarrativeConfig.Sync.commitMinimumChars {
             let commitGeneration = NarrativeSyncGate.advanceCommitGeneration(for: session.project.id)
-            scheduleColdDeltaSync(
+            NarrativeSyncPipeline.scheduleColdDeltaSync(
                 excerpt: trimmed,
                 nodeID: nodeID,
                 pageIndex: startPage,
@@ -147,7 +147,7 @@ enum CommitCoordinator {
     /// 撤销对应采纳提交：取消后台同步、剪除该提交节点并重放状态（保留期间手动编辑的实体档案）。
     static func undoCommit(_ receipt: NarrativeCommitReceipt, session: ProjectSession) {
         cancelPendingSync(projectID: receipt.projectID)
-        guard var workspace = session.narrativeState else { return }
+        guard var workspace = session.narrative.state else { return }
         workspace.pendingSyncNodeIDs.removeAll { $0 == receipt.committedNodeID }
         _ = workspace.storyGraph.pruneSubtree { $0.id == receipt.committedNodeID }
         if workspace.storyGraph.nodes[receipt.previousHeadNodeID] != nil {
@@ -160,7 +160,7 @@ enum CommitCoordinator {
             receipt.previousSyncedOffset
         )
         session.setSceneBoundaryOffset(receipt.previousSceneBoundaryOffset)
-        session.noteNarrativeStateUpdated(workspace)
+        session.narrative.noteUpdated(workspace)
     }
 
     /// 判断采纳正文首行是否带有显式换场或分章标记（零延迟本地边界识别）。
@@ -182,7 +182,7 @@ enum CommitCoordinator {
     /// 重做对应采纳提交：将已撤销的剧情节拍放回图谱、恢复机械锚点，并在增量尚未抽取时重新入队待同步。
     static func redoCommit(_ receipt: NarrativeCommitReceipt, session: ProjectSession) {
         _ = NarrativeSyncGate.advanceCommitGeneration(for: receipt.projectID)
-        guard var workspace = session.narrativeState else { return }
+        guard var workspace = session.narrative.state else { return }
         do {
             let trimmed = receipt.acceptedText.trimmingCharacters(in: .whitespacesAndNewlines)
             if workspace.storyGraph.nodes[receipt.committedNodeID] == nil {
@@ -208,7 +208,7 @@ enum CommitCoordinator {
                 knownEntities: knownEntities,
                 to: &workspace.anchorIndex
             )
-            session.noteNarrativeStateUpdated(workspace)
+            session.narrative.noteUpdated(workspace)
         } catch {
             return
         }

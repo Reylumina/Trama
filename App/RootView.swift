@@ -13,7 +13,7 @@ struct RootView: View {
     }
 
     static var launchProjectID: String? {
-        let id = UserDefaults.standard.string(forKey: activeProjectKey) ?? ""
+        let id = PreferencesStore.shared.activeProjectID(forKey: activeProjectKey)
         return id.isEmpty ? nil : id
     }
 
@@ -48,16 +48,16 @@ struct RootView: View {
             await handleActiveProjectChange()
         }
         .onChange(of: activeProjectID) { oldValue, newValue in
-            store.activeProjectID = activeProject?.id
+            store.sessionRegistry.activeProjectID = activeProject?.id
             // 切换书稿：必须终止旧书稿正在执行的世界任务，防止其向已驱逐的会话写盘。
             if let oldValue, oldValue != newValue {
-                store.cancelWorldTask(for: oldValue)
+                store.sessionRegistry.cancelWorldTask(for: oldValue)
             }
         }
         .onChange(of: activeProject?.id) { _, newValue in
             // 当前书被移进回收站/彻底删除时，task(id:) 不会因为同一 id 重跑。
             guard newValue == nil, activeProjectID != nil else { return }
-            store.activeProjectID = nil
+            store.sessionRegistry.activeProjectID = nil
             session = nil
             activeProjectID = store.activeProjects.first?.id
         }
@@ -65,7 +65,7 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             // 应用进入后台时立即同步向系统申请后台执行时间，再将挂起的编辑内容落盘。
             if phase == .background {
-                store.beginBackgroundFlush()
+                store.sessionRegistry.beginBackgroundFlush()
             }
         }
         // 「界面动画帧率」开启时禁用该事务内的界面动画。
@@ -86,13 +86,13 @@ struct RootView: View {
         .alert("重建叙事状态？", isPresented: $resetNarrativeAlertVisible) {
             Button("取消", role: .cancel) {}
             Button("重建", role: .destructive) {
-                session?.resetCorruptedNarrativeState()
+                session?.narrative.resetCorruptedState()
             }
         } message: {
             Text("将丢弃损坏的叙事文件并重新建立空白叙事状态。正文与对话记录不受影响。")
         }
         // 「正在打开书稿…」只留各 Tab 里的占位（openingPlaceholder），不在此处另加全屏浮层。
-        .themeAnimation(Theme.motionLayout, value: store.toast)
+        .themeAnimation(Theme.motionLayout, value: store.feedback.toast)
     }
 
     // MARK: - 主视图拆分
@@ -138,30 +138,30 @@ struct RootView: View {
 
     private func handleActiveProjectChange() async {
         guard let project = activeProject else {
-            store.activeProjectID = nil
+            store.sessionRegistry.activeProjectID = nil
             session = nil
             // 没有当前书稿时清除该键：创作页依赖此键判断书稿切换，
             // 保留旧 id 会导致原面板误判为同一书稿而未能停止后台任务。
-            UserDefaults.standard.removeObject(forKey: Self.activeProjectKey)
-            await store.trimSessionCache(keeping: [])
+            PreferencesStore.shared.setActiveProjectID(nil, forKey: Self.activeProjectKey)
+            await store.sessionRegistry.trimCache(keeping: [])
             // 上次打开的书被删除或放进回收站：落到最近一本，不留空白页。
             if let fallback = store.activeProjects.first, activeProjectID != fallback.id {
                 activeProjectID = fallback.id
             }
             return
         }
-        store.activeProjectID = project.id
-        UserDefaults.standard.set(project.id, forKey: Self.activeProjectKey)
-        if let cached = store.cachedSession(for: project.id) {
+        store.sessionRegistry.activeProjectID = project.id
+        PreferencesStore.shared.setActiveProjectID(project.id, forKey: Self.activeProjectKey)
+        if let cached = store.sessionRegistry.session(for: project.id) {
             session = cached
-            await store.trimSessionCache(keeping: [project.id])
+            await store.sessionRegistry.trimCache(keeping: [project.id])
             return
         }
         session = nil
         let loaded = await store.openSessionAsync(for: project)
         guard !Task.isCancelled else { return }
         session = loaded
-        await store.trimSessionCache(keeping: [project.id])
+        await store.sessionRegistry.trimCache(keeping: [project.id])
     }
 
     private var librarySheet: some View {
@@ -189,10 +189,10 @@ struct RootView: View {
 
     @ViewBuilder
     private func toastAndErrorOverlays(isError: Bool) -> some View {
-        if isError, let error = store.errorMessage {
-            ErrorBanner(message: error) { store.errorMessage = nil }
+        if isError, let error = store.feedback.errorMessage {
+            ErrorBanner(message: error) { store.feedback.errorMessage = nil }
                 .glassStack()
-        } else if !isError, let toast = store.toast {
+        } else if !isError, let toast = store.feedback.toast {
             ToastPresenter(toast: toast, bottomPadding: Theme.Spacing.xxl * 2)
                 .glassStack()
         }
@@ -236,7 +236,7 @@ struct RootView: View {
 
     @ViewBuilder
     private var narrativeCorruptionBanner: some View {
-        if let session, session.isNarrativeCorrupted {
+        if let session, session.narrative.isCorrupted {
             corruptionBannerRow
                 .padding(.horizontal, Theme.Spacing.m)
                 .padding(.vertical, Theme.Spacing.s)

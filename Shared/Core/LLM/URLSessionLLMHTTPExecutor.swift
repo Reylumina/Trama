@@ -6,8 +6,9 @@ import FoundationNetworking
 #endif
 
 /// Apple 平台唯一薄 HTTP 适配器：将 `URLSession` 桥接至跨平台 `LLMHTTPExecutor`。
-final class URLSessionLLMHTTPExecutor: LLMHTTPExecutor, @unchecked Sendable {
+final class URLSessionLLMHTTPExecutor: LLMHTTPExecutor {
     static let shared = URLSessionLLMHTTPExecutor()
+    private static let chunkSize = 4096
 
     private let session: URLSession
 
@@ -38,17 +39,25 @@ final class URLSessionLLMHTTPExecutor: LLMHTTPExecutor, @unchecked Sendable {
 
     func bytes(
         for request: URLRequest
-    ) async throws -> (AsyncThrowingStream<UInt8, Error>, HTTPURLResponse) {
+    ) async throws -> (AsyncThrowingStream<Data, Error>, HTTPURLResponse) {
         let (asyncBytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw LLMError.decoding("未获取到 HTTP 状态码")
         }
-        let stream = AsyncThrowingStream<UInt8, Error> { continuation in
+        let stream = AsyncThrowingStream<Data, Error> { continuation in
             let task = Task {
+                var buffer = Data()
+                buffer.reserveCapacity(Self.chunkSize)
                 do {
                     for try await byte in asyncBytes {
-                        continuation.yield(byte)
+                        buffer.append(byte)
+                        if buffer.count >= Self.chunkSize {
+                            continuation.yield(buffer)
+                            buffer = Data()
+                            buffer.reserveCapacity(Self.chunkSize)
+                        }
                     }
+                    if !buffer.isEmpty { continuation.yield(buffer) }
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)

@@ -60,7 +60,7 @@ extension ProjectSession {
         let removedIndex = payload.messages.firstIndex { $0.id == messageID }
         payload.messages.removeAll { $0.id == messageID }
         if let removedIndex {
-            invalidateReFoldBoundary(fromTurnIndex: removedIndex)
+            narrative.invalidateReFoldBoundary(fromTurnIndex: removedIndex)
         }
         scheduleSave()
     }
@@ -73,7 +73,7 @@ extension ProjectSession {
         guard let index = payload.messages.firstIndex(where: { $0.id == messageID }) else { return [] }
         let removed = Array(payload.messages[index...])
         payload.messages.removeSubrange(index...)
-        invalidateReFoldBoundary(fromTurnIndex: index)
+        narrative.invalidateReFoldBoundary(fromTurnIndex: index)
         scheduleSave()
         return removed
     }
@@ -89,7 +89,7 @@ extension ProjectSession {
         } else {
             payload.messages.append(contentsOf: messages)
         }
-        invalidateReFoldBoundary(fromTurnIndex: index ?? 0)
+        narrative.invalidateReFoldBoundary(fromTurnIndex: index ?? 0)
         scheduleSave()
     }
 
@@ -99,7 +99,7 @@ extension ProjectSession {
         let minIndex = payload.messages.indices.first { ids.contains(payload.messages[$0].id) }
         payload.messages.removeAll { ids.contains($0.id) }
         if let minIndex {
-            invalidateReFoldBoundary(fromTurnIndex: minIndex)
+            narrative.invalidateReFoldBoundary(fromTurnIndex: minIndex)
         }
         scheduleSave()
     }
@@ -108,7 +108,7 @@ extension ProjectSession {
     func clearConversation() {
         guard !payload.messages.isEmpty else { return }
         payload.messages.removeAll()
-        invalidateReFoldBoundary(fromTurnIndex: 0)
+        narrative.invalidateReFoldBoundary(fromTurnIndex: 0)
         scheduleSave()
     }
 
@@ -128,10 +128,9 @@ extension ProjectSession {
         payload.interruptedMessageIDs = nil
         payload.readerOffset = 0
         payload.readerBookmarkOffset = 0
-        UserDefaults.standard.removeObject(forKey: ReaderStorageKey.position(project.id))
-        UserDefaults.standard.removeObject(forKey: ReaderStorageKey.bookmark(project.id))
+        PreferencesStore.shared.clearReaderState(projectID: project.id)
 
-        try? saveNarrativeStateNow()
+        try? narrative.saveNow()
         saveNow()
     }
 
@@ -148,7 +147,7 @@ extension ProjectSession {
         } else if mode == .normal {
             payload.messages[idx].prunedSummary = ""
         }
-        invalidateReFoldBoundary(fromTurnIndex: idx)
+        narrative.invalidateReFoldBoundary(fromTurnIndex: idx)
         scheduleSave()
     }
 
@@ -178,7 +177,7 @@ extension ProjectSession {
                 payload.messages[idx].contextMode = .excluded
             }
         }
-        invalidateReFoldBoundary(fromTurnIndex: firstIdx)
+        narrative.invalidateReFoldBoundary(fromTurnIndex: firstIdx)
         scheduleSave()
         return normalIndices.count
     }
@@ -270,7 +269,7 @@ extension ProjectSession {
         var message = payload.messages[index]
         if message.variants.count <= 1 {
             payload.messages.remove(at: index)
-            invalidateReFoldBoundary(fromTurnIndex: index)
+            narrative.invalidateReFoldBoundary(fromTurnIndex: index)
         } else {
             let removed = min(max(message.selectedVariant, 0), message.variants.count - 1)
             message.variants.remove(at: removed)
@@ -291,7 +290,7 @@ extension ProjectSession {
         guard let index = payload.messages.firstIndex(where: { $0.id == messageID })
         else { return }
         payload.messages.removeSubrange(index..<payload.messages.count)
-        invalidateReFoldBoundary(fromTurnIndex: index)
+        narrative.invalidateReFoldBoundary(fromTurnIndex: index)
         scheduleSave()
     }
 

@@ -3,7 +3,9 @@ import Security
 
 /// API Key 与主密钥统一存系统 Keychain，不写入沙盒 JSON 文件。
 enum Keychain {
-    private static let service = AppRuntimeIdentity.keychainAPIKeyService
+    private static var service: String {
+        StorageRuntime.config.keychainAPIKeyService
+    }
 
     @discardableResult
     static func set(_ value: String, for account: String) -> Bool {
@@ -33,7 +35,9 @@ enum Keychain {
     // MARK: - 书稿加密主密钥
 
     /// 与 API Key 使用独立的 service 隔离命名空间，避免凭据维护操作影响书稿密钥。
-    private static let payloadService = AppRuntimeIdentity.keychainPayloadService
+    private static var payloadService: String {
+        StorageRuntime.config.keychainPayloadService
+    }
     private static let payloadAccount = "master"
 
     enum PayloadKeyStatus {

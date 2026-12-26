@@ -76,6 +76,6 @@ struct LibraryTrashView: View {
     @MainActor
     private func restore(_ project: Project) {
         store.restore(project)
-        store.toast = "已恢复「\(project.shelfTitle)」"
+        store.feedback.toast = "已恢复「\(project.shelfTitle)」"
     }
 }

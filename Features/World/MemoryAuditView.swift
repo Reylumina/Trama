@@ -21,13 +21,13 @@ struct MemoryAuditView: View {
     @State private var errorMessage: String?
 
     private var pendingSyncCount: Int {
-        _ = session.narrativeRevision
-        return session.narrativeState?.pendingSyncNodeIDs.count ?? 0
+        _ = session.narrative.revision
+        return session.narrative.state?.pendingSyncNodeIDs.count ?? 0
     }
 
     private var liveState: NarrativeSnapshot? {
-        _ = session.narrativeRevision
-        return session.narrativeState?.currentState()
+        _ = session.narrative.revision
+        return session.narrative.state?.currentState()
     }
 
     private var visibleFindings: [MemoryFinding] {
@@ -57,7 +57,7 @@ struct MemoryAuditView: View {
         .groupedPageBackground()
         .navigationTitle("世界核查")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: "\(session.narrativeRevision)-\(auditTrigger)") {
+        .task(id: "\(session.narrative.revision)-\(auditTrigger)") {
             dismissedIDs = WorldViewSupport.dismissedAuditFindingIDs(for: session.project.id)
             await runAudit()
         }
@@ -156,7 +156,7 @@ struct MemoryAuditView: View {
     }
 
     private func findingCard(_ finding: MemoryFinding) -> some View {
-        let workspace = session.narrativeState
+        let workspace = session.narrative.state
         let canSync = finding.action == .syncLatestFact
             && workspace.map { WorldViewSupport.canSyncLatestFact(for: finding, workspace: $0) } == true
         let canCleanBloat = finding.action == .compactEntityPage
@@ -215,11 +215,11 @@ struct MemoryAuditView: View {
         isFlushingPending = true
         defer { isFlushingPending = false }
         do {
-            let flushed = try await CommitCoordinator.flushPendingSyncs(
+            let flushed = try await NarrativeSyncPipeline.flushPendingSyncs(
                 session: session,
                 store: store
             )
-            store.showToast(flushed > 0 ? "已补抽 \(flushed) 幕设定增量" : "暂无可补抽内容")
+            store.feedback.showToast(flushed > 0 ? "已补抽 \(flushed) 幕设定增量" : "暂无可补抽内容")
         } catch {
             guard !Task.isCancelled, !error.isLLMCancellation else { return }
             errorMessage = error.localizedDescription
@@ -233,9 +233,9 @@ struct MemoryAuditView: View {
                 session: session
             )
             if let toastMessage {
-                store.showToast(cleaned > 0 ? toastMessage : "暂无变更")
+                store.feedback.showToast(cleaned > 0 ? toastMessage : "暂无变更")
             } else {
-                store.showToast(cleaned > 0 ? "已安全整理 \(cleaned) 项" : "没有可自动整理的内容")
+                store.feedback.showToast(cleaned > 0 ? "已安全整理 \(cleaned) 项" : "没有可自动整理的内容")
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -245,13 +245,13 @@ struct MemoryAuditView: View {
     private func dismissFinding(_ finding: MemoryFinding, toast: String) {
         WorldViewSupport.dismissAuditFinding(finding.id, projectID: session.project.id)
         dismissedIDs.insert(finding.id)
-        store.showToast(toast)
+        store.feedback.showToast(toast)
     }
 
     private func restoreDismissed() {
         WorldViewSupport.clearDismissedAuditFindings(for: session.project.id)
         dismissedIDs.removeAll()
-        store.toast = "已恢复全部核查项"
+        store.feedback.toast = "已恢复全部核查项"
     }
 }
 

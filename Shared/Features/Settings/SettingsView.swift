@@ -162,7 +162,7 @@ struct SettingsView: View {
     }
 
     private var hasKey: Bool {
-        store.hasAnyAPIKey
+        store.credentials.hasAnyAPIKey(providers: store.settings.providers)
     }
 
     private var activeModelShort: String {

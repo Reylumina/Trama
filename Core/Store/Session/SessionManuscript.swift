@@ -83,7 +83,7 @@ extension ProjectSession {
             payload.sceneBoundaryOffset = shift(boundary)
         }
 
-        guard var workspace = narrativeState else { return }
+        guard var workspace = narrative.state else { return }
         var workspaceChanged = false
 
         if workspace.syncedManuscriptUTF16Offset > globalPrefix {
@@ -117,7 +117,7 @@ extension ProjectSession {
         }
 
         if workspaceChanged {
-            noteNarrativeStateUpdated(workspace)
+            narrative.noteUpdated(workspace)
         }
     }
 
@@ -298,13 +298,12 @@ extension ProjectSession {
         payload.sceneBoundaryOffset = nil
         payload.readerOffset = 0
         payload.readerBookmarkOffset = 0
-        UserDefaults.standard.removeObject(forKey: ReaderStorageKey.position(project.id))
-        UserDefaults.standard.removeObject(forKey: ReaderStorageKey.bookmark(project.id))
-        if var workspace = narrativeState {
+        PreferencesStore.shared.clearReaderState(projectID: project.id)
+        if var workspace = narrative.state {
             workspace.anchorIndex = AnchorIndex()
             workspace.latestStyleLint = nil
             workspace.syncedManuscriptUTF16Offset = 0
-            noteNarrativeStateUpdated(workspace)
+            narrative.noteUpdated(workspace)
         }
         manuscriptRevision += 1
         rescanChapters()
@@ -343,7 +342,15 @@ extension ProjectSession {
         isDirty = false
 
         self.project = project
-        payload = fileStore.loadPayload(project.id)
+        switch fileStore.loadPayloadResult(project.id) {
+        case .loaded(let loaded):
+            payload = loaded
+        case .missing:
+            payload = ProjectPayload()
+        case .corrupted, .keyUnavailable:
+            payload = ProjectPayload()
+            isReadOnly = true
+        }
         narrative.reloadAfterImport(using: fileStore)
 
         if let meta = fileStore.loadBodyMeta(project.id) {
@@ -406,7 +413,7 @@ extension ProjectSession {
         settings: AppSettings
     ) -> [LLMMessage] {
         ContextOrchestrator.buildRewritePrompt(
-            workspace: narrativeState,
+            workspace: narrative.state,
             manuscript: manuscript,
             range: range,
             selection: selectedText,
@@ -416,7 +423,7 @@ extension ProjectSession {
     }
 
     func didApplyManuscriptRewrite(range: NSRange, replacement: String) {
-        guard var workspace = narrativeState else { return }
+        guard var workspace = narrative.state else { return }
         workspace.latestStyleLint = nil
         let knownEntities = workspace.currentState().entityPages.values.sorted { $0.id < $1.id }
         let pageIndex = bodyPageIndex(forUTF16Offset: range.location)
@@ -427,6 +434,6 @@ extension ProjectSession {
             knownEntities: knownEntities,
             to: &workspace.anchorIndex
         )
-        noteNarrativeStateUpdated(workspace)
+        narrative.noteUpdated(workspace)
     }
 }

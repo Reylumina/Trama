@@ -222,11 +222,11 @@ struct EntityPageEditorSheet: View {
             isLocked: isLocked,
             updatedAt: Date()
         )
-        session.saveEntityPage(
+        session.narrative.saveEntityPage(
             page,
             isReplacement: true
         )
-        store.showToast(existingPage == nil ? "已添加档案" : "已保存修改")
+        store.feedback.showToast(existingPage == nil ? "已添加档案" : "已保存修改")
         dismiss()
     }
 }

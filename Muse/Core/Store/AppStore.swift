@@ -11,35 +11,26 @@ import CoreLLMKit
 final class AppStore {
     private(set) var projects: [Project] = []
     var settings: AppSettings
-    private(set) var tokenUsageLedger: TokenUsageLedger
-    /// 轻提示（文案与动作按钮），界面弹出横幅后清空。
-    var toast: AppToast?
-    var errorMessage: String?
 
+    /// 全局轻提示与错误条子存储。
+    let feedback: FeedbackCenter
+    /// Token 用量账本子存储。
+    let tokenUsage: TokenUsageStore
+    /// 会话缓存与后台写盘生命周期子存储。
+    let sessionRegistry: SessionLifecycleRegistry<ProjectSession>
     let fileStore: FileStore
     /// 服务商凭据缓存、Keychain 读写与 LLM 客户端构造。
     let credentials: ProviderCredentialCenter
-    @ObservationIgnored var activeProjectID: String?
-    @ObservationIgnored private var sessions: [String: ProjectSession] = [:]
 
     init(fileStore: FileStore = FileStore(), installMockProvider: Bool = false) {
         self.fileStore = fileStore
+        self.feedback = FeedbackCenter()
+        self.tokenUsage = TokenUsageStore(fileStore: fileStore)
+        self.sessionRegistry = SessionLifecycleRegistry<ProjectSession>()
         self.credentials = ProviderCredentialCenter()
-        var loadedSettings = fileStore.loadSettings()
-        var settingsChanged = false
-        for (kind, preferredIndex) in [(ProviderKind.anthropic, 2), (ProviderKind.gemini, 3)]
-        where !loadedSettings.providers.contains(where: { $0.kind == kind }) {
-            let insertAt = min(preferredIndex, loadedSettings.providers.count)
-            loadedSettings.providers.insert(ProviderSetting(kind: kind), at: insertAt)
-            settingsChanged = true
-        }
-        if settingsChanged {
-            try? fileStore.saveSettings(loadedSettings)
-        }
-        self.settings = loadedSettings
-        self.tokenUsageLedger = fileStore.loadTokenUsageLedger()
+        self.settings = fileStore.loadSettings()
         reload()
-        refreshAPIKeyCache()
+        credentials.refresh(providers: settings.providers)
         #if DEBUG
         if installMockProvider {
             installMockProviderSetting()
@@ -51,34 +42,8 @@ final class AppStore {
     func handleMemoryWarning() {
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let keep: Set<String> = self.activeProjectID.map { [$0] } ?? []
-            await self.trimSessionCache(keeping: keep)
-        }
-    }
-
-    /// 进入后台或失去活跃状态前，将防抖窗口内未保存的编辑立即写盘。
-    func flushDirtySessions() async {
-        for session in sessions.values where session.isDirty {
-            await session.saveNowAndWait()
-        }
-    }
-
-    func beginBackgroundFlush() {
-        let lease = BackgroundExecution.begin("flush-sessions")
-        Task { @MainActor [weak self] in
-            defer { lease.end() }
-            await self?.flushDirtySessions()
-        }
-    }
-
-    func trimSessionCache(keeping keepIDs: Set<String>) async {
-        let evicted = sessions.keys.filter { !keepIDs.contains($0) }
-        for id in evicted {
-            guard let session = sessions[id] else { continue }
-            if session.isDirty {
-                await session.saveNowAndWait()
-            }
-            sessions.removeValue(forKey: id)
+            let keep: Set<String> = self.sessionRegistry.activeProjectID.map { [$0] } ?? []
+            await self.sessionRegistry.trimCache(keeping: keep)
         }
     }
 
@@ -110,49 +75,48 @@ final class AppStore {
                 payload: payload,
                 store: fileStore
             ))
-            sessions[project.id] = session
+            sessionRegistry.store(session, for: project.id)
             return project
         } catch {
             try? fileStore.deleteProject(project.id)
-            errorMessage = "创建失败：\(error.localizedDescription)"
+            feedback.reportError("创建失败：\(error.localizedDescription)")
             return nil
         }
     }
 
     func openSession(for project: Project) -> ProjectSession {
-        if let existing = sessions[project.id] {
+        if let existing = sessionRegistry.session(for: project.id) {
             return existing
         }
-        let decoded = decodedPayload(fileStore.loadPayloadState(project.id), project: project)
+        let decoded = decodedPayload(
+            fileStore.loadPayloadResult(project.id, as: ProjectPayload.self),
+            project: project
+        )
         let session = attachSaveErrorHandler(ProjectSession(
             project: project,
             payload: decoded.payload,
             store: fileStore,
             readOnly: decoded.readOnly
         ))
-        sessions[project.id] = session
+        sessionRegistry.store(session, for: project.id)
         return session
     }
 
-    func cachedSession(for projectID: String) -> ProjectSession? {
-        sessions[projectID]
-    }
-
     func loadedSessionManuscriptIfAvailable(for projectID: String) -> String? {
-        guard let session = sessions[projectID], !session.canReadByPage else { return nil }
+        guard let session = sessionRegistry.session(for: projectID), !session.canReadByPage else { return nil }
         return session.payload.manuscript
     }
 
     func openSessionAsync(for project: Project) async -> ProjectSession {
-        if let existing = sessions[project.id] {
+        if let existing = sessionRegistry.session(for: project.id) {
             return existing
         }
         let store = fileStore
         let id = project.id
         let state = await Task.detached(priority: .userInitiated) {
-            store.loadPayloadState(id)
+            store.loadPayloadResult(id, as: ProjectPayload.self)
         }.value
-        if let existing = sessions[project.id] {
+        if let existing = sessionRegistry.session(for: project.id) {
             return existing
         }
         let decoded = decodedPayload(state, project: project)
@@ -162,19 +126,19 @@ final class AppStore {
             store: fileStore,
             readOnly: decoded.readOnly
         ))
-        sessions[project.id] = session
+        sessionRegistry.store(session, for: project.id)
         return session
     }
 
     private func attachSaveErrorHandler(_ session: ProjectSession) -> ProjectSession {
         session.onSaveError = { [weak self] message in
-            self?.errorMessage = message
+            self?.feedback.reportError(message)
         }
         return session
     }
 
     private func decodedPayload(
-        _ state: FileStore.PayloadLoadState,
+        _ state: FileStore.PayloadLoadResult<ProjectPayload>,
         project: Project
     ) -> (payload: ProjectPayload, readOnly: Bool) {
         switch state {
@@ -183,10 +147,10 @@ final class AppStore {
         case .missing:
             return (ProjectPayload(), false)
         case .corrupted:
-            errorMessage = "「\(project.title)」的数据无法解密或解析，已按只读打开。请从备份恢复；当前编辑不会写回磁盘。"
+            feedback.reportError("「\(project.title)」的数据无法解密或解析，已按只读打开。请从备份恢复；当前编辑不会写回磁盘。")
             return (ProjectPayload(), true)
         case .keyUnavailable:
-            errorMessage = "系统钥匙串暂时不可用（设备可能处于锁定状态），「\(project.title)」已按只读打开。请解锁后重新打开。"
+            feedback.reportError("系统钥匙串暂时不可用（设备可能处于锁定状态），「\(project.title)」已按只读打开。请解锁后重新打开。")
             return (ProjectPayload(), true)
         }
     }
@@ -197,7 +161,7 @@ final class AppStore {
         mutate(&updated)
         projects[index] = updated
         persistProject(updated)
-        sessions[updated.id]?.project = updated
+        sessionRegistry.session(for: updated.id)?.project = updated
     }
 
     func touch(_ project: Project) {
@@ -222,28 +186,13 @@ final class AppStore {
         }
     }
 
-    func showToast(_ text: String, actionTitle: String? = nil, action: (() -> Void)? = nil) {
-        toast = AppToast(message: text, actionTitle: actionTitle, action: action)
-    }
-
-    /// 清空当前轻提示（文案与动作按钮一并清除）。
-    func clearToast() {
-        toast = nil
-    }
-
-    /// 仅当当前展示的仍是同一条提示时清空，避免旧计时器清掉新提示。
-    func clearToast(id: UUID) {
-        guard toast?.id == id else { return }
-        toast = nil
-    }
-
     func trash(_ project: Project) {
         guard let index = projects.firstIndex(where: { $0.id == project.id }) else { return }
         var updated = projects[index]
         updated.trashedAt = Date()
         projects[index] = updated
         persistProject(updated)
-        sessions[project.id] = nil
+        sessionRegistry.remove(for: project.id)
     }
 
     func restore(_ project: Project) {
@@ -254,10 +203,10 @@ final class AppStore {
         do {
             try fileStore.deleteProject(project.id)
         } catch {
-            errorMessage = "删除失败：\(error.localizedDescription)"
+            feedback.reportError("删除失败：\(error.localizedDescription)")
             return
         }
-        sessions[project.id] = nil
+        sessionRegistry.remove(for: project.id)
         reload()
     }
 
@@ -265,7 +214,7 @@ final class AppStore {
         do {
             try fileStore.saveProject(project)
         } catch {
-            errorMessage = "保存失败：\(error.localizedDescription)"
+            feedback.reportError("保存失败：\(error.localizedDescription)")
         }
     }
 
@@ -318,7 +267,7 @@ final class AppStore {
             return copy
         } catch {
             try? fileStore.deleteProject(copy.id)
-            errorMessage = "创建分支失败：\(error.localizedDescription)"
+            feedback.reportError("创建分支失败：\(error.localizedDescription)")
             return project
         }
     }
@@ -370,7 +319,7 @@ final class AppStore {
         }
         session.loadManuscriptIfNeeded()
         guard !(session.isReadOnly && !session.bodyLoaded) else {
-            errorMessage = "当前书稿正文未加载完成，暂无法带正文创建分支。"
+            feedback.reportError("当前书稿正文未加载完成，暂无法带正文创建分支。")
             return nil
         }
         let manuscript = session.payload.manuscript
@@ -416,9 +365,9 @@ final class AppStore {
         do {
             try fileStore.saveSettings(settings)
         } catch {
-            errorMessage = "设置保存失败：\(error.localizedDescription)"
+            feedback.reportError("设置保存失败：\(error.localizedDescription)")
         }
-        refreshAPIKeyCache()
+        credentials.refresh(providers: settings.providers)
     }
 
     /// 修改全局设置并立即落盘。
@@ -449,38 +398,18 @@ final class AppStore {
         updateSettings { mutate(&$0.providers[index]) }
     }
 
-    func keyAccount(for provider: ProviderSetting) -> String {
-        credentials.keyAccount(for: provider)
-    }
-
-    func apiKey(for provider: ProviderSetting) -> String {
-        credentials.apiKey(for: provider)
-    }
-
     func setAPIKey(_ key: String, for provider: ProviderSetting) {
         guard credentials.setAPIKey(key, for: provider) else {
-            errorMessage = "保存 API Key 失败，请检查系统钥匙串权限"
+            feedback.reportError("保存 API Key 失败，请检查系统钥匙串权限")
             return
         }
-    }
-
-    func apiKey(for providerID: String) -> String {
-        credentials.apiKey(for: providerID)
     }
 
     func setAPIKey(_ key: String, for providerID: String) {
         guard credentials.setAPIKey(key, for: providerID) else {
-            errorMessage = "保存 API Key 失败，请检查系统钥匙串权限"
+            feedback.reportError("保存 API Key 失败，请检查系统钥匙串权限")
             return
         }
-    }
-
-    var hasAnyAPIKey: Bool {
-        credentials.hasAnyAPIKey(providers: settings.providers)
-    }
-
-    func isProviderConfigured(_ provider: ProviderSetting) -> Bool {
-        credentials.isProviderConfigured(provider)
     }
 
     func isLockedProvider(_ provider: ProviderSetting) -> Bool {
@@ -508,10 +437,6 @@ final class AppStore {
             settings.activeProviderID = settings.providers.first?.id ?? ""
         }
         saveSettings()
-    }
-
-    func refreshAPIKeyCache() {
-        credentials.refresh(providers: settings.providers)
     }
 
     // MARK: - 当前供应方与用量
@@ -543,27 +468,17 @@ final class AppStore {
         model: String = ""
     ) {
         guard usage.totalTokens > 0 else { return }
-        settings.tokenUsageTotal += usage.totalTokens
-        try? fileStore.saveSettings(settings)
-
-        let promptPart = max(0, usage.promptTokens)
-        let completionPart = max(0, usage.completionTokens)
-        let cachedPart = min(promptPart, max(0, usage.cachedTokens))
-        tokenUsageLedger.record(
+        tokenUsage.record(
             provider: provider,
             model: model,
-            promptTokens: promptPart,
-            completionTokens: completionPart,
-            cachedTokens: cachedPart
+            promptTokens: usage.promptTokens,
+            completionTokens: usage.completionTokens,
+            cachedTokens: usage.cachedTokens
         )
-        try? fileStore.saveTokenUsageLedger(tokenUsageLedger)
     }
 
     func resetTokenUsage() {
-        settings.tokenUsageTotal = 0
-        tokenUsageLedger = TokenUsageLedger()
-        saveSettings()
-        try? fileStore.saveTokenUsageLedger(tokenUsageLedger)
+        tokenUsage.reset()
     }
 
     func makeClient(

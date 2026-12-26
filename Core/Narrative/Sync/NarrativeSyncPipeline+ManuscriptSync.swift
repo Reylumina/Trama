@@ -49,9 +49,7 @@ struct ManuscriptSyncResult: Equatable {
     let threadsUpdated: Int
 }
 
-/// 分段全书同步器：按记录的同步位置顺序扫描正文，分阶段更新档案、事实、关键事件、伏笔与剧情节点。
-@MainActor
-enum ManuscriptSyncEngine {
+extension NarrativeSyncPipeline {
 
     /// 按自然段或换行边界切分未同步的正文区间（UTF-16 安全，不截断代理对），并为续段附带按段落对齐的只读前情参考。
     static func splitIntoSyncChunks(
@@ -149,7 +147,7 @@ enum ManuscriptSyncEngine {
         session: ProjectSession,
         store: AppStore,
         rescanFromStart: Bool = false,
-        targetChunkUTF16: Int = 3_500,
+        targetChunkUTF16: Int = NarrativeConfig.Sync.chunkTargetUTF16,
         onProgress: (@MainActor @Sendable (ManuscriptSyncProgress) -> Void)? = nil
     ) async throws -> ManuscriptSyncResult {
         let context = try WorldRequestContext.makeForNarrativeSync(store: store)
@@ -173,13 +171,6 @@ enum ManuscriptSyncEngine {
         var threadsUpdated = 0
         var newlyCreatedEntityIDs: [String] = []
         var entityTouchCounts: [String: Int] = [:]
-    }
-
-    private struct Stage1Output {
-        let result: (upserts: [EntityPage], factEvents: [WorldFactEvent])
-        let existingEntityIDs: Set<String>
-        let entitiesBeforeByID: [String: EntityPage]
-        let workingWorkspace: NarrativeState
     }
 
     private static func resetWorkspaceForFullRescan(_ workspace: inout NarrativeState) {
@@ -234,10 +225,10 @@ enum ManuscriptSyncEngine {
         targetChunkUTF16: Int,
         onProgress: (@MainActor @Sendable (ManuscriptSyncProgress) -> Void)?
     ) async throws -> ManuscriptSyncResult {
-        var workspace = session.ensureNarrativeState()
+        var workspace = session.narrative.ensureState()
         if rescanFromStart {
             resetWorkspaceForFullRescan(&workspace)
-            session.noteNarrativeStateUpdated(workspace)
+            session.narrative.noteUpdated(workspace)
         }
 
         let fullUTF16Length = session.manuscriptUTF16Length
@@ -249,7 +240,7 @@ enum ManuscriptSyncEngine {
         guard !chunks.isEmpty else {
             if workspace.syncedManuscriptUTF16Offset < fullUTF16Length {
                 workspace.syncedManuscriptUTF16Offset = fullUTF16Length
-                session.noteNarrativeStateUpdated(workspace)
+                session.narrative.noteUpdated(workspace)
             }
             return ManuscriptSyncResult(
                 processedChunks: 0,
@@ -298,6 +289,7 @@ enum ManuscriptSyncEngine {
     ) async throws {
         let nodeID = "sync_\(UUID().uuidString)"
         let pageIndex = max(0, chunk.utf16Start / pageSize)
+        let projectID = session.project.id
 
         onProgress?(
             ManuscriptSyncProgress(
@@ -309,12 +301,13 @@ enum ManuscriptSyncEngine {
                 stageLabel: "提取档案"
             )
         )
-        let stage1 = try await runStage1EntityExtraction(
+        let stage1 = try await extractEntityStage(
             chunk: chunk,
             nodeID: nodeID,
             pageIndex: pageIndex,
             session: session,
-            context: context
+            context: context,
+            projectID: projectID
         )
 
         onProgress?(
@@ -327,19 +320,19 @@ enum ManuscriptSyncEngine {
                 stageLabel: "提取剧情"
             )
         )
-        let stage2PayloadAndRaw = try await runStage2PlotExtraction(
+        let stage2 = try await extractPlotStage(
             chunk: chunk,
             workingWorkspace: stage1.workingWorkspace,
-            context: context
+            context: context,
+            projectID: projectID
         )
 
-        let chunkCounts = try commitSyncedChunkNode(
+        let chunkCounts = try commitFullRescanChunk(
             chunk: chunk,
             nodeID: nodeID,
             pageIndex: pageIndex,
             stage1: stage1,
-            rawStage2: stage2PayloadAndRaw.raw,
-            stage2Mapping: stage2PayloadAndRaw.mapping,
+            stage2: stage2,
             session: session
         )
         metrics.newlyCreatedEntityIDs.append(contentsOf: chunkCounts.newEntityIDs)
@@ -363,201 +356,6 @@ enum ManuscriptSyncEngine {
                 threadsUpdated: metrics.threadsUpdated,
                 stageLabel: ""
             )
-        )
-    }
-
-    private static func runStage1EntityExtraction(
-        chunk: ManuscriptSyncChunk,
-        nodeID: String,
-        pageIndex: Int,
-        session: ProjectSession,
-        context: WorldRequestContext
-    ) async throws -> Stage1Output {
-        let workspace = session.ensureNarrativeState()
-        let stateBefore = workspace.currentState()
-        let snapshotBefore = stateBefore.extractionSnapshot()
-        let existingEntityIDs = Set(snapshotBefore.knownEntities.map(\.id))
-
-        let stage1Payload = EntityExtractor.buildExtractionPayload(
-            manuscriptTail: chunk.text,
-            leadingContext: chunk.leadingContext,
-            existingPages: snapshotBefore.knownEntities,
-            existingFactsByEntity: snapshotBefore.factsByEntity,
-            includeFacts: true
-        )
-        let rawStage1 = try await context.completeStructured(
-            stage1Payload.messages,
-            temperature: NarrativeConfig.Sync.deltaTemperature
-        )
-        try Task.checkCancellation()
-
-        var workingWorkspace = session.ensureNarrativeState()
-        let latestSnapshot = workingWorkspace.extractionSnapshot()
-        let stage1Result = try EntityExtractor.parseEntitiesAndFacts(
-            from: rawStage1,
-            excerpt: chunk.text,
-            nodeID: nodeID,
-            pageIndex: pageIndex,
-            baseUTF16Offset: chunk.utf16Start,
-            existingPages: latestSnapshot.knownEntities,
-            existingFactsByEntity: latestSnapshot.factsByEntity,
-            idMapping: stage1Payload.mapping
-        )
-        let stage1Delta = PlotNodeDelta(
-            entityPageUpserts: stage1Result.upserts,
-            factEvents: stage1Result.factEvents
-        )
-        if !stage1Delta.isEmpty {
-            // 仅在内存叙事状态演进供阶段 2 读取，待两阶段均成功后随 PlotNode 原子落盘。
-            workingWorkspace.applyLedgerDelta(stage1Delta, sourceNodeID: nodeID)
-        }
-        return Stage1Output(
-            result: (upserts: stage1Result.upserts, factEvents: stage1Result.factEvents),
-            existingEntityIDs: existingEntityIDs,
-            entitiesBeforeByID: stateBefore.entityPages,
-            workingWorkspace: workingWorkspace
-        )
-    }
-
-    private static func runStage2PlotExtraction(
-        chunk: ManuscriptSyncChunk,
-        workingWorkspace: NarrativeState,
-        context: WorldRequestContext
-    ) async throws -> (raw: String, mapping: EntityResolver.ExtractionIDMapping) {
-        let stage2Snapshot = workingWorkspace.extractionSnapshot()
-        let stage2Payload = DeltaExtractor.buildPlotExtractionPayload(
-            excerpt: chunk.text,
-            leadingContext: chunk.leadingContext,
-            knownEntities: stage2Snapshot.knownEntities,
-            existingBeliefsByCharacter: stage2Snapshot.beliefsByCharacter,
-            activeThreads: stage2Snapshot.activeThreads,
-            activeEvents: stage2Snapshot.activeEvents,
-            recentResolvedEvents: stage2Snapshot.recentResolvedEvents
-        )
-        let rawStage2 = try await context.completeStructured(
-            stage2Payload.messages,
-            temperature: NarrativeConfig.Sync.deltaTemperature
-        )
-        try Task.checkCancellation()
-        return (raw: rawStage2, mapping: stage2Payload.mapping)
-    }
-
-    private static func filterConcurrentSafeUpserts(
-        _ upserts: [EntityPage],
-        existingEntityIDs: Set<String>,
-        entitiesBeforeByID: [String: EntityPage],
-        in latestWorkspace: NarrativeState
-    ) -> [EntityPage] {
-        upserts.filter { candidate in
-            guard existingEntityIDs.contains(candidate.id) else { return true }
-            guard let current = latestWorkspace.entityPages[candidate.id] else { return false }
-            if let before = entitiesBeforeByID[candidate.id], current.updatedAt > before.updatedAt {
-                return false
-            }
-            return true
-        }
-    }
-
-    private static func commitSyncedChunkNode(
-        chunk: ManuscriptSyncChunk,
-        nodeID: String,
-        pageIndex: Int,
-        stage1: Stage1Output,
-        rawStage2: String,
-        stage2Mapping: EntityResolver.ExtractionIDMapping,
-        session: ProjectSession
-    ) throws -> (newEntityIDs: [String], eventsUpdated: Int, threadsUpdated: Int) {
-        // 重载最新叙事状态并按顺序重放两阶段增量，避免 stage 2 等待期间覆盖并发删除或编辑。
-        var finalWorkspace = session.ensureNarrativeState()
-        let safeStage1Upserts = filterConcurrentSafeUpserts(
-            stage1.result.upserts,
-            existingEntityIDs: stage1.existingEntityIDs,
-            entitiesBeforeByID: stage1.entitiesBeforeByID,
-            in: finalWorkspace
-        )
-        let safeStage1Delta = PlotNodeDelta(
-            entityPageUpserts: safeStage1Upserts,
-            factEvents: stage1.result.factEvents
-        )
-        if !safeStage1Delta.isEmpty {
-            finalWorkspace.applyLedgerDelta(safeStage1Delta, sourceNodeID: nodeID)
-        }
-        let finalSnapshot = finalWorkspace.extractionSnapshot()
-        let stage2Result = try DeltaExtractor.parsePlotDelta(
-            from: rawStage2,
-            excerpt: chunk.text,
-            nodeID: nodeID,
-            pageIndex: pageIndex,
-            baseUTF16Offset: chunk.utf16Start,
-            knownEntities: finalSnapshot.knownEntities,
-            existingBeliefsByCharacter: finalSnapshot.beliefsByCharacter,
-            activeEvents: finalSnapshot.activeEvents,
-            idMapping: stage2Mapping
-        )
-
-        AnchorExtractor.appendPage(
-            chunk.text,
-            pageIndex: pageIndex,
-            baseUTF16Offset: chunk.utf16Start,
-            knownEntities: finalSnapshot.knownEntities,
-            to: &finalWorkspace.anchorIndex
-        )
-
-        var combinedDelta = PlotNodeDelta(
-            entityPageUpserts: safeStage1Upserts,
-            factEvents: stage1.result.factEvents,
-            epistemicBeliefs: stage2Result.delta.epistemicBeliefs,
-            threadEvents: stage2Result.delta.threadEvents,
-            episodicEvents: stage2Result.delta.episodicEvents,
-            pyramidPatch: stage2Result.delta.pyramidPatch
-        )
-        if combinedDelta.pyramidPatch == nil {
-            combinedDelta.pyramidPatch = NarrativePyramidPatch(
-                anchorIndexVersion: finalWorkspace.anchorIndex.version
-            )
-        } else if combinedDelta.pyramidPatch?.anchorIndexVersion == nil {
-            combinedDelta.pyramidPatch?.anchorIndexVersion = finalWorkspace.anchorIndex.version
-        }
-
-        let trimmedChunk = chunk.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let anchor = TextSpanAnchor.make(
-            pageIndex: pageIndex,
-            utf16Start: chunk.utf16Start,
-            utf16Length: max(0, chunk.utf16End - chunk.utf16Start),
-            quote: String(trimmedChunk.prefix(80)),
-            paragraphText: trimmedChunk
-        )
-        let sceneSummary = combinedDelta.pyramidPatch?.addedRecentSceneCards.first?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let snippet = CommitCoordinator.compactLineSnippet(chunk.text, limit: 28)
-        let summaryText = !sceneSummary.isEmpty ? sceneSummary : (snippet.isEmpty ? "同步正文片段" : snippet)
-        let node = PlotNode(
-            id: nodeID,
-            parentID: finalWorkspace.storyGraph.headNodeID,
-            origin: .manuscriptSync,
-            summary: summaryText,
-            manuscriptAnchor: anchor,
-            sourceMessageID: nil,
-            delta: combinedDelta
-        )
-
-        try finalWorkspace.storyGraph.appendNode(node)
-        var stage2ApplyDelta = stage2Result.delta
-        stage2ApplyDelta.pyramidPatch = combinedDelta.pyramidPatch
-        finalWorkspace.applyLedgerDelta(stage2ApplyDelta, sourceNodeID: nodeID)
-        finalWorkspace.syncedManuscriptUTF16Offset = max(
-            finalWorkspace.syncedManuscriptUTF16Offset,
-            chunk.utf16End
-        )
-        session.noteNarrativeStateUpdated(finalWorkspace)
-
-        let newIDsThisChunk = stage1.result.upserts
-            .filter { !stage1.existingEntityIDs.contains($0.id) }
-            .map(\.id)
-        return (
-            newEntityIDs: newIDsThisChunk,
-            eventsUpdated: stage2Result.delta.episodicEvents.count,
-            threadsUpdated: stage2Result.delta.threadEvents.count
         )
     }
 }

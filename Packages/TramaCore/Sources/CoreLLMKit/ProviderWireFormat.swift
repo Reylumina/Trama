@@ -315,7 +315,10 @@ public extension ProviderSetting {
         thinkingCapability(for: resolvedModel)
     }
 
-    func thinkingCapability(for model: String) -> ThinkingCapability {
+    func thinkingCapability(
+        for model: String,
+        cache: ModelThinkingCache = .shared
+    ) -> ThinkingCapability {
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveModel = trimmed.isEmpty ? resolvedModel : trimmed
         var capability: ThinkingCapability
@@ -336,7 +339,7 @@ public extension ProviderSetting {
             )
         }
 
-        if let spec = ModelThinkingCache.shared.spec(providerID: id, model: effectiveModel) {
+        if let spec = cache.spec(providerID: id, model: effectiveModel) {
             capability = Self.applyingRemoteSpec(spec, to: capability)
         }
         return Self.sanitized(capability)
@@ -414,7 +417,7 @@ public extension ProviderSetting {
                 wireFormat: .anthropicEnabledToggle,
                 constraints: baseConstraints
             )
-        case .openAI, .hunyuan, .grok:
+        case .openAI, .hunyuan:
             return ThinkingCapability(
                 support: defaultSupport,
                 wireFormat: .anthropicAdaptive,
@@ -435,9 +438,7 @@ public extension ProviderSetting {
     ) -> ThinkingCapability {
         let constraints = ThinkingConstraints(forbidsTemperatureWhenThinking: true)
         let defaultSupport = ThinkingSupport.discrete(
-            levels: preset == .grok
-                ? [.low, .medium, .high, .xhigh]
-                : [.low, .medium, .high, .xhigh, .max],
+            levels: [.low, .medium, .high, .xhigh, .max],
             canDisable: true
         )
         let support: ThinkingSupport
@@ -489,12 +490,6 @@ public extension ProviderSetting {
             return ThinkingCapability(
                 support: gatewayModelSupport(for: model, wireProtocol: .chatCompletions) ?? fallback,
                 wireFormat: .openAIChatEffort(emitNoneWhenOff: false),
-                constraints: ThinkingConstraints()
-            )
-        case .grok:
-            return ThinkingCapability(
-                support: .discrete(levels: [.low, .medium, .high, .xhigh], canDisable: true),
-                wireFormat: .openAIChatEffort(emitNoneWhenOff: true),
                 constraints: ThinkingConstraints()
             )
         case .miniMax:
@@ -576,9 +571,6 @@ public extension ProviderSetting {
         }
         if let gpt = openAIActiveModelSupport(for: model, wireProtocol: wireProtocol) {
             return gpt
-        }
-        if name.contains("grok") {
-            return .discrete(levels: [.low, .medium, .high, .xhigh], canDisable: true)
         }
         if name.contains("qwen") {
             return .discrete(levels: [.low, .medium, .high, .xhigh], canDisable: true)

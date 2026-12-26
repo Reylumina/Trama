@@ -1,16 +1,17 @@
 import CoreModelKit
 import CoreNarrativeKit
+import CoreTextKit
 import Foundation
 import Testing
 
-@Suite("CoreManuscriptIndex")
+@Suite("CoreManuscriptIndex", .tags(.recall))
 struct CoreManuscriptIndexTests {
 
     @Test("中文分词、断句、80行目录索引预留伏笔与中文查询召回")
     func tokenizerSentencesIndexAndChineseRecall() {
         let t0 = Date(timeIntervalSince1970: 1_795_970_000)
         let segmentedWords = ManuscriptIndex.tokenize("林昭在城隍庙找到青铜令牌")
-        let segmentedSentences = EntityResolver.splitSentences("核心性格冷静。他低声道：“你敢么？”说罢起身离开。")
+        let segmentedSentences = NarrativeTextUtilities.splitSentences("核心性格冷静。他低声道：“你敢么？”说罢起身离开。")
         let denseIndexState = NarrativeSnapshot(
             atNodeID: "root",
             pathNodeIDs: ["root"],
@@ -100,5 +101,50 @@ struct CoreManuscriptIndexTests {
         )
         #expect(recalled.contains { $0.text.contains("三道云纹") })
         #expect(recalled.allSatisfy { !$0.text.contains("沉银信物") })
+    }
+
+    @Test("BM25 早期历史召回排除当前末尾窗口覆盖内容")
+    func historicalExcerptRecallExcludesActiveWindow() {
+        let early = "第一章：林昭在雾港城老码头买下一艘黑木船，船舱暗格里藏着一张泛黄海图。\n"
+        let filler = String(repeating: "夜风吹过长街，众人各自沉默赶路。\n", count: 30)
+        let recent = "第十章：林昭站在客栈二楼，望着远处海面。"
+        let recalled = ManuscriptIndex.recallHistoricalExcerpts(
+            fullManuscript: early + filler + recent,
+            activeWindowText: recent,
+            queryTerms: ["林昭", "海图"],
+            instructionText: "林昭取出早年买船时藏起来的东西"
+        )
+        let combined = recalled.map(\.text).joined(separator: "\n")
+        #expect(!recalled.isEmpty)
+        #expect(combined.contains("泛黄海图"))
+        #expect(!combined.contains("站在客栈二楼"))
+    }
+
+    @Test("别名展开时间分桶取样与领域专名分词过滤停用词")
+    func aliasTimeBucketsAndDomainLexicon() {
+        let pages = (0..<12).map { idx -> String in
+            idx == 5
+                ? "第\(idx + 1)页：青衫客在破庙里取出了青铜匣。\n"
+                : "第\(idx + 1)页：小昭沿着长街缓步前行，雨水打湿石阶。\n"
+        }
+        let bucket = ManuscriptIndex.grepManuscriptDetailed(
+            pages: pages,
+            pattern: "林昭",
+            maxMatches: 5,
+            aliasGroups: [["林昭", "小昭", "青衫客"]]
+        )
+        #expect(bucket.totalMatchCount == 12)
+        #expect(bucket.matches.count == 5)
+        #expect(bucket.matches.contains { $0.pageIndex >= 3 && $0.pageIndex <= 8 })
+        #expect(!bucket.pageDistributionSummary.isEmpty)
+
+        let tokens = ManuscriptIndex.tokenize(
+            "他的青云剑藏在北境幽篁谷里",
+            domainTerms: ["青云剑", "幽篁谷"]
+        )
+        #expect(tokens.contains("青云剑"))
+        #expect(tokens.contains("幽篁谷"))
+        #expect(!tokens.contains("的"))
+        #expect(!tokens.contains("在"))
     }
 }

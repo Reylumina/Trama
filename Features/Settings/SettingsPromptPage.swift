@@ -36,7 +36,7 @@ struct SettingsPromptPage: View {
                 CorpusPane(store: store) { entry in
                     // 设置页为配置管理入口，取用操作将原句直接写入剪贴板。
                     UIPasteboard.general.string = entry.text
-                    store.toast = "已复制原句"
+                    store.feedback.toast = "已复制原句"
                 }
             } label: {
                 SettingsLabelRow(

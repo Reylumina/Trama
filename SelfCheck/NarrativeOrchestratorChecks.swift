@@ -100,7 +100,7 @@ extension SelfCheck {
             _ = bm25.updatePage(index: 1, text: p1, utf16Start: (p0 as NSString).length + 2)
 
             var settings = AppSettings()
-            settings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-chat")]
+            settings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-flash")]
             settings.activeProviderID = settings.providers[0].id
             settings.corpusEnabled = true
 
@@ -334,14 +334,14 @@ extension SelfCheck {
 
             // 1. 属性同义归一、同一 slotKey 时间线覆写与瞬时动作拦截
             try expect(
-                WorldFactEvent.canonicalAttribute("当前位置") == "location"
-                    && WorldFactEvent.canonicalAttribute("所在") == "location"
-                    && WorldFactEvent.canonicalAttribute("短期目标") == "goal"
-                    && WorldFactEvent.canonicalAttribute("眼下状态") == "status"
-                    && WorldFactEvent.canonicalAttribute("对沈清秋") == "relation:沈清秋"
-                    && WorldFactEvent.canonicalAttribute("归属") == FactAttribute.Key.owner
-                    && WorldFactEvent.canonicalAttribute("行动") == nil
-                    && WorldFactEvent.canonicalAttribute("action") == nil,
+                FactAttribute.canonical("当前位置") == "location"
+                    && FactAttribute.canonical("所在") == "location"
+                    && FactAttribute.canonical("短期目标") == "goal"
+                    && FactAttribute.canonical("眼下状态") == "status"
+                    && FactAttribute.canonical("对沈清秋") == "relation:沈清秋"
+                    && FactAttribute.canonical("归属") == FactAttribute.Key.owner
+                    && FactAttribute.canonical("行动") == nil
+                    && FactAttribute.canonical("action") == nil,
                 "属性规范化应归一中英文同义键并拦截瞬时动作"
             )
 
@@ -666,7 +666,7 @@ extension SelfCheck {
                 store: files
             )
             let sampleEntity = EntityPage(id: "e_lin", kind: .character, name: "林昭", summary: "谨慎")
-            _ = try session.commitNarrativeDelta(
+            _ = try session.narrative.commitDelta(
                 PlotNodeDelta(
                     entityPageUpserts: [sampleEntity]
                 ),
@@ -675,14 +675,14 @@ extension SelfCheck {
 
             session.resetBookState()
 
-            let resetState = session.ensureNarrativeState().currentState()
+            let resetState = session.narrative.ensureState().currentState()
             try expect(
                 session.manuscript == "第一章 雨夜。\n\n林昭推门而入。"
                     && session.payload.chapters == [chapter]
                     && resetState.entityPages.isEmpty
                     && resetState.activeFacts.isEmpty
                     && session.payload.messages.isEmpty
-                    && session.styleTemplate.isEmpty
+                    && session.narrative.styleTemplate.isEmpty
                     && session.payload.requestSnapshots.isEmpty
                     && session.payload.continuationAnchor == nil
                     && session.payload.sceneBoundaryOffset == nil

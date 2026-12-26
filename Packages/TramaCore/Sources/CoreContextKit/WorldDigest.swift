@@ -1,29 +1,25 @@
-// 世界刷新用的正文切段：按 token 预算切片，尽量在换行处断开。
-
-import CoreContextKit
 import Foundation
 
-/// 把正文切成可单独送给模型的片段。
-enum WorldDigest {
+/// 把正文切成可单独送给模型的片段，按 token 预算切片并尽量在换行处断开。
+public enum WorldDigest {
     /// 段间重叠 token 数，避免跨段人名与因果被切断。
-    static let overlapTokens = 96
+    public static let overlapTokens = 96
 
-    /// 一个正文分段：文本与在全文里的码点范围。
-    ///
-    /// 包含分段序号与在全文中的码点区间，为提示词提供精确上下文定位信息。
-    struct Chunk: Hashable {
-        let text: String
-        /// 0-based 起点。
-        let startCodePoint: Int
-        /// 0-based 终点，开区间。
-        let endCodePoint: Int
+    /// 正文分段：文本与在全文中的 0-based 码点区间（半开）。
+    public struct Chunk: Hashable, Sendable {
+        public let text: String
+        public let startCodePoint: Int
+        public let endCodePoint: Int
+
+        public init(text: String, startCodePoint: Int, endCodePoint: Int) {
+            self.text = text
+            self.startCodePoint = startCodePoint
+            self.endCodePoint = endCodePoint
+        }
     }
 
-    /// 按 token 预算切段，段间保留 overlapTokens 回退。
-    ///
-    /// 中文按 1 字 ≈ 1 token，英文/数字按 0.28，与预算使用同一套权重，
-    /// 避免按固定字符数切分导致英文书超预算或古文过碎。
-    static func chunks(
+    /// 按 token 预算切段，段间保留 `overlapTokens` 回退。
+    public static func chunks(
         of text: String,
         tokenBudget: Int,
         overlapTokens: Int = overlapTokens
@@ -55,7 +51,6 @@ enum WorldDigest {
                 cursor = after
             }
 
-            // 保障游标每次至少推进一个字符，防止死循环。
             if cursor == start {
                 cursor = text.index(after: start)
             }
@@ -74,7 +69,6 @@ enum WorldDigest {
             ))
             if end == text.endIndex { break }
 
-            // 从段尾回退预设重叠 token 数作为下一分段起点，优先对齐换行符。
             var back = end
             var overlap = 0.0
             while back > start {

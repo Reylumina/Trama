@@ -106,28 +106,26 @@ struct ProjectArchiveSection: View {
     @MainActor
     private func prepareExport() {
         guard let project = selectedProject else {
-            store.errorMessage = "书架里还没有书项目"
+            store.feedback.errorMessage = "书架里还没有书项目"
             return
         }
         isPreparingExport = true
         // 先将挂起的编辑变更同步落盘，再从磁盘读取全文，避免阻塞主线程并确保获取最新改动。
-        let session = store.cachedSession(for: project.id)
+        let session = store.sessionRegistry.session(for: project.id)
         let files = store.fileStore
         let universeEntries = store.settings.universeEntries
         Task { @MainActor in
             defer { isPreparingExport = false }
             do {
                 await session?.saveNowAndWait()
-                let data = try await Task.detached(priority: .userInitiated) {
-                    try Self.buildProjectArchiveData(
-                        project: project,
-                        files: files,
-                        universeEntries: universeEntries
-                    )
-                }.value
+                let data = try await Self.buildProjectArchiveData(
+                    project: project,
+                    files: files,
+                    universeEntries: universeEntries
+                )
                 onExportReady(data, Archive.filename(kind: .project))
             } catch {
-                store.errorMessage = error.localizedDescription
+                store.feedback.errorMessage = error.localizedDescription
             }
         }
     }
@@ -136,7 +134,7 @@ struct ProjectArchiveSection: View {
         project: Project,
         files: FileStore,
         universeEntries: [UniverseEntry]
-    ) throws -> Data {
+    ) async throws -> Data {
         let narrative = try loadArchiveNarrative(files: files, project: project, isFull: false)
         let backup = Archive.ProjectBackup(
             project: project,
@@ -189,12 +187,12 @@ struct FullArchiveSection: View {
     @MainActor
     private func prepareExport() {
         guard !store.projects.isEmpty else {
-            store.errorMessage = "书架里还没有书项目"
+            store.feedback.errorMessage = "书架里还没有书项目"
             return
         }
         isPreparingExport = true
         let projects = store.projects
-        let sessions = projects.compactMap { store.cachedSession(for: $0.id) }
+        let sessions = projects.compactMap { store.sessionRegistry.session(for: $0.id) }
         let files = store.fileStore
         let settings = store.settings
         let universeEntries = store.settings.universeEntries
@@ -204,17 +202,15 @@ struct FullArchiveSection: View {
                 for session in sessions {
                     await session.saveNowAndWait()
                 }
-                let data = try await Task.detached(priority: .userInitiated) {
-                    try Self.buildFullArchiveData(
-                        projects: projects,
-                        files: files,
-                        settings: settings,
-                        universeEntries: universeEntries
-                    )
-                }.value
+                let data = try await Self.buildFullArchiveData(
+                    projects: projects,
+                    files: files,
+                    settings: settings,
+                    universeEntries: universeEntries
+                )
                 onExportReady(data, Archive.filename(kind: .full))
             } catch {
-                store.errorMessage = error.localizedDescription
+                store.feedback.errorMessage = error.localizedDescription
             }
         }
     }
@@ -224,7 +220,7 @@ struct FullArchiveSection: View {
         files: FileStore,
         settings: AppSettings,
         universeEntries: [UniverseEntry]
-    ) throws -> Data {
+    ) async throws -> Data {
         let backups = try projects.map { project -> Archive.ProjectBackup in
             let narrative = try loadArchiveNarrative(files: files, project: project, isFull: true)
             return Archive.ProjectBackup(

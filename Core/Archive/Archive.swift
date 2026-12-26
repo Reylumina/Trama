@@ -10,7 +10,6 @@ enum Archive {
     // MARK: - 常量
 
     static let maxBytes = 314_572_800
-    static let maxBytesText = "300 MiB"
     static let envelopeVersion = 2
     static let payloadVersion = 2
     static let plainCompressionName = "none"
@@ -123,8 +122,6 @@ enum Archive {
         var settings: AppSettings
         var projects: [ProjectBackup]
         var activeProjectID: String
-        /// 存档 `settings` 对象实际包含的顶层键，供 `mergeSettings` 仅覆盖明确出现的字段。
-        var settingsKeyNames: Set<String> = []
 
         private enum CodingKeys: String, CodingKey {
             case formatVersion, createdAt, settings, projects
@@ -158,11 +155,6 @@ enum Archive {
                 )
             }
             settings = try c.decode(AppSettings.self, forKey: .settings)
-            if let rawSettings = try? c.decode([String: ArchiveAnyValue].self, forKey: .settings) {
-                settingsKeyNames = Set(rawSettings.keys)
-            } else {
-                settingsKeyNames = []
-            }
             projects = try c.decode([ProjectBackup].self, forKey: .projects)
             activeProjectID = try c.decode(String.self, forKey: .activeProjectID)
         }
@@ -296,8 +288,19 @@ enum Archive {
     }
 }
 
-private struct ArchiveAnyValue: Decodable {
-    init(from decoder: Decoder) throws {
-        _ = try? decoder.singleValueContainer()
+extension ArchiveBookSummary {
+    /// 导入结果卡片逐项展示的统计维度。
+    var previewStats: [(label: String, value: String)] {
+        var stats: [(label: String, value: String)] = []
+        if messageCount > 0 {
+            stats.append((label: "对话", value: "\(messageCount) 条"))
+        }
+        if entityPageCount > 0 {
+            stats.append((label: "档案", value: "\(entityPageCount) 页"))
+        }
+        if eventCount > 0 {
+            stats.append((label: "剧情事件", value: "\(eventCount) 条"))
+        }
+        return stats
     }
 }

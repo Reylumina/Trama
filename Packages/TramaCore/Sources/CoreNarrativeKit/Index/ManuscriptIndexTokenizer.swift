@@ -5,9 +5,6 @@ extension ManuscriptIndex {
 
     // MARK: - 中文分词、领域专名保护与查询词归一化
 
-    /// 中文高频单字与常见小说双字停用词，降低虚词对 BM25F 长度归一化与打分的污染。
-    public static let stopTokens: Set<String> = CJKTokenizerCore.baseStopTokens
-
     /// 将领域专名词典预处理为小写且按长度降序的稳定列表，避免在每个句窗内重复排序。
     public static func sortedDomainTerms(_ domainTerms: Set<String>) -> [String] {
         guard !domainTerms.isEmpty else { return [] }
@@ -60,18 +57,6 @@ extension ManuscriptIndex {
         let leading = includeDomainMatches
             ? extractDomainTermMatches(in: text, domainTerms: domainTerms)
             : []
-        return CJKTokenizerCore.tokenize(text, stopTokens: stopTokens, leadingTokens: leading)
-    }
-
-    public static func fallbackBigramTokens(_ text: String) -> [String] {
-        CJKTokenizerCore.fallbackBigramTokens(text, stopTokens: stopTokens)
-    }
-
-    public static func containsCJK(_ text: String) -> Bool {
-        CJKTokenizerCore.containsCJK(text)
-    }
-
-    public static func isCJK(_ ch: Character) -> Bool {
-        CJKTokenizerCore.isCJK(ch)
+        return CJKTokenizerCore.tokenize(text, leadingTokens: leading)
     }
 }

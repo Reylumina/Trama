@@ -1,19 +1,19 @@
-import CoreContextKit
+﻿import CoreContextKit
 import CoreLLMKit
 import CoreModelKit
 import Foundation
-import CoreNarrativeKit
+import CoreTextKit
 
 /// 只读叙事工具执行所需的本地上下文，全部检索严格限定于当前写作锚点之前的已确立内容。
-struct NarrativeToolContext {
-    var pages: [String]
-    var causalLimit: Int?
-    var materializedState: NarrativeSnapshot
-    var losslessHistory: [LLMMessage]
-    var bm25Index: ManuscriptIndex.IncrementalBM25Index?
-    var povCharacterID: String?
+public struct NarrativeToolContext {
+    public var pages: [String]
+    public var causalLimit: Int?
+    public var materializedState: NarrativeSnapshot
+    public var losslessHistory: [LLMMessage]
+    public var bm25Index: ManuscriptIndex.IncrementalBM25Index?
+    public var povCharacterID: String?
 
-    init(
+    public init(
         pages: [String] = [],
         causalLimit: Int? = nil,
         materializedState: NarrativeSnapshot,
@@ -30,23 +30,29 @@ struct NarrativeToolContext {
     }
 }
 
-struct NarrativeToolExecution: Equatable {
-    var callID: String
-    var toolName: String
-    var output: String
+public struct NarrativeToolExecution: Equatable, Sendable {
+    public var callID: String
+    public var toolName: String
+    public var output: String
+
+    public init(callID: String, toolName: String, output: String) {
+        self.callID = callID
+        self.toolName = toolName
+        self.output = output
+    }
 }
 
 /// 固定只读回查工具契约与本地执行器：工具列表保持静态以利前缀缓存，
 /// 不支持工具调用的网关则自动跳过工具声明并在本地完成预补检。
-enum NarrativeReadTools {
+public enum NarrativeReadTools {
 
-    static let maxStepsPerTurn = 2
+    public static let maxStepsPerTurn = 2
 
-    static let grepManuscriptName = "grep_manuscript"
-    static let readEntityPageName = "read_entity_page"
-    static let restoreTurnName = "restore_turn"
+    public static let grepManuscriptName = "grep_manuscript"
+    public static let readEntityPageName = "read_entity_page"
+    public static let restoreTurnName = "restore_turn"
 
-    static let definitions: [LLMToolDefinition] = [
+    public static let definitions: [LLMToolDefinition] = [
         LLMToolDefinition(
             name: grepManuscriptName,
             description: "在已写正文中检索远期确切措辞（非正则模式自动展开同实体别名并支持空格多词共现，超限时按全书进度分桶抽样并回显页段分布），自动截断当前续写锚点之后的未发生剧情。",
@@ -71,12 +77,12 @@ enum NarrativeReadTools {
     ]
 
     /// 判断当前服务商是否宜默认开启原生只读工具声明；不支持或已降级的通道返回 false。
-    static func supportsNativeTools(provider: ProviderSetting?) -> Bool {
+    public static func supportsNativeTools(provider: ProviderSetting?) -> Bool {
         guard let provider else { return false }
         return !provider.disablesNativeTools
     }
 
-    static func execute(
+    public static func execute(
         call: LLMToolCall,
         context: NarrativeToolContext
     ) -> NarrativeToolExecution {
@@ -292,7 +298,7 @@ enum NarrativeReadTools {
         }
 
         let allPages = sortedEntityPages(in: state)
-        let normalizedNeedle = EntityResolver.normalizeName(needle)
+        let normalizedNeedle = NarrativeTextUtilities.normalizeName(needle)
         let exactNormalizedHits = exactNameMatches(in: allPages, normalizedNeedle: normalizedNeedle)
         if !exactNormalizedHits.isEmpty {
             var combined = exactNormalizedHits
@@ -344,7 +350,7 @@ enum NarrativeReadTools {
 
     private static func normalizedNames(of page: EntityPage) -> [String] {
         ([page.name] + page.aliases + page.triggerKeywords)
-            .map(EntityResolver.normalizeName)
+            .map(NarrativeTextUtilities.normalizeName)
     }
 
     private static func exactNameMatches(

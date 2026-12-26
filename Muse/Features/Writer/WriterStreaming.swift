@@ -47,7 +47,7 @@ extension WriterController {
             maxTokens: request.maxTokens,
             inputBudgetTokens: plan.effectiveInputBudget,
             contextWindow: plan.contextWindow
-                ?? TokenEstimator.contextWindow(for: model),
+                ?? ModelContextCatalog.contextWindow(for: model),
             estimatedInputTokens: prepared.estimatedInputTokens
         )
 
@@ -208,9 +208,19 @@ extension WriterController {
         if let existing { return existing }
         guard !manuscript.isEmpty else { return nil }
         let cache = session.recallIndexCache
-        return await Task.detached(priority: .userInitiated) {
-            cache.index(manuscript: manuscript, continuationAnchor: causalLimit)
-        }.value
+        return await Self.buildRecallIndex(
+            cache: cache,
+            manuscript: manuscript,
+            causalLimit: causalLimit
+        )
+    }
+
+    private nonisolated static func buildRecallIndex(
+        cache: RecallIndexCache,
+        manuscript: String,
+        causalLimit: Int?
+    ) async -> ManuscriptRecallIndex? {
+        cache.index(manuscript: manuscript, continuationAnchor: causalLimit)
     }
 
     private func appendRecallToolRoundMessages(
@@ -260,34 +270,41 @@ extension WriterController {
         roundContext.losslessHistory = calls.contains {
             $0.functionName == MuseRecallTools.restoreTurnName
         } ? toolHistory : []
-        let toolTask = Task.detached(priority: .userInitiated) {
-            var currentDelivered = deliveredParagraphs
-            var results: [MuseRecallToolExecution] = []
-            results.reserveCapacity(calls.count)
-            for call in calls {
-                if Task.isCancelled {
-                    results.append(MuseRecallToolExecution(
-                        callID: call.id,
-                        toolName: call.functionName,
-                        output: ""
-                    ))
-                    continue
-                }
-                let execution = MuseRecallTools.execute(
-                    call: call,
-                    context: roundContext,
-                    index: index,
-                    deliveredParagraphs: currentDelivered
-                )
-                currentDelivered.formUnion(execution.newlyDeliveredParagraphs)
-                results.append(execution)
+        return await Self.performRecallToolCalls(
+            calls,
+            index: index,
+            context: roundContext,
+            deliveredParagraphs: deliveredParagraphs
+        )
+    }
+
+    private nonisolated static func performRecallToolCalls(
+        _ calls: [LLMToolCall],
+        index: ManuscriptRecallIndex,
+        context: MuseRecallToolContext,
+        deliveredParagraphs: Set<Int>
+    ) async -> [MuseRecallToolExecution] {
+        var currentDelivered = deliveredParagraphs
+        var results: [MuseRecallToolExecution] = []
+        results.reserveCapacity(calls.count)
+        for call in calls {
+            if Task.isCancelled {
+                results.append(MuseRecallToolExecution(
+                    callID: call.id,
+                    toolName: call.functionName,
+                    output: ""
+                ))
+                continue
             }
-            return results
+            let execution = MuseRecallTools.execute(
+                call: call,
+                context: context,
+                index: index,
+                deliveredParagraphs: currentDelivered
+            )
+            currentDelivered.formUnion(execution.newlyDeliveredParagraphs)
+            results.append(execution)
         }
-        return await withTaskCancellationHandler {
-            await toolTask.value
-        } onCancel: {
-            toolTask.cancel()
-        }
+        return results
     }
 }

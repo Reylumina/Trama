@@ -8,107 +8,6 @@ import Foundation
 extension SelfCheck {
     @MainActor
     static func runSessionAndPayloadChecks() {
-        // LLMTokenUsage 统计（优先采用服务端 usage，缺失时自动回退至本地 TokenEstimator）
-        check("token.usageResolution") {
-            let req = LLMRequest(
-                model: "deepseek-chat",
-                messages: [
-                    .system("你是小说续写助手"),
-                    .user("请继续写下一段"),
-                ],
-                stream: true,
-                temperature: 0.7,
-                maxTokens: 1024,
-                thinkingIntent: .atLeast(.high)
-            )
-            let reported = LLMTokenUsage.resolveTotal(
-                reportedPrompt: 320,
-                reportedCompletion: 180,
-                reportedTotal: 500,
-                request: req,
-                outputText: "少年推开木门。",
-                reasoningText: "先描写推门动作",
-                toolCalls: [],
-                emittedAnything: true
-            )
-            try expect(reported == 500, "服务端已返回 total_tokens=500 时应优先采用，实际 \(reported)")
-
-            let partialReported = LLMTokenUsage.resolveTotal(
-                reportedPrompt: 320,
-                reportedCompletion: 0,
-                reportedTotal: nil,
-                request: req,
-                outputText: "少年推开木门。",
-                reasoningText: "先描写推门动作",
-                toolCalls: [],
-                emittedAnything: true
-            )
-            let expectedCompletion = TokenEstimator.estimate("少年推开木门。\n先描写推门动作")
-            try expect(
-                partialReported == 320 + expectedCompletion,
-                "仅返回 input_tokens 时应补齐输出估算 \(320 + expectedCompletion)，实际 \(partialReported)"
-            )
-
-            let fallback = LLMTokenUsage.resolveTotal(
-                reportedPrompt: nil,
-                reportedCompletion: nil,
-                reportedTotal: nil,
-                request: req,
-                outputText: "少年推开木门。",
-                reasoningText: "",
-                toolCalls: [],
-                emittedAnything: true
-            )
-            try expect(fallback > 15, "未返回 usage 时应按请求与响应文本回退估算，实际 \(fallback)")
-
-            let notEmitted = LLMTokenUsage.resolveTotal(
-                reportedPrompt: nil,
-                reportedCompletion: nil,
-                reportedTotal: nil,
-                request: req,
-                outputText: "",
-                reasoningText: "",
-                toolCalls: [],
-                emittedAnything: false
-            )
-            try expect(notEmitted == 0, "未产出任何内容的失败请求不应计费，实际 \(notEmitted)")
-            return "reported=\(reported) partial=\(partialReported) fallback=\(fallback)"
-        }
-
-        // 预算推导
-        check("budget.formula") {
-            var settings = AppSettings()
-            settings.inputBudgetTokens = 32_768
-            settings.reservedOutputTokens = 30_000
-            settings.contextWindowTokens = 64_000
-            let plan = try PromptBudget.make(
-                settings: settings,
-                model: "deepseek-chat",
-                contextWindowOverride: 64_000
-            )
-            // avail = 64000 - (30000 + 1024) = 32976；min(32768, 32976) = 32768
-            try expect(plan.effectiveInputBudget == 32_768,
-                       "有效输入预算应为 32768，实际 \(plan.effectiveInputBudget)")
-            return "input=\(plan.inputBudget) out=\(plan.outputBudget) eff=\(plan.effectiveInputBudget)"
-        }
-
-        check("budget.followModel") {
-            var settings = AppSettings()
-            settings.inputBudgetTokens = 0
-            settings.reservedOutputTokens = 30_000
-            settings.contextWindowTokens = 1_000_000
-            let plan = try PromptBudget.make(
-                settings: settings,
-                model: "deepseek-flash",
-                contextWindowOverride: 1_000_000
-            )
-            let expected = 1_000_000 - 30_000 - 1_024
-            try expect(plan.effectiveInputBudget == expected,
-                       "跟随模型应为 \(expected)，实际 \(plan.effectiveInputBudget)")
-            return "eff=\(plan.effectiveInputBudget)"
-        }
-
-        // 提示词块顺序
         check("prompt.blockOrder") {
             var assembly = PromptAssembly()
             assembly.globalPreset = "GLOBAL_PRESET_MARKER"
@@ -144,7 +43,6 @@ extension SelfCheck {
             return "6 个块的先后顺序正确，system \(system.count) 字"
         }
 
-        // 续写只发末尾 N 码点
         check("prompt.tailBody") {
             let body = String(repeating: "字", count: 20_000)
             let tail = PromptComposer.codePointTail(body, limit: 5000)
@@ -152,59 +50,6 @@ extension SelfCheck {
             return "20000 → \(tail.count) 码点"
         }
 
-        // 章节识别分层文法（含中/英/IF/Markdown 标题与误判排除）
-        check("chapter.regex") {
-            let text = """
-            # 序章 归来
-            正文段落。
-            第一卷 第一章 · 码头
-            正文。
-            **第二章：谁的错？（上）**
-            「第三章不能这样写。」
-            第四章还没看完，他便合上了书。
-            If he knew the truth
-            卷二 暗潮
-            番外一 旧梦
-            终章 落幕
-            IF章 另一种结局
-            IF线：分歧点
-            IF 2 平行分支
-            CHAPTER 5: Dawn
-            Chapter Twenty-One: The Return
-            Part Three
-            Prologue
-            ## 自定义分节标题
-            一、紧贴正文的列表项不误判
-
-            一、独立成段的中文序号章
-            随便一行
-            """
-            let chapters = ChapterScanner.scan(text)
-            let titles = chapters.map(\.title)
-            try expect(
-                titles == [
-                    "序章 归来",
-                    "第一卷 第一章 · 码头",
-                    "第二章：谁的错？（上）",
-                    "卷二 暗潮",
-                    "番外一 旧梦",
-                    "终章 落幕",
-                    "IF章 另一种结局",
-                    "IF线：分歧点",
-                    "IF 2 平行分支",
-                    "CHAPTER 5: Dawn",
-                    "Chapter Twenty-One: The Return",
-                    "Part Three",
-                    "Prologue",
-                    "自定义分节标题",
-                    "一、独立成段的中文序号章",
-                ],
-                "章节识别不符预期：\(titles)"
-            )
-            return titles.joined(separator: " / ")
-        }
-
-        // 空结果标记
         check("prompt.markers") {
             try expect(PromptMarkers.noAdditions.rawValue == "[NO_ADDITIONS]",
                        "noAdditions 标记被改动了")
@@ -260,7 +105,7 @@ extension SelfCheck {
             try expect(files.loadProjects().contains { $0.title == "旧稿" && $0.isTrashed },
                        "回收站状态没写进去")
 
-            let reloaded = files.loadFullPayload(ArchiveFixture.firstProjectID)
+            let reloaded = try files.loadVerifiedFullPayload(ArchiveFixture.firstProjectID)
             try expect(reloaded.manuscript == payload.manuscript, "正文写盘后不一致")
             try expect(reloaded.chapters.count == 2,
                        "导入后应扫出 2 章，实际 \(reloaded.chapters.count)")
@@ -295,18 +140,18 @@ extension SelfCheck {
 
             _ = try Archive.restore([backup("第一版正文")], into: files)
             try expect(
-                files.loadFullPayload(project.id).manuscript == "第一版正文",
+                try files.loadVerifiedFullPayload(project.id).manuscript == "第一版正文",
                 "首次导入正文不对"
             )
             _ = try Archive.restore([backup("第二版正文")], into: files)
-            let overwritten = files.loadFullPayload(project.id)
+            let overwritten = try files.loadVerifiedFullPayload(project.id)
             try expect(
                 overwritten.manuscript == "第二版正文",
                 "覆盖导入后仍是旧正文：\(overwritten.manuscript)"
             )
             let payloadURL = files.projectDirectory(project.id)
                 .appendingPathComponent("payload.json")
-            guard let plainPayload = files.readEncrypted(payloadURL),
+            guard case .loaded(let plainPayload) = files.readEncryptedResult(payloadURL),
                   let storedPayload = try? Archive.jsonDecoder.decode(
                       ProjectPayload.self,
                       from: plainPayload
@@ -384,7 +229,7 @@ extension SelfCheck {
                 didFail = true
             }
             try expect(didFail, "注入写盘失败后 restore 没有报错")
-            let kept = files.loadFullPayload(project.id).manuscript
+            let kept = try files.loadVerifiedFullPayload(project.id).manuscript
             try expect(kept == "旧稿正文", "导入失败后旧正文被改坏：\(kept)")
             let staging = root.appendingPathComponent("staging", isDirectory: true)
             let leftovers = (try? FileManager.default.contentsOfDirectory(
@@ -471,8 +316,7 @@ extension SelfCheck {
             return "书项目存档不会被全量入口接受"
         }
 
-        // 全量恢复：外部备份缺少 activeProviderID 时必须保留本机选中的供应方，
-        // 避免回退至列表第一项导致切换至未配置 API Key 的服务商。
+        // 外部备份缺 activeProviderID 时保留本机选中服务商
         check("archive.fullRestoreKeepsActiveProvider") {
             let deepseek = ProviderSetting(kind: .deepseek)
             let openRouter = ProviderSetting(kind: .openRouter)
@@ -501,41 +345,8 @@ extension SelfCheck {
             return "active provider 保留本机选择 ok"
         }
 
-        // 外部备份缺少本地独有设置键时解出出厂默认值，合并时不得覆盖本机流式开关、上下文窗口与累计用量。
-        check("archive.mergeSettingsKeepsUnmapped") {
-            var local = AppSettings(providers: [ProviderSetting(kind: .deepseek)])
-            local.streamByDefault = false
-            local.contextWindowTokens = 128_000
-            local.tokenUsageTotal = 123_456
-            local.globalPreset = "LOCAL_PRESET"
-            local.enabledUniverseEntryIDs = ["entry-1"]
-
-            var imported = AppSettings(providers: [])
-            imported.streamByDefault = true
-            imported.contextWindowTokens = 0
-            imported.tokenUsageTotal = 0
-            imported.globalPreset = "ARCHIVE_PRESET"
-
-            // 备份仅显式包含 globalPreset 键。
-            let merged = Archive.mergeSettings(
-                imported,
-                into: local,
-                archivedKeys: ["globalPreset"]
-            )
-            try expect(merged.globalPreset == "ARCHIVE_PRESET", "存档里有的字段没有导入")
-            try expect(!merged.streamByDefault, "流式开关被出厂默认值覆盖")
-            try expect(merged.contextWindowTokens == 128_000, "上下文窗口被清零")
-            try expect(merged.tokenUsageTotal == 123_456, "累计用量被清零")
-            try expect(
-                merged.enabledUniverseEntryIDs == ["entry-1"],
-                "宇宙启用集合被清空"
-            )
-            return "缺键设置保留本机值 ok"
-        }
-
-        // 本机 settings.json 中单个供应方损坏时，禁止将整组供应方反序列化为空数组：
-        // 否则启动后供应方丢失，后续持久化会将空列表写盘。
-        check("archive.loadSettingsRecoversProviders") {
+        // 本机 settings.json 解码失败时直接回落默认设置。
+        check("archive.loadSettingsFallsBackOnCorrupt") {
             let root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("settings-\(UUID().uuidString)")
             defer { try? FileManager.default.removeItem(at: root) }
@@ -551,25 +362,31 @@ extension SelfCheck {
                   var providers = object["providers"] as? [[String: Any]]
             else { throw Failure(message: "设置 JSON 结构不对") }
 
-            // 一条坏（类型不对）+ 一条好的：整组解码会失败，逐条补解应保住好的。
+            // 一条坏（类型不对）即整份设置解码失败，回落默认设置。
             providers[0]["temperature"] = "hot"
             object["providers"] = providers
             try JSONSerialization.data(withJSONObject: object)
                 .write(to: settingsURL, options: .atomic)
-            let recovered = files.loadSettings()
+            let corrupted = files.loadSettings()
             try expect(
-                recovered.providers.map(\.id) == [good.id],
-                "坏条目应只丢自己，实际：\(recovered.providers.map(\.id))"
+                corrupted.providers.map(\.kind) == ProviderKind.allCases,
+                "畸形供应方应使整份设置回退出厂默认值"
             )
-            try expect(recovered.activeProviderID == good.id, "当前供应方没有回落到能解的那条")
+            try expect(
+                corrupted.activeProviderID == corrupted.providers.first?.id,
+                "回退后当前供应方应指向首个默认供应方"
+            )
 
-            // 全坏：补回出厂供应方。
+            // 全坏：同样回退出厂默认值。
             providers[1]["temperature"] = "hot"
             object["providers"] = providers
             try JSONSerialization.data(withJSONObject: object)
                 .write(to: settingsURL, options: .atomic)
             let fallback = files.loadSettings()
-            try expect(!fallback.providers.isEmpty, "全坏时应补回出厂供应方")
+            try expect(
+                fallback.providers.map(\.kind) == ProviderKind.allCases,
+                "全坏时应回退出厂默认供应方"
+            )
 
             // providers 有效但 activeProviderID 为空串：应规范化为首项。
             providers[0]["temperature"] = 0.2
@@ -587,11 +404,10 @@ extension SelfCheck {
                 normalized.activeProviderID == broken.id,
                 "空 activeProviderID 应规范化为首项，实际：\(normalized.activeProviderID)"
             )
-            return "单条坏供应方不影响其余条目 / 空 activeProviderID 规范化 ok"
+            return "畸形设置回落默认值 / 空 activeProviderID 规范化 ok"
         }
 
-        // 导出前必须检查 payload 状态：损坏或缺页的书稿禁止导出为缺失对话、
-        // 世界或正文的不完整备份，避免后续恢复造成数据丢失。
+        // 导出前校验 payload 完整性，损坏或缺页禁止导出
         check("archive.exportRejectsCorruptPayload") {
             let root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("export-\(UUID().uuidString)")
@@ -637,8 +453,7 @@ extension SelfCheck {
             return "损坏 payload / 缺页导出被拒绝 ok"
         }
 
-        // 覆盖导入后，已缓存会话必须替换为磁盘中的最新内容并重置只读状态，防止旧会话
-        // 将旧数据写回磁盘，以及阅读页继续持有陈旧的分页缓存。
+        // 覆盖导入后刷新已缓存会话并重置只读态
         check("archive.overwriteRefreshesSession") {
             let root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("overwrite-\(UUID().uuidString)")

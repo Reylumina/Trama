@@ -88,8 +88,7 @@ struct ArchiveImportFlowView: View {
     private var fullRestoreMessage: String {
         guard let backup = controller.pendingFullRestore else { return "" }
         let count = backup.projects.count
-        return "存档里有 \(count) 个项目。同名项目会被覆盖，本机其它项目保留；"
-            + "全局设置会按存档合并（API Key 不受影响）。"
+        return "存档里有 \(count) 本书项目。同名项目会被覆盖，本机其它项目保留；全局设置会按存档合并（API Key 不受影响）。"
     }
 
     private var progressView: some View {
@@ -131,10 +130,7 @@ struct ArchiveImportFlowView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                ArchiveImportBooksCard(
-                    books: outcome.books,
-                    detailLine: detailLine(_:)
-                )
+                ArchiveImportBooksCard(books: outcome.books)
 
                 if !outcome.settingsHighlights.isEmpty {
                     ImportSettingsCard(highlights: outcome.settingsHighlights)
@@ -142,14 +138,6 @@ struct ArchiveImportFlowView: View {
             }
             .padding(Theme.Spacing.l)
         }
-    }
-
-    private func detailLine(_ book: ArchiveBookSummary) -> String {
-        var parts: [String] = []
-        if book.messageCount > 0 { parts.append("对话 \(book.messageCount) 条") }
-        if book.entityPageCount > 0 { parts.append("档案 \(book.entityPageCount) 页") }
-        if book.eventCount > 0 { parts.append("剧情事件 \(book.eventCount) 条") }
-        return parts.isEmpty ? "正文为空" : parts.joined(separator: "，")
     }
 
     private func resultSummary(_ outcome: ArchiveImportOutcome) -> String {
@@ -195,7 +183,6 @@ struct ArchiveImportFlowView: View {
 
 private struct ArchiveImportBooksCard: View {
     let books: [ArchiveBookSummary]
-    let detailLine: (ArchiveBookSummary) -> String
 
     var body: some View {
         LazyVStack(spacing: 0) {
@@ -236,6 +223,12 @@ private struct ArchiveImportBooksCard: View {
         }
         .padding(Theme.Spacing.m)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func detailLine(_ book: ArchiveBookSummary) -> String {
+        let stats = book.previewStats
+        guard !stats.isEmpty else { return "正文为空" }
+        return stats.map { "\($0.label) \($0.value)" }.joined(separator: "，")
     }
 }
 

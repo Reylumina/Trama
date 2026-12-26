@@ -116,7 +116,7 @@ extension WriterPane {
                     attributes: disabled
                 ) { _ in
                     session.setMessageContextMode(.excluded, for: message.id)
-                    store.toast = "已设为此条不发给模型"
+                    store.feedback.toast = "已设为此条不发给模型"
                 },
             ]
         case .summaryOnly:
@@ -134,7 +134,7 @@ extension WriterPane {
                     attributes: disabled
                 ) { _ in
                     session.setMessageContextMode(.normal, for: message.id)
-                    store.toast = "已恢复发送原文"
+                    store.feedback.toast = "已恢复发送原文"
                 },
             ]
         case .excluded:
@@ -145,7 +145,7 @@ extension WriterPane {
                     attributes: disabled
                 ) { _ in
                     session.setMessageContextMode(.normal, for: message.id)
-                    store.toast = "已恢复发送原文"
+                    store.feedback.toast = "已恢复发送原文"
                 },
             ]
         }
@@ -162,14 +162,14 @@ extension WriterPane {
         let removed = session.withdraw(from: message.id)
         let removedIDs = Set(removed.map(\.id))
         let removedUserContents = removed.filter { $0.role == .user }.map(\.content)
-        let previousSnapshot = session.pruneStoryNodes(
+        let previousSnapshot = session.narrative.pruneStoryNodes(
             forMessageIDs: removedIDs,
             removedUserContents: removedUserContents
         )
         presentUndoPrompt("已撤销指令") {
             session.restore(removed, at: index)
             if let previousSnapshot {
-                session.restoreStoryRollback(previousSnapshot)
+                session.narrative.restoreStoryRollback(previousSnapshot)
             }
             guard composer.text == withdrawnText else { return }
             composer.text = previousDraft
@@ -186,13 +186,13 @@ extension WriterPane {
                     store: store
                 )
                 if result.added == 0 && result.updated == 0 {
-                    store.toast = "未发现可更新的新设定"
+                    store.feedback.toast = "未发现可更新的新设定"
                 } else {
-                    store.toast = "已提取设定：新增 \(result.added) 项，更新 \(result.updated) 项"
+                    store.feedback.toast = "已提取设定：新增 \(result.added) 项，更新 \(result.updated) 项"
                 }
             } catch {
                 guard !error.isLLMCancellation else { return }
-                store.errorMessage = error.localizedDescription
+                store.feedback.errorMessage = error.localizedDescription
             }
         }
     }
@@ -207,7 +207,7 @@ extension WriterPane {
     func copyToClipboard(_ text: String) {
         guard !text.isEmpty else { return }
         WriterClipboard.copy(text)
-        store.toast = "已复制"
+        store.feedback.toast = "已复制"
     }
 
     func insertIntoManuscript(_ text: String, sourceMessageID: String? = nil) {
@@ -340,11 +340,11 @@ extension WriterPane {
         }
         let removedSlice = Array(messages[cutIndex...])
         session.rollbackToMessage(messages[cutIndex].id)
-        _ = session.pruneStoryNodes(
+        _ = session.narrative.pruneStoryNodes(
             forMessageIDs: Set(removedSlice.map(\.id)),
             removedUserContents: removedSlice.filter { $0.role == .user }.map(\.content)
         )
-        store.showToast(
+        store.feedback.showToast(
             restoredInstruction
                 ? "已回退指令，指令已放回输入框"
                 : "已删除此气泡及后续对话"
@@ -386,19 +386,19 @@ extension WriterPane {
             performRollback(to: message)
         case .cleanup(let message):
             session.keepOnlySelectedVariant(for: message.id)
-            store.toast = "已清理历史版本"
+            store.feedback.toast = "已清理历史版本"
         case .delete(let message):
             forceScrollToBottom = message.variants.count <= 1
             withAnimation(Theme.motion(Theme.motionLayout, reduceMotion: reduceMotion)) {
                 session.deleteSelectedVariant(for: message.id)
             }
-            store.toast = "已删除当前版本"
+            store.feedback.toast = "已删除当前版本"
         case .deleteMessage(let message):
             forceScrollToBottom = true
             withAnimation(Theme.motion(Theme.motionLayout, reduceMotion: reduceMotion)) {
                 session.deleteMessage(message.id)
             }
-            store.toast = "已删除消息"
+            store.feedback.toast = "已删除消息"
         case .deleteSelected:
             let ids = selectedMessageIDs
             guard !ids.isEmpty else { return }
@@ -407,13 +407,13 @@ extension WriterPane {
             withAnimation(Theme.motion(Theme.motionLayout, reduceMotion: reduceMotion)) {
                 session.deleteMessages(ids)
             }
-            store.toast = "已删除 \(ids.count) 条消息"
+            store.feedback.toast = "已删除 \(ids.count) 条消息"
         case .clearAll:
             forceScrollToBottom = true
             withAnimation(Theme.motion(Theme.motionLayout, reduceMotion: reduceMotion)) {
                 session.clearConversation()
             }
-            store.toast = "已清空聊天记录"
+            store.feedback.toast = "已清空聊天记录"
         }
     }
 
@@ -423,13 +423,13 @@ extension WriterPane {
         switch result {
         case .failure(let error):
             guard !settingsIsUserCancelled(error) else { return }
-            store.errorMessage = "读取正文失败：\(error.localizedDescription)"
+            store.feedback.errorMessage = "读取正文失败：\(error.localizedDescription)"
         case .success(let url):
             Task { @MainActor in
                 do {
-                    let text = try await readBodyFile(from: url)
+                    let text = try await Self.readBodyFile(from: url)
                     guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                        store.errorMessage = "这个文件没有正文内容。"
+                        store.feedback.errorMessage = "这个文件没有正文内容。"
                         return
                     }
                     try? await Task.sleep(for: .milliseconds(200))
@@ -438,40 +438,38 @@ extension WriterPane {
                         text: text
                     )
                 } catch {
-                    store.errorMessage = "读取正文失败：\(error.localizedDescription)"
+                    store.feedback.errorMessage = "读取正文失败：\(error.localizedDescription)"
                 }
             }
         }
     }
 
-    private func readBodyFile(from url: URL) async throws -> String {
-        try await Task.detached(priority: .userInitiated) {
-            let accessed = url.startAccessingSecurityScopedResource()
-            defer {
-                if accessed { url.stopAccessingSecurityScopedResource() }
-            }
-            try TextFileCodec.validateExtension(url)
-            let data = try SecurityScopedFileReader.read(
-                url,
-                maxBytes: TextFileCodec.maxImportBytes
-            ) { _ in
-                NSError(
-                    domain: "BodyImport",
-                    code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "正文文件过大（超过 12 MB），无法导入。"]
-                )
-            }
-            return try TextFileCodec.decode(data)
-        }.value
+    private nonisolated static func readBodyFile(from url: URL) async throws -> String {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+        }
+        try TextFileCodec.validateExtension(url)
+        let data = try SecurityScopedFileReader.read(
+            url,
+            maxBytes: TextFileCodec.maxImportBytes
+        ) { _ in
+            NSError(
+                domain: "BodyImport",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "正文文件过大（超过 12 MB），无法导入。"]
+            )
+        }
+        return try TextFileCodec.decode(data)
     }
 
     func performBodyImport(_ pending: PendingBodyImport) {
         dismissKeyboard()
         session.replaceManuscript(pending.text)
-        session.resetNarrativeSyncAfterBodyReplace()
+        session.narrative.resetSyncAfterBodyReplace()
         cursorOffset = 0
         cursorPlaced = false
-        store.toast = "已导入正文，共 \(pending.text.count.formatted()) 字"
+        store.feedback.toast = "已导入正文，共 \(pending.text.count.formatted()) 字"
     }
 
     @MainActor
@@ -479,9 +477,9 @@ extension WriterPane {
         let title = session.project.title
         let files = store.fileStore
         Task { @MainActor in
-            let plain = await TextFileCodec.loadPlainExport(session: session, files: files)
+            let plain = await TextFileCodec.loadExport(session: session, files: files, format: .plainText)
             guard !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                store.errorMessage = "当前作品暂无可导出的正文。"
+                store.feedback.errorMessage = "当前作品暂无可导出的正文。"
                 return
             }
             bodyExportDocument = PlainTextFileDocument(text: plain)

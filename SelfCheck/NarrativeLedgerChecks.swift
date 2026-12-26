@@ -94,7 +94,7 @@ extension SelfCheck {
             try workspace.synchronizeMaterializedHead()
 
             var settings = AppSettings()
-            settings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-chat")]
+            settings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-flash")]
             settings.activeProviderID = settings.providers[0].id
 
             // 验证对话缩短后 ReFold 清理过期存根键。
@@ -288,7 +288,7 @@ extension SelfCheck {
 
             let anthropicData = AnthropicClient.requestBody(
                 for: toolReq,
-                provider: ProviderSetting(kind: .anthropic, model: "claude-opus-5-5", thinkingLevel: .high)
+                provider: ProviderSetting(kind: .anthropic, model: "claude-opus-5-6", thinkingLevel: .high)
             )
             let anthropicJSON = (try? JSONSerialization.jsonObject(with: anthropicData)) as? [String: Any]
             let anthropicMessages = (anthropicJSON?["messages"] as? [[String: Any]]) ?? []
@@ -310,7 +310,7 @@ extension SelfCheck {
 
             let geminiData = GeminiClient.requestBody(
                 for: toolReq,
-                provider: ProviderSetting(kind: .gemini, model: "gemini-4-carbon", thinkingLevel: .high)
+                provider: ProviderSetting(kind: .gemini, model: "gemini-4-neon", thinkingLevel: .high)
             )
             let geminiJSON = (try? JSONSerialization.jsonObject(with: geminiData)) as? [String: Any]
             let geminiContents = (geminiJSON?["contents"] as? [[String: Any]]) ?? []
@@ -342,7 +342,7 @@ extension SelfCheck {
             _ = bm25.updatePage(index: 1, text: page1, utf16Start: (page0 as NSString).length + 2)
 
             var settings = AppSettings()
-            settings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-chat")]
+            settings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-flash")]
             settings.activeProviderID = settings.providers[0].id
 
             let composed = ContextOrchestrator.compose(
@@ -405,10 +405,10 @@ extension SelfCheck {
                 store: files,
                 readOnly: true
             )
-            _ = syncSession.ensureNarrativeState()
-            syncSession.updateStyleTemplate("短句白描，重动作少形容。")
+            _ = syncSession.narrative.ensureState()
+            syncSession.narrative.updateStyleTemplate("短句白描，重动作少形容。")
             try expect(
-                syncSession.styleTemplate == "短句白描，重动作少形容。",
+                syncSession.narrative.styleTemplate == "短句白描，重动作少形容。",
                 "仿写模板变更应写入叙事状态"
             )
 
@@ -427,7 +427,7 @@ extension SelfCheck {
                 store: files,
                 readOnly: true
             )
-            var ws = session.ensureNarrativeState()
+            var ws = session.narrative.ensureState()
             let t0 = Date(timeIntervalSince1970: 1_796_000_000)
 
             try ws.storyGraph.appendNode(
@@ -483,40 +483,40 @@ extension SelfCheck {
                 )
             )
             try ws.synchronizeMaterializedHead()
-            session.noteNarrativeStateUpdated(ws)
+            session.narrative.noteUpdated(ws)
 
-            guard let savedSnapshot = session.pruneStoryNodes(forMessageIDs: ["msg_ai_1"]) else {
+            guard let savedSnapshot = session.narrative.pruneStoryNodes(forMessageIDs: ["msg_ai_1"]) else {
                 try expect(false, "撤回绑定节拍的消息时必须剪除对应节拍及其下游子节拍")
                 return ""
             }
             try expect(
-                session.narrativeState?.storyGraph.nodes["c1"] == nil
-                    && session.narrativeState?.storyGraph.nodes["c2"] == nil
-                    && session.narrativeState?.storyGraph.headNodeID == "root"
-                    && session.narrativeState?.activeFacts.isEmpty == true
-                    && session.narrativeState?.epistemicBeliefs.isEmpty == true,
+                session.narrative.state?.storyGraph.nodes["c1"] == nil
+                    && session.narrative.state?.storyGraph.nodes["c2"] == nil
+                    && session.narrative.state?.storyGraph.headNodeID == "root"
+                    && session.narrative.state?.activeFacts.isEmpty == true
+                    && session.narrative.state?.epistemicBeliefs.isEmpty == true,
                 "撤回早期消息应级联修剪其引出的剧情子树并将头节点与支线账本同步退回根节拍"
             )
 
-            session.restoreStoryRollback(savedSnapshot)
-            let restoredState = session.narrativeState?.currentState()
+            session.narrative.restoreStoryRollback(savedSnapshot)
+            let restoredState = session.narrative.state?.currentState()
             try expect(
-                session.narrativeState?.storyGraph.nodes["c1"] != nil
-                    && session.narrativeState?.storyGraph.nodes["c2"] != nil
-                    && session.narrativeState?.storyGraph.headNodeID == "c2"
+                session.narrative.state?.storyGraph.nodes["c1"] != nil
+                    && session.narrative.state?.storyGraph.nodes["c2"] != nil
+                    && session.narrative.state?.storyGraph.headNodeID == "c2"
                     && restoredState?.facts(for: "char_lin").first?.value == "暗室"
                     && restoredState?.beliefs(for: "char_lin").first?.believedTruth == "已打开",
                 "撤销撤回提示条后应完整恢复先前修剪的剧情线及对应的支线事实与认知"
             )
 
-            try session.addPlotBeat(summary: "夜探：地窖试探")
-            _ = session.pruneStoryNodes(
+            try session.narrative.addPlotBeat(summary: "夜探：地窖试探")
+            _ = session.narrative.pruneStoryNodes(
                 forMessageIDs: ["msg_u_3"],
                 removedUserContents: ["夜探：地窖试探（触发伏笔）"]
             )
             try expect(
-                session.narrativeState?.storyGraph.headNodeID == "c2"
-                    && !(session.narrativeState?.storyGraph.nodes.values.contains {
+                session.narrative.state?.storyGraph.headNodeID == "c2"
+                    && !(session.narrative.state?.storyGraph.nodes.values.contains {
                         $0.summary == "夜探：地窖试探"
                     } ?? false),
                 "撤回携带规划节拍指令的用户消息时应同步清理未动笔的同名规划节拍"
@@ -587,8 +587,7 @@ extension SelfCheck {
             return "撤回修剪恢复 + 四类设定提取合并 + 级联删除 ok"
         }
 
-        // 验证五项记忆补强：账本重对齐与全局档案保留、工具开启下轻量保底预检+金字塔/POV注入、
-        // 新实体自动发现去重、分层金字塔滚动汇总，以及 pendingSync/activePOV 持久化往返。
+        // 记忆补强：账本重对齐、轻量保底预检、新实体去重、金字塔滚动汇总与持久化往返
         check("narrative.memorySystemUpgrades") {
             let t0 = Date(timeIntervalSince1970: 1_795_900_000)
             let lin = EntityPage(id: "c_lin", kind: .character, name: "林昭", aliases: ["阿昭"])
@@ -663,7 +662,7 @@ extension SelfCheck {
             _ = bm25.updatePage(index: 1, text: p1, utf16Start: (p0 as NSString).length + 2)
 
             var settings = AppSettings()
-            settings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-chat")]
+            settings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-flash")]
             settings.activeProviderID = settings.providers[0].id
 
             let composed = ContextOrchestrator.compose(
@@ -828,8 +827,7 @@ extension SelfCheck {
             return "账本重对齐 + 混合预检 + 新实体自动发现 + 金字塔滚动 + POV/脏队列持久化 ok"
         }
 
-        // 验证激活叙事视角在无盲区时仍向续写与改写注入显式限知约束且不破坏 Tier 0 缓存，
-        // 以及头节点账本修订不新增剧情节点、支持线性重放。
+        // 激活 POV 无盲区时仍注入限知约束且不破 Tier 0；头节点修订支持线性重放
         check("narrative.povDirectiveAndHeadLedgerAmendments") {
             let t0 = Date(timeIntervalSince1970: 1_796_200_000)
             var graph = StoryGraph.makeInitial(rootID: "root", summary: "开篇", now: t0)
@@ -871,7 +869,7 @@ extension SelfCheck {
             ws.activePOVCharacterID = "c_lin"
 
             var settings = AppSettings()
-            settings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-chat")]
+            settings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-flash")]
             settings.activeProviderID = settings.providers[0].id
 
             let omniPrompt = ContextOrchestrator.compose(

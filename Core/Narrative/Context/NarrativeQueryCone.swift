@@ -1,5 +1,6 @@
 import Foundation
 import CoreNarrativeKit
+import CoreTextKit
 
 extension ContextOrchestrator {
 
@@ -293,7 +294,7 @@ extension ContextOrchestrator {
         } else {
             strippedBranch = text
         }
-        return EntityResolver.normalizeName(strippedBranch)
+        return NarrativeTextUtilities.normalizeName(strippedBranch)
     }
 
     static func formatQueryConePageLine(
@@ -352,7 +353,7 @@ extension ContextOrchestrator {
     }
 
     private static func compactEntitySnippet(_ raw: String, maxLength: Int) -> String {
-        let sentences = EntityResolver.splitSentences(raw)
+        let sentences = NarrativeTextUtilities.splitSentences(raw)
         let joined = sentences.joined(separator: " ")
         guard !joined.isEmpty else { return "" }
         guard joined.count > maxLength, maxLength > 24 else { return joined }

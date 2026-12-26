@@ -19,12 +19,12 @@ struct WriterModelQuickSheet: View {
     @ScaledMetric(relativeTo: .body) private var hitTarget: CGFloat = Theme.Layout.hitTarget
 
     private var configuredProviders: [ProviderSetting] {
-        store.settings.providers.filter { store.isProviderConfigured($0) }
+        store.settings.providers.filter { store.credentials.isProviderConfigured($0) }
     }
 
     private var activeProvider: ProviderSetting? {
         if let provider = store.settings.activeProvider,
-           store.isProviderConfigured(provider) {
+           store.credentials.isProviderConfigured(provider) {
             return provider
         }
         return configuredProviders.first
@@ -185,7 +185,7 @@ struct WriterModelQuickSheet: View {
         guard let expectedID,
               let provider = activeProvider,
               provider.id == expectedID,
-              store.isProviderConfigured(provider),
+              store.credentials.isProviderConfigured(provider),
               !ModelThinkingCache.shared.hasCachedSpecs(providerID: provider.id),
               let client = try? store.makeClient(for: provider) else { return }
         _ = try? await client.listModels()

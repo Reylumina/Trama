@@ -2,7 +2,7 @@ import CoreTextKit
 import Foundation
 import Testing
 
-@Suite("CoreTextKit")
+@Suite("CoreTextKit", .tags(.text))
 struct CoreTextKitTests {
 
     @Test func utf16BoundarySurrogateAndTail() {
@@ -35,6 +35,53 @@ struct CoreTextKitTests {
         #expect(ns.substring(with: blocks[3].range) == "钟楼的指针停在午夜前五分。")
     }
 
+    @Test func chapterScannerHandlesMultilingualIFMarkdownAndFalsePositives() {
+        let text = """
+        # 序章 归来
+        正文段落。
+        第一卷 第一章 · 码头
+        正文。
+        **第二章：谁的错？（上）**
+        「第三章不能这样写。」
+        第四章还没看完，他便合上了书。
+        If he knew the truth
+        卷二 暗潮
+        番外一 旧梦
+        终章 落幕
+        IF章 另一种结局
+        IF线：分歧点
+        IF 2 平行分支
+        CHAPTER 5: Dawn
+        Chapter Twenty-One: The Return
+        Part Three
+        Prologue
+        ## 自定义分节标题
+        一、紧贴正文的列表项不误判
+
+        一、独立成段的中文序号章
+        随便一行
+        """
+        #expect(
+            ChapterScanner.scan(text).map(\.title) == [
+                "序章 归来",
+                "第一卷 第一章 · 码头",
+                "第二章：谁的错？（上）",
+                "卷二 暗潮",
+                "番外一 旧梦",
+                "终章 落幕",
+                "IF章 另一种结局",
+                "IF线：分歧点",
+                "IF 2 平行分支",
+                "CHAPTER 5: Dawn",
+                "Chapter Twenty-One: The Return",
+                "Part Three",
+                "Prologue",
+                "自定义分节标题",
+                "一、独立成段的中文序号章",
+            ]
+        )
+    }
+
     @Test func bm25fEngineRanksFieldWeightHigher() {
         let specs = [
             BM25FEngine.FieldSpec(name: "title", weight: 3.0, b: 0.35),
@@ -52,6 +99,78 @@ struct CoreTextKitTests {
             limit: 2
         )
         #expect(hits.first?.id == "titleHit")
+    }
+
+    @Test func bm25fInvertedIndexMatchesRankAndScopedStats() {
+        let specs = [
+            BM25FEngine.FieldSpec(name: "title", weight: 3.0, b: 0.35),
+            BM25FEngine.FieldSpec(name: "body", weight: 1.0, b: 0.75),
+        ]
+        let docs = [
+            BM25FEngine.Document(
+                id: "bodyOnly",
+                fields: ["title": ["雨夜"], "body": ["铜钥匙", "车站", "铁门"]],
+                recencyBias: 0.2
+            ),
+            BM25FEngine.Document(
+                id: "titleHit",
+                fields: ["title": ["铜钥匙"], "body": ["旧钟楼"]],
+                recencyBias: 0.8
+            ),
+            BM25FEngine.Document(
+                id: "rain",
+                fields: ["title": ["雨夜"], "body": ["旧钟楼", "铜钥匙"]],
+                recencyBias: 0.0
+            ),
+        ]
+        let query = [
+            BM25FEngine.QueryTerm(token: "铜钥匙", weight: 1.0),
+            BM25FEngine.QueryTerm(token: "old", weight: 0.0),
+            BM25FEngine.QueryTerm(token: "旧钟楼", weight: 0.7),
+        ]
+        let index = BM25FEngine.InvertedIndex(documents: docs, fieldSpecs: specs)
+
+        #expect(index.documentCount == docs.count)
+        #expect(index.docFreq["铜钥匙"] == 3)
+        #expect(index.postings["铜钥匙"]?.documentIndices == [0, 1, 2])
+        #expect(index.postings["铜钥匙"]?.fieldCount == 2)
+        #expect(index.avgFieldLength["title"] == 1.0)
+        #expect(index.avgFieldLength["body"] == 2.0)
+
+        let indexedHits = index.search(queryTerms: query, minScore: 0.01, limit: 10)
+        let rankedHits = BM25FEngine.rank(
+            documents: docs,
+            fieldSpecs: specs,
+            queryTerms: query,
+            minScore: 0.01,
+            limit: 10
+        )
+        #expect(indexedHits == rankedHits)
+        #expect(indexedHits.first?.id == "titleHit")
+
+        let scopedQuery = [BM25FEngine.QueryTerm(token: "旧钟楼", weight: 1.0)]
+        let scopedIndexed = index.search(
+            queryTerms: scopedQuery,
+            minScore: 0.0,
+            limit: 10,
+            documentIndexRange: 1..<3
+        )
+        let scopedRanked = BM25FEngine.rank(
+            documents: Array(docs[1...2]),
+            fieldSpecs: specs,
+            queryTerms: scopedQuery,
+            minScore: 0.0,
+            limit: 10
+        )
+        #expect(scopedIndexed.map(\.id) == scopedRanked.map(\.id))
+        #expect(scopedIndexed.map(\.score) == scopedRanked.map(\.score))
+        #expect(
+            index.search(
+                queryTerms: [BM25FEngine.QueryTerm(token: "不存在", weight: 1.0)],
+                minScore: 0.0,
+                limit: 10
+            ).isEmpty
+        )
     }
 
     @Test func narrativeTextUtilitiesDeduplicationAndTrimming() {

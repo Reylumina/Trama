@@ -54,7 +54,7 @@ struct SettingsArchivePage: View {
             switch result {
             case .failure(let error):
                 guard !settingsIsUserCancelled(error) else { return }
-                store.errorMessage = "读取存档失败：\(error.localizedDescription)"
+                store.feedback.errorMessage = "读取存档失败：\(error.localizedDescription)"
             case .success(let localURL):
                 pendingImport = ArchiveImportRequest(kind: kind, url: localURL)
             }
@@ -73,10 +73,10 @@ struct SettingsArchivePage: View {
     private func handleExportResult(_ result: Result<URL, Error>) {
         switch result {
         case .success:
-            store.showToast(exportToast)
+            store.feedback.showToast(exportToast)
         case .failure(let error):
             guard !settingsIsUserCancelled(error) else { return }
-            store.errorMessage = "导出失败：\(error.localizedDescription)"
+            store.feedback.errorMessage = "导出失败：\(error.localizedDescription)"
         }
     }
 }
