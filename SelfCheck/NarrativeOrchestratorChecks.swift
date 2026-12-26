@@ -350,16 +350,13 @@ extension SelfCheck {
                 maxResults: 2,
                 maxTokens: 300
             )
-            try expect(
-                segmentedWords.contains("城隍庙")
-                    && !segmentedWords.contains("庙找")
-                    && segmentedSentences.count >= 2
-                    && boundedIndex.count == 80
-                    && boundedIndex.contains(where: { $0.contains("城隍庙地下暗门尚未开启") })
-                    && boundedIndex.allSatisfy { $0.count <= 95 }
-                    && chineseQueryRecall.contains(where: { $0.text.contains("青铜香炉") }),
-                "中文分词/查询词应走系统 NLTokenizer、断句应正确切分整句，目录索引应截断单行简介并为未决伏笔预留名额"
-            )
+            try expect(segmentedWords.contains("城隍庙"), "中文分词应包含「城隍庙」(actual=\(segmentedWords))")
+            try expect(!segmentedWords.contains("庙找"), "中文分词不应产生跨词伪 bigram「庙找」")
+            try expect(segmentedSentences.count >= 2, "断句应至少切分出 2 句 (actual=\(segmentedSentences.count))")
+            try expectEqual(boundedIndex.count, 80, "目录索引应严格限制为 80 行")
+            try expect(boundedIndex.contains(where: { $0.contains("城隍庙地下暗门尚未开启") }), "目录索引应为未决伏笔预留名额")
+            try expect(boundedIndex.allSatisfy { $0.count <= 95 }, "目录索引单行长度应 <= 95")
+            try expect(chineseQueryRecall.contains(where: { $0.text.contains("青铜香炉") }), "中文查询应召回包含青铜香炉的早期段落")
 
             return "抽取端 20 实体上限 + grounding + 事件相关性排序 + 工具加固 ok"
         }
