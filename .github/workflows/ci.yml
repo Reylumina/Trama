@@ -25,10 +25,29 @@ jobs:
     name: Static Checks (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Resolve iOS SelfCheck targets
+        id: plan
+        run: |
+          TARGET="${{ inputs.target || 'trama' }}"
+          case "$TARGET" in
+            trama)
+              MATRIX='[{"key":"trama","name":"Trama","project":"Trama.xcodeproj","scheme":"Trama","app-name":"Trama.app","bundle-id":"com.reylumina.trama","pass-marker":"=== ALL PASS ==="}]'
+              ;;
+            muse)
+              MATRIX='[{"key":"muse","name":"Muse","project":"Muse/Muse.xcodeproj","scheme":"Muse","app-name":"Muse.app","bundle-id":"com.muse.app","pass-marker":"[SELF CHECK] ALL PASS"}]'
+              ;;
+            *)
+              MATRIX='[{"key":"trama","name":"Trama","project":"Trama.xcodeproj","scheme":"Trama","app-name":"Trama.app","bundle-id":"com.reylumina.trama","pass-marker":"=== ALL PASS ==="},{"key":"muse","name":"Muse","project":"Muse/Muse.xcodeproj","scheme":"Muse","app-name":"Muse.app","bundle-id":"com.muse.app","pass-marker":"[SELF CHECK] ALL PASS"}]'
+              ;;
+          esac
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
 
       - name: Run architecture, design, and prose checks
         run: |
@@ -61,27 +80,12 @@ jobs:
   ios-selfcheck:
     name: Build & SelfCheck (${{ matrix.name }})
     needs: [static-checks, swift-packages]
-    if: ${{ (inputs.target || 'trama') == 'all' || (inputs.target || 'trama') == matrix.key }}
     runs-on: macos-15
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - key: trama
-            name: Trama
-            project: Trama.xcodeproj
-            scheme: Trama
-            app-name: Trama.app
-            bundle-id: com.reylumina.trama
-            pass-marker: "=== ALL PASS ==="
-          - key: muse
-            name: Muse
-            project: Muse/Muse.xcodeproj
-            scheme: Muse
-            app-name: Muse.app
-            bundle-id: com.muse.app
-            pass-marker: "[SELF CHECK] ALL PASS"
+        include: ${{ fromJson(needs.static-checks.outputs.matrix) }}
 
     steps:
       - name: Checkout
