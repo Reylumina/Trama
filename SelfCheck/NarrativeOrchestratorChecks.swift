@@ -30,7 +30,7 @@ extension SelfCheck {
                 identity: "南疆密使",
                 updatedAt: t0
             )
-            let p0 = "第一章：老码头青石阶下压着半截铜钥匙。\n"
+            let p0 = "第一章：林昭在老码头青石阶下压着半截铜钥匙。\n"
             let p1 = String(repeating: "雨夜街巷冷清无人。\n", count: 8)
                 + "茶室内灯影摇曳，林昭盯着沈清秋手中的密信，指尖缓缓按住桌沿。"
             let fullManuscript = p0 + "\n\n" + p1
@@ -299,7 +299,7 @@ extension SelfCheck {
                 context: toolCtx
             )
             let multiTermGrep = NarrativeReadTools.execute(
-                call: LLMToolCall(id: "tc2", functionName: NarrativeReadTools.grepManuscriptName, arguments: #"{"query":"林昭 青铜令牌"}"#),
+                call: LLMToolCall(id: "tc2", functionName: NarrativeReadTools.grepManuscriptName, arguments: #"{"query":"茶馆 青铜令牌"}"#),
                 context: toolCtx
             )
             let fuzzyEntityRead = NarrativeReadTools.execute(
