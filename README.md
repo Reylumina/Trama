@@ -68,7 +68,7 @@
 ```text
 .github/workflows/ ci.yml（Linux TramaCore 测试 + 模拟器编译与 SelfCheck）、release-ipa.yml（未签名 IPA 打包）
 assets/            架构图 SVG
-Packages/TramaCore/ 共享纯 Swift 6 后端包（6 模块，零 UIKit/SwiftUI 依赖，含 28 项单元测试）：
+Packages/TramaCore/ 共享纯 Swift 6 后端包（6 模块，零 UIKit/SwiftUI 依赖，含 54 项纯 Swift Testing 单元测试）：
   Sources/
     CoreTextKit/       BM25F、章节扫描、分词、中文分句裁剪与模板引擎
     CoreModelKit/      共享值类型、Codable 包装、JSONValue、分页与 Token 用量账本
