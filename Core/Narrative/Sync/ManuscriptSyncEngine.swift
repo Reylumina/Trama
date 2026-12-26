@@ -121,17 +121,13 @@ enum ManuscriptSyncEngine {
         overlapUTF16: Int
     ) -> String {
         guard cursor > 0, overlapUTF16 > 0 else { return "" }
-        // 先退过切块末尾的换行与空白，避免对齐时命中结尾 \n 导致前情被 trim 成空串。
-        var trimmedCursor = cursor
-        while trimmedCursor > 0 {
-            let codeUnit = ns.character(at: trimmedCursor - 1)
-            if codeUnit == 0x0A || codeUnit == 0x0D || codeUnit == 0x20 || codeUnit == 0x09 {
-                trimmedCursor -= 1
-            } else {
-                break
-            }
-        }
-        guard trimmedCursor > 0 else { return "" }
+        let lastContent = ns.rangeOfCharacter(
+            from: .whitespacesAndNewlines.inverted,
+            options: .backwards,
+            range: NSRange(location: 0, length: cursor)
+        )
+        guard lastContent.location != NSNotFound else { return "" }
+        let trimmedCursor = lastContent.location + lastContent.length
         var safeLeadStart = UTF16Boundary.alignComposedBackward(trimmedCursor - overlapUTF16, in: ns)
         if safeLeadStart > 0 {
             let alignRange = NSRange(

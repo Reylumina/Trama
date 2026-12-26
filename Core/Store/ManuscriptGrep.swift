@@ -306,32 +306,27 @@ extension ManuscriptIndex {
             return Array(candidates.prefix(limit))
         }
 
-        let bucketCount = min(limit, max(3, min(5, limit)))
-        let span = Double(maxOffset - minOffset + 1)
+        guard let first = candidates.first, let last = candidates.last else { return [] }
+        if limit == 1 { return [first] }
+        let remaining = limit - 2
+        guard remaining > 0 else { return [first, last] }
+        let inner = candidates.dropFirst().dropLast()
+        let span = Double(last.utf16Start - first.utf16Start + 1)
+        let bucketCount = min(remaining, max(3, min(5, remaining)))
         var buckets: [[GrepMatch]] = Array(repeating: [], count: bucketCount)
-        for item in candidates {
-            let ratio = Double(item.utf16Start - minOffset) / span
+        for item in inner {
+            let ratio = Double(item.utf16Start - first.utf16Start) / span
             let idx = min(bucketCount - 1, max(0, Int(ratio * Double(bucketCount))))
             buckets[idx].append(item)
         }
 
-        var picked: [GrepMatch] = []
-        var pickedOffsets = Set<Int>()
-        // 固定保留最早与最新两条命中，其余名额再按时间桶轮询填充。
-        if limit >= 1, let first = candidates.first, pickedOffsets.insert(first.utf16Start).inserted {
-            picked.append(first)
-        }
-        if limit >= 2, let last = candidates.last, pickedOffsets.insert(last.utf16Start).inserted {
-            picked.append(last)
-        }
+        var picked: [GrepMatch] = [first, last]
         var round = 0
         while picked.count < limit {
             var addedThisRound = false
             for bIdx in 0..<bucketCount {
                 guard round < buckets[bIdx].count else { continue }
-                let item = buckets[bIdx][round]
-                guard pickedOffsets.insert(item.utf16Start).inserted else { continue }
-                picked.append(item)
+                picked.append(buckets[bIdx][round])
                 addedThisRound = true
                 if picked.count >= limit { break }
             }
