@@ -152,8 +152,8 @@ extension SelfCheck {
             return "语料开关隔离 + 导入正文重置锚点与阅读键 ok"
         }
 
-        // 验证非 BMP 代理对真实页起点切片无偏移漂移，以及五维文风检查器对白豁免与跨语域阈值。
-        check("narrative.phase3OffsetsAndStyleLint") {
+        // 验证非 BMP 代理对真实页起点切片无偏移漂移（文风检查已迁至 CoreNarrativeSyncTests）。
+        check("narrative.phase3Offsets") {
             let pages = [
                 "第零页甲乙丙丁戊己庚", // len 10
                 "第一页子丑寅卯辰巳午未", // len 11 (不等长，模拟代理对缩页)
@@ -166,31 +166,8 @@ extension SelfCheck {
                 loader: { idx in pages[idx] }
             )
             let crossSlice = source.text(in: NSRange(location: 8, length: 6))
-            try expect(
-                crossSlice == "己庚第一页子",
-                "不等长分页应按 pageStartOffsets 精确定位跨页切片（实得：\(crossSlice)）"
-            )
-
-            let prose = "“他推门而出，他冷笑一声。”\n他站在廊下，他回头看了一眼。她按下灯扣，她没有出声。"
-            let denseReport = ProseStyleLinter.lint(
-                prose,
-                thresholds: StyleLintThresholds(
-                    hollowPronounsPer1K: 100,
-                    demonstrativeClutterPer1K: 100,
-                    contrastiveNegationPer1K: 100,
-                    narrationEmDashPer1K: 100,
-                    barePronounChainPer1K: 1.0,
-                    minimumNarrationChars: 10
-                )
-            )
-            try expect(
-                (denseReport.metricsPer1KChars["bare_pronoun_chain"] ?? 0) > 1.0
-                    && !denseReport.flaggedSpans.contains { $0.quote.contains("冷笑") }
-                    && StyleLintProfile.webFiction.thresholds.demonstrativeClutterPer1K > StyleLintProfile.literary.thresholds.demonstrativeClutterPer1K,
-                "文风检查应检出旁白连续裸代词、豁免对白并支持分语域阈值"
-            )
-
-            return "不等长页起点定位 + 五维文风检查器 ok"
+            try expectEqual(crossSlice, "己庚第一页子", "不等长分页应按 pageStartOffsets 精确定位跨页切片")
+            return "不等长页起点定位 ok"
         }
 
         // 验证分段同步切片（断点续切、按段落切分不丢字、到达末尾返回空）与同步位置持久化往返。
@@ -689,40 +666,13 @@ extension SelfCheck {
                 targetChunkUTF16: 120,
                 contextOverlapUTF16: 30
             )
-            try expect(
-                overlapChunks.count >= 2
-                    && overlapChunks.map(\.text).joined() == joinedBook
-                    && overlapChunks[0].leadingContext.isEmpty
-                    && !overlapChunks[1].leadingContext.isEmpty
-                    && seg1.contains(overlapChunks[1].leadingContext),
-                "同步切片应保持 text 连续拼接且续段携带来自上段末尾的只读前情"
-            )
+            try expect(overlapChunks.count >= 2, "同步切片应至少拆为 2 段")
+            try expectEqual(overlapChunks.map(\.text).joined(), joinedBook, "同步切片拼接后应完整还原全文")
+            try expect(overlapChunks[0].leadingContext.isEmpty, "首段不应携带前情")
+            try expect(!overlapChunks[1].leadingContext.isEmpty, "续段应携带上段末尾的只读前情")
+            try expect(seg1.contains(overlapChunks[1].leadingContext), "续段前情应来自上段正文")
 
-            let dedupeRaw = """
-            {"resolutions":[
-              {"id":0,"duplicate_candidate_id":0,"merge_with_new_id":-1,"canonical_name":"","aliases":["小张"]},
-              {"id":1,"duplicate_candidate_id":-1,"merge_with_new_id":-1,"canonical_name":"","aliases":[]}
-            ]}
-            """
-            let dedupeSuggestions = EntityResolver.parseDedupeResponse(
-                from: dedupeRaw,
-                candidateIDs: ["new_0", "new_1"],
-                existingIDs: ["exist_0"]
-            )
-            let invalidDedupe = EntityResolver.parseDedupeResponse(
-                from: #"{"resolutions":[{"id":0,"duplicate_candidate_id":99,"merge_with_new_id":-1}]}"#,
-                candidateIDs: ["new_0"],
-                existingIDs: ["exist_0"]
-            )
-            try expect(
-                dedupeSuggestions?.count == 1
-                    && dedupeSuggestions?.first?.sourceID == "new_0"
-                    && dedupeSuggestions?.first?.targetID == "exist_0"
-                    && invalidDedupe == nil,
-                "候选去重解析应校验索引边界并正确映射合法合并建议"
-            )
-
-            return "短号防分裂 + 反向别名 + 泛称/歧义/跨类隔离 + 因果追加 + 切片前情 ok"
+            return "同步切片前情重叠 ok"
         }
 
         // 验证两阶段全书同步抽取（阶段 1 档案+精确事实，阶段 2 剧情+认知+伏笔）及写作上下文人物摘要与顺时序事件视野。
@@ -905,141 +855,6 @@ extension SelfCheck {
             )
 
             return "两阶段全书同步 + 人物摘要注入 + 顺时序事件视野 ok"
-        }
-
-        // 验证抽取防混淆核心不变量：错标 E1 拒合并与零别名污染、EV1 不覆写原标题、subjective_insert 阻断事件、
-        // EntityMergeDirective 随 StoryGraph 重放一致、replaceEntityPages 严格保护 isLocked。
-        check("narrative.extractionAntiConfusionAndMergeReplay") {
-            let t0 = Date(timeIntervalSince1970: 1_750_000_000)
-            let linYu = EntityPage(
-                id: "char_lin_yu",
-                kind: .character,
-                name: "林清羽",
-                aliases: ["清羽"],
-                identity: "青云门大弟子",
-                isLocked: true,
-                updatedAt: t0
-            )
-            let linHan = EntityPage(
-                id: "char_lin_han",
-                kind: .character,
-                name: "林清寒",
-                aliases: [],
-                identity: "青云门二弟子",
-                updatedAt: t0
-            )
-            let mapping = EntityResolver.ExtractionIDMapping.build(entities: [linYu, linHan])
-            let linYuShort = mapping.entities.shortID(for: linYu.id) ?? "E1"
-
-            // 1. 模型把 E1（林清羽）误标成林清寒时，必须拒绝合并进林清羽且不得污染林清羽别名。
-            let mislabeledRaw = """
-            {"entities":[{"id":"\(linYuShort)","changed":true,"kind":"character","name":"林清寒","aliases":["师兄"],"identity":"独自守在山门外"}]}
-            """
-            let parsedEntities = try EntityExtractor.parseEntities(
-                from: mislabeledRaw,
-                existingPages: [linYu, linHan],
-                idMapping: mapping,
-                groundingText: "林清寒独自守在山门外。",
-                now: t0.addingTimeInterval(10)
-            )
-            try expect(
-                !parsedEntities.upserts.contains(where: { $0.id == linYu.id })
-                    && parsedEntities.upserts.first?.id == linHan.id
-                    && !(parsedEntities.upserts.first?.aliases.contains("师兄") ?? true),
-                "错标短编号不得污染原角色，应按姓名回退至林清寒并过滤泛称别名"
-            )
-
-            // 2. 延续 EV1 时禁止覆写旧事件标题，且 subjective_insert 同时阻断 facts 与 events。
-            let oldEvent = EpisodicEvent(
-                id: "evt_inn_ambush",
-                title: "客栈遇刺",
-                participantEntityIDs: [linYu.id],
-                status: .ongoing,
-                firstSeenUTF16Offset: 100,
-                nodeID: "root",
-                updatedAt: t0
-            )
-            let evMapping = EntityResolver.ExtractionIDMapping.build(
-                entities: [linYu, linHan],
-                events: [oldEvent]
-            )
-            let evShort = evMapping.events.shortID(for: oldEvent.id) ?? "EV1"
-            let eventRaw = """
-            {"events":[{"id":"\(evShort)","title":"夜探藏书阁","participants":["\(linYuShort)"],"development":"林清羽追查刺客线索","status":"ongoing","quote":"林清羽追查刺客线索"}]}
-            """
-            let eventParsed = try DeltaExtractor.parsePlotDelta(
-                from: eventRaw,
-                excerpt: "林清羽追查刺客线索。",
-                nodeID: "n_evt",
-                knownEntities: [linYu, linHan],
-                activeEvents: [oldEvent],
-                idMapping: evMapping,
-                now: t0.addingTimeInterval(20)
-            )
-            try expect(
-                eventParsed.delta.episodicEvents.first?.id == oldEvent.id
-                    && eventParsed.delta.episodicEvents.first?.title == "客栈遇刺",
-                "延续已有事件不得覆写原事件标题"
-            )
-
-            let dreamRaw = """
-            {"facts":[{"entity_id":"\(linYuShort)","attribute":"location","value":"梦中荒原","quote":"他梦见自己站在荒原上"}],"events":[{"title":"梦境遇袭","participants":["\(linYuShort)"],"development":"梦中被黑影追杀","status":"ongoing","quote":"他梦见自己站在荒原上"}],"scene_transition":{"shifted":true,"previous_layer":"subjective_insert","time_anchor":"子时","neutral_bridge":"回忆旧事"}}
-            """
-            let dreamParsed = try DeltaExtractor.parseDelta(
-                from: dreamRaw,
-                excerpt: "他梦见自己站在荒原上。",
-                nodeID: "n_dream",
-                knownEntities: [linYu, linHan],
-                idMapping: evMapping,
-                now: t0.addingTimeInterval(30)
-            )
-            try expect(
-                dreamParsed.delta.factEvents.isEmpty && dreamParsed.delta.episodicEvents.isEmpty,
-                "subjective_insert 必须同时阻断客观事实与当前主线事件写入"
-            )
-
-            // 3. EntityMergeDirective 随 StoryGraph 重放一致，且 replaceEntityPages 保护 isLocked。
-            var ws = NarrativeState()
-            let dup = EntityPage(id: "char_dup", kind: .character, name: "清寒师兄", identity: "守门弟子", updatedAt: t0)
-            let setupDelta = PlotNodeDelta(
-                entityPageUpserts: [linYu, linHan, dup],
-                factEvents: [
-                    WorldFactEvent(
-                        id: "f_dup_loc",
-                        entityID: dup.id,
-                        attribute: "location",
-                        value: "山门",
-                        nodeID: "n_setup",
-                        createdAt: t0
-                    )
-                ]
-            )
-            try ws.storyGraph.appendNode(PlotNode(id: "n_setup", parentID: ws.storyGraph.headNodeID, summary: "建档", delta: setupDelta))
-            ws.applyLedgerDelta(setupDelta, sourceNodeID: "n_setup")
-
-            let lockedAttempt = PlotNodeDelta(
-                entityPageReplacements: [EntityPage(id: linYu.id, kind: .character, name: "林清羽", identity: "被篡改", isLocked: true, updatedAt: t0.addingTimeInterval(40))]
-            )
-            ws.applyLedgerDelta(lockedAttempt, sourceNodeID: "n_lock_test")
-            try expect(
-                ws.entityPages[linYu.id]?.identity == "青云门大弟子",
-                "未授权的 replaceEntityPages 不得覆写 isLocked 档案"
-            )
-
-            let mergeDelta = PlotNodeDelta(
-                entityMerges: [EntityMergeDirective(sourceID: dup.id, targetID: linHan.id, extraAliases: ["清寒"])]
-            )
-            try ws.storyGraph.appendNode(PlotNode(id: "n_merge", parentID: "n_setup", summary: "合并重复实体", delta: mergeDelta))
-            ws.applyLedgerDelta(mergeDelta, sourceNodeID: "n_merge")
-            let replayed = try ws.storyGraph.replay(to: "n_merge")
-            try expect(
-                replayed.entityPages[dup.id] == nil
-                    && replayed.entityPages[linHan.id]?.aliases.contains("清寒") == true
-                    && replayed.facts(for: linHan.id).contains(where: { $0.attribute == "location" && $0.value == "山门" }),
-                "EntityMergeDirective 重放后应删除重复实体并迁移事实至目标实体"
-            )
-
-            return "实体防混淆 + 事件防覆写 + 主观插曲隔离 + 合并事件溯源 ok"
         }
 
     }

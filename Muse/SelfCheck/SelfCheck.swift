@@ -10,7 +10,6 @@ enum SelfCheck {
     static func run() -> Int32 {
         PayloadCipher.useSelfCheckKey()
         var failures: [String] = []
-        failures.append(contentsOf: RecallChecks.run())
         failures.append(contentsOf: PromptBuilderChecks.run())
         failures.append(contentsOf: ArchiveChecks.run())
 

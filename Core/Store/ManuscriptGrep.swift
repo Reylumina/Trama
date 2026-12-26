@@ -316,12 +316,22 @@ extension ManuscriptIndex {
         }
 
         var picked: [GrepMatch] = []
+        var pickedOffsets = Set<Int>()
+        // 固定保留最早与最新两条命中，其余名额再按时间桶轮询填充。
+        if limit >= 1, let first = candidates.first, pickedOffsets.insert(first.utf16Start).inserted {
+            picked.append(first)
+        }
+        if limit >= 2, let last = candidates.last, pickedOffsets.insert(last.utf16Start).inserted {
+            picked.append(last)
+        }
         var round = 0
         while picked.count < limit {
             var addedThisRound = false
             for bIdx in 0..<bucketCount {
                 guard round < buckets[bIdx].count else { continue }
-                picked.append(buckets[bIdx][round])
+                let item = buckets[bIdx][round]
+                guard pickedOffsets.insert(item.utf16Start).inserted else { continue }
+                picked.append(item)
                 addedThisRound = true
                 if picked.count >= limit { break }
             }

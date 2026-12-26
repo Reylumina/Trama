@@ -1,3 +1,4 @@
+import CoreContextKit
 import CoreLLMKit
 #if DEBUG
 import CoreModelKit
@@ -23,7 +24,13 @@ enum ArchiveChecks {
             messages: [ChatMessage(role: .user, content: "继续写")],
             continuationAnchor: 5,
             bodyPromptSendWhole: true,
-            bodyPromptTailCodePoints: 4_000
+            bodyPromptTailCodePoints: 4_000,
+            reFoldBoundary: ReFoldBoundary(
+                boundaryTurnIndex: 8,
+                stride: 4,
+                foldedStepNotes: [0: "已折叠"],
+                deduplicatedStubs: [9: "step:2"]
+            )
         )
         let backup = Archive.ProjectBackup(project: project, payload: payload)
         let projectFilename = Archive.filename(kind: .project)
@@ -38,6 +45,8 @@ enum ArchiveChecks {
             let decoded = try Archive.readProjectArchive(data)
             let restored = decoded.projects.first
             expect(restored?.project.id == project.id, "项目 ID 往返不一致", &failures)
+            expect(restored?.payload.reFoldBoundary == payload.reFoldBoundary, "ReFold 边界往返不一致", &failures)
+            expect(ProjectPayload().bodyPromptTailCodePoints == 4_000, "默认尾段字数应为 4000", &failures)
             expect(restored?.payload.manuscript == payload.manuscript, "正文往返不一致", &failures)
             expect(restored?.payload.continuationAnchor == payload.continuationAnchor, "续写锚点往返不一致", &failures)
             expect(restored?.payload.bodyPromptSendWhole == true, "发送范围往返不一致", &failures)

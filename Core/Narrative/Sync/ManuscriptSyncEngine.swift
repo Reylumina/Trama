@@ -121,19 +121,29 @@ enum ManuscriptSyncEngine {
         overlapUTF16: Int
     ) -> String {
         guard cursor > 0, overlapUTF16 > 0 else { return "" }
-        var safeLeadStart = UTF16Boundary.alignComposedBackward(cursor - overlapUTF16, in: ns)
-        // 若回溯起点不在文首，尽量对齐到其后首个换行符，避免从句中截断前情。
+        // 先退过切块末尾的换行与空白，避免对齐时命中结尾 \n 导致前情被 trim 成空串。
+        var trimmedCursor = cursor
+        while trimmedCursor > 0 {
+            let codeUnit = ns.character(at: trimmedCursor - 1)
+            if codeUnit == 0x0A || codeUnit == 0x0D || codeUnit == 0x20 || codeUnit == 0x09 {
+                trimmedCursor -= 1
+            } else {
+                break
+            }
+        }
+        guard trimmedCursor > 0 else { return "" }
+        var safeLeadStart = UTF16Boundary.alignComposedBackward(trimmedCursor - overlapUTF16, in: ns)
         if safeLeadStart > 0 {
             let alignRange = NSRange(
                 location: safeLeadStart,
-                length: min(NarrativeConfig.Sync.paragraphAlignWindowUTF16, cursor - safeLeadStart)
+                length: min(NarrativeConfig.Sync.paragraphAlignWindowUTF16, trimmedCursor - safeLeadStart)
             )
             let nl = ns.range(of: "\n", options: [], range: alignRange)
-            if nl.location != NSNotFound, nl.location + nl.length < cursor {
+            if nl.location != NSNotFound, nl.location + nl.length < trimmedCursor {
                 safeLeadStart = nl.location + nl.length
             }
         }
-        return ns.substring(with: NSRange(location: safeLeadStart, length: cursor - safeLeadStart))
+        return ns.substring(with: NSRange(location: safeLeadStart, length: trimmedCursor - safeLeadStart))
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

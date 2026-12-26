@@ -1,0 +1,39 @@
+version: '3'
+
+silent: true
+
+includes:
+  root:
+    taskfile: ../Taskfile.yml
+    dir: ..
+
+tasks:
+  default:
+    desc: Muse 严格静态检查与语法解析
+    cmds:
+      - task: root:check:muse
+
+  lint:
+    desc: Muse 严格静态检查与语法解析
+    cmds:
+      - task: root:check:muse
+
+  test:
+    desc: 运行 Packages/TramaCore 单元测试
+    cmds:
+      - task: root:test:core
+
+  typecheck:
+    desc: TramaCore 单测与 Muse 非 UI 类型检查
+    cmds:
+      - task: root:typecheck:muse
+
+  check:
+    desc: Muse 静态检查与语法解析
+    cmds:
+      - task: root:check:muse
+
+  check:strict:
+    desc: Muse 严格静态检查与语法解析
+    cmds:
+      - task: root:check:muse

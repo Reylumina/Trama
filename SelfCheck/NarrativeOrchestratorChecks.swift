@@ -134,7 +134,11 @@ extension SelfCheck {
             try expect(!noToolsMerged.contains("性格与背景：\(longSummary)"), "超长简介应按预算裁剪")
             try expect(noToolsMerged.contains("核心性格冷静克制"), "裁剪后应保留开头核心性格")
             try expect(noToolsMerged.contains("屏息躲在茶楼暗格后"), "裁剪后应保留末尾近况")
-            try expect(idxPrefetch != nil && idxStyle != nil && idxBody != nil && idxBeat != nil && idxInstr != nil, "提示词各关键块应全部存在")
+            try expect(idxPrefetch != nil, "预检块缺失")
+            try expect(idxStyle != nil, "文风块缺失")
+            try expect(idxBody != nil, "正文块缺失")
+            try expect(idxBeat != nil, "待写目标块缺失")
+            try expect(idxInstr != nil, "用户指令缺失")
             if let idxPrefetch, let idxStyle, let idxBody, let idxBeat, let idxInstr {
                 try expect(idxPrefetch < idxStyle, "预检块应在文风块之前")
                 try expect(idxStyle < idxBody, "文风块应在正文块之前")

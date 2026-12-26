@@ -16,10 +16,17 @@ enum SelfCheck {
         let message: String
     }
 
+    private static let filterPrefix: String? = {
+        ProcessInfo.processInfo.arguments
+            .first(where: { $0.hasPrefix("-only=") })
+            .map { String($0.dropFirst(6)) }
+    }()
+
     private static var lines: [String] = []
     private static var failures = 0
 
     static func check(_ name: String, _ body: () throws -> String) {
+        if let prefix = filterPrefix, !name.hasPrefix(prefix) { return }
         do {
             let detail = try body()
             lines.append("PASS  \(name)  \(detail)")
@@ -62,6 +69,7 @@ enum SelfCheck {
         _ name: String,
         _ body: @escaping @MainActor () async throws -> String
     ) {
+        if let prefix = filterPrefix, !name.hasPrefix(prefix) { return }
         asyncResult = nil
         Task { @MainActor in
             do {

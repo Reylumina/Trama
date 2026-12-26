@@ -198,4 +198,150 @@ struct CoreNarrativeSyncTests {
         let lint = ProseStyleLinter.lint(draft)
         #expect(!lint.flaggedSpans.isEmpty)
     }
+
+    @Test("文风检查器检出旁白连续裸代词、豁免对白并支持分语域阈值")
+    func proseStyleLinterBarePronounAndProfiles() {
+        let prose = "“他推门而出，他冷笑一声。”\n他站在廊下，他回头看了一眼。她按下灯扣，她没有出声。"
+        let denseReport = ProseStyleLinter.lint(
+            prose,
+            thresholds: StyleLintThresholds(
+                hollowPronounsPer1K: 100,
+                demonstrativeClutterPer1K: 100,
+                contrastiveNegationPer1K: 100,
+                narrationEmDashPer1K: 100,
+                barePronounChainPer1K: 1.0,
+                minimumNarrationChars: 10
+            )
+        )
+        #expect((denseReport.metricsPer1KChars["bare_pronoun_chain"] ?? 0) > 1.0)
+        #expect(!denseReport.flaggedSpans.contains { $0.quote.contains("冷笑") })
+        #expect(StyleLintProfile.webFiction.thresholds.demonstrativeClutterPer1K > StyleLintProfile.literary.thresholds.demonstrativeClutterPer1K)
+    }
+
+    @Test("候选去重响应解析校验索引边界并映射合法合并建议")
+    func dedupeResponseParsing() {
+        let dedupeRaw = """
+        {"resolutions":[
+          {"id":0,"duplicate_candidate_id":0,"merge_with_new_id":-1,"canonical_name":"","aliases":["小张"]},
+          {"id":1,"duplicate_candidate_id":-1,"merge_with_new_id":-1,"canonical_name":"","aliases":[]}
+        ]}
+        """
+        let suggestions = EntityResolver.parseDedupeResponse(
+            from: dedupeRaw,
+            candidateIDs: ["new_0", "new_1"],
+            existingIDs: ["exist_0"]
+        )
+        let invalid = EntityResolver.parseDedupeResponse(
+            from: #"{"resolutions":[{"id":0,"duplicate_candidate_id":99,"merge_with_new_id":-1}]}"#,
+            candidateIDs: ["new_0"],
+            existingIDs: ["exist_0"]
+        )
+        #expect(suggestions?.count == 1)
+        #expect(suggestions?.first?.sourceID == "new_0")
+        #expect(suggestions?.first?.targetID == "exist_0")
+        #expect(invalid == nil)
+    }
+
+    @Test("错标短编号拒合并、延续事件不改标题、subjective_insert 隔离与 EntityMergeDirective 重放")
+    func extractionAntiConfusionAndMergeReplay() throws {
+        let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+        let linYu = EntityPage(
+            id: "char_lin_yu",
+            kind: .character,
+            name: "林清羽",
+            aliases: ["清羽"],
+            identity: "青云门大弟子",
+            isLocked: true,
+            updatedAt: t0
+        )
+        let linHan = EntityPage(
+            id: "char_lin_han",
+            kind: .character,
+            name: "林清寒",
+            aliases: [],
+            identity: "青云门二弟子",
+            updatedAt: t0
+        )
+        let mapping = EntityResolver.ExtractionIDMapping.build(entities: [linYu, linHan])
+        let linYuShort = try #require(mapping.entities.shortID(for: linYu.id))
+
+        let mislabeledRaw = """
+        {"entities":[{"id":"\(linYuShort)","changed":true,"kind":"character","name":"林清寒","aliases":["师兄"],"identity":"独自守在山门外"}]}
+        """
+        let parsedEntities = try EntityExtractor.parseEntities(
+            from: mislabeledRaw,
+            existingPages: [linYu, linHan],
+            idMapping: mapping,
+            groundingText: "林清寒独自守在山门外。",
+            now: t0.addingTimeInterval(10)
+        )
+        #expect(!parsedEntities.upserts.contains(where: { $0.id == linYu.id }))
+        #expect(parsedEntities.upserts.first?.id == linHan.id)
+        #expect(!(parsedEntities.upserts.first?.aliases.contains("师兄") ?? true))
+
+        let oldEvent = EpisodicEvent(
+            id: "evt_inn_ambush",
+            title: "客栈遇刺",
+            participantEntityIDs: [linYu.id],
+            status: .ongoing,
+            firstSeenUTF16Offset: 100,
+            nodeID: "root",
+            updatedAt: t0
+        )
+        let evMapping = EntityResolver.ExtractionIDMapping.build(entities: [linYu, linHan], events: [oldEvent])
+        let evShort = try #require(evMapping.events.shortID(for: oldEvent.id))
+        let eventRaw = """
+        {"events":[{"id":"\(evShort)","title":"夜探藏书阁","participants":["\(linYuShort)"],"development":"林清羽追查刺客线索","status":"ongoing","quote":"林清羽追查刺客线索"}]}
+        """
+        let eventParsed = try DeltaExtractor.parsePlotDelta(
+            from: eventRaw,
+            excerpt: "林清羽追查刺客线索。",
+            nodeID: "n_evt",
+            knownEntities: [linYu, linHan],
+            activeEvents: [oldEvent],
+            idMapping: evMapping,
+            now: t0.addingTimeInterval(20)
+        )
+        #expect(eventParsed.delta.episodicEvents.first?.id == oldEvent.id)
+        #expect(eventParsed.delta.episodicEvents.first?.title == "客栈遇刺")
+
+        let dreamRaw = """
+        {"facts":[{"entity_id":"\(linYuShort)","attribute":"location","value":"梦中荒原","quote":"他梦见自己站在荒原上"}],"events":[{"title":"梦境遇袭","participants":["\(linYuShort)"],"development":"梦中被黑影追杀","status":"ongoing","quote":"他梦见自己站在荒原上"}],"scene_transition":{"shifted":true,"previous_layer":"subjective_insert","time_anchor":"子时","neutral_bridge":"回忆旧事"}}
+        """
+        let dreamParsed = try DeltaExtractor.parseDelta(
+            from: dreamRaw,
+            excerpt: "他梦见自己站在荒原上。",
+            nodeID: "n_dream",
+            knownEntities: [linYu, linHan],
+            idMapping: evMapping,
+            now: t0.addingTimeInterval(30)
+        )
+        #expect(dreamParsed.delta.factEvents.isEmpty)
+        #expect(dreamParsed.delta.episodicEvents.isEmpty)
+
+        var ws = NarrativeState()
+        let dup = EntityPage(id: "char_dup", kind: .character, name: "清寒师兄", identity: "守门弟子", updatedAt: t0)
+        let setupDelta = PlotNodeDelta(
+            entityPageUpserts: [linYu, linHan, dup],
+            factEvents: [WorldFactEvent(id: "f_dup_loc", entityID: dup.id, attribute: "location", value: "山门", nodeID: "n_setup", createdAt: t0)]
+        )
+        try ws.storyGraph.appendNode(PlotNode(id: "n_setup", parentID: ws.storyGraph.headNodeID, summary: "建档", delta: setupDelta))
+        ws.applyLedgerDelta(setupDelta, sourceNodeID: "n_setup")
+
+        let lockedAttempt = PlotNodeDelta(
+            entityPageReplacements: [EntityPage(id: linYu.id, kind: .character, name: "林清羽", identity: "被篡改", isLocked: true, updatedAt: t0.addingTimeInterval(40))]
+        )
+        ws.applyLedgerDelta(lockedAttempt, sourceNodeID: "n_lock_test")
+        #expect(ws.entityPages[linYu.id]?.identity == "青云门大弟子")
+
+        let mergeDelta = PlotNodeDelta(
+            entityMerges: [EntityMergeDirective(sourceID: dup.id, targetID: linHan.id, extraAliases: ["清寒"])]
+        )
+        try ws.storyGraph.appendNode(PlotNode(id: "n_merge", parentID: "n_setup", summary: "合并重复实体", delta: mergeDelta))
+        ws.applyLedgerDelta(mergeDelta, sourceNodeID: "n_merge")
+        let replayed = try ws.storyGraph.replay(to: "n_merge")
+        #expect(replayed.entityPages[dup.id] == nil)
+        #expect(replayed.entityPages[linHan.id]?.aliases.contains("清寒") == true)
+        #expect(replayed.facts(for: linHan.id).contains(where: { $0.attribute == "location" && $0.value == "山门" }))
+    }
 }
