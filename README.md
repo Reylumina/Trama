@@ -2,8 +2,6 @@
 
 [![Platform](https://img.shields.io/badge/Platform-iOS_18.0%2B-black?style=flat-square&logo=apple)](https://developer.apple.com/ios/)
 [![Swift](https://img.shields.io/badge/Swift-6.0-F05138?style=flat-square&logo=swift&logoColor=white)](https://swift.org)
-[![CI](https://github.com/Reylumina/Trama/actions/workflows/ci.yml/badge.svg)](https://github.com/Reylumina/Trama/actions/workflows/ci.yml)
-[![Release Unsigned IPA](https://github.com/Reylumina/Trama/actions/workflows/release-ipa.yml/badge.svg)](https://github.com/Reylumina/Trama/actions/workflows/release-ipa.yml)
 
 **Trama** 是一款原生 iOS 长篇小说写作应用，核心包含叙事档案、端侧多字段检索与三层缓存上下文编排。仓库的 `Muse/` 目录同时维护面向短篇创作的独立应用 **[Muse](Muse/README.md)**，专注灵感对话、正文召回与纯正文阅读。
 
