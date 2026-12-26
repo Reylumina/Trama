@@ -69,7 +69,8 @@ public struct ReFoldBoundary: Codable, Hashable, Sendable {
         let safeStride = max(1, stride)
         boundaryTurnIndex = min(boundaryTurnIndex, (turnIndex / safeStride) * safeStride)
         foldedStepNotes = foldedStepNotes.filter { $0.key < boundaryTurnIndex }
-        deduplicatedStubs = deduplicatedStubs.filter { $0.key < turnIndex }
+        let stubLimit = boundaryTurnIndex == 0 ? 0 : turnIndex
+        deduplicatedStubs = deduplicatedStubs.filter { $0.key < stubLimit }
     }
 }
 

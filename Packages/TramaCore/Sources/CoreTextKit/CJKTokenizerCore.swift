@@ -36,6 +36,7 @@ public enum CJKTokenizerCore {
 
         var singleCJKRun: [Character] = []
         var lastSingleEnd: String.Index?
+        var pendingSingleASCII: (token: String, endIndex: String.Index)?
 
         func flushSingleCJKRun() {
             appendBigrams(from: singleCJKRun, stopTokens: stopTokens, into: &tokens)
@@ -52,8 +53,13 @@ public enum CJKTokenizerCore {
 
             if !cjkChars.isEmpty && !asciiChars.isEmpty {
                 flushSingleCJKRun()
+                pendingSingleASCII = nil
                 appendMixedToken(chars: chars, cjkChars: cjkChars, asciiChars: asciiChars, stopTokens: stopTokens, into: &tokens)
             } else if !cjkChars.isEmpty {
+                if let pending = pendingSingleASCII, pending.endIndex == range.lowerBound {
+                    tokens.append(pending.token + String(cjkChars))
+                }
+                pendingSingleASCII = nil
                 if cjkChars.count >= 2 {
                     flushSingleCJKRun()
                     appendIfAllowed(String(cjkChars), stopTokens: stopTokens, into: &tokens)
@@ -70,9 +76,15 @@ public enum CJKTokenizerCore {
                 }
             } else if !asciiChars.isEmpty {
                 flushSingleCJKRun()
+                if asciiChars.count == 1, !asciiChars[0].isNumber {
+                    pendingSingleASCII = (String(asciiChars), range.upperBound)
+                } else {
+                    pendingSingleASCII = nil
+                }
                 appendASCIIIfSignificant(asciiChars, into: &tokens)
             } else {
                 flushSingleCJKRun()
+                pendingSingleASCII = nil
             }
             return true
         }

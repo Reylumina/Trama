@@ -158,6 +158,50 @@ public struct NarrativeState: Codable, Hashable {
         return self == other
     }
 
+    public static func == (lhs: NarrativeState, rhs: NarrativeState) -> Bool {
+        lhs.schemaVersion == rhs.schemaVersion
+            && lhs.storyGraph == rhs.storyGraph
+            && lhs.entityPages == rhs.entityPages
+            && lhs.ledger.activeFacts == rhs.ledger.activeFacts
+            && lhs.ledger.factHistory == rhs.ledger.factHistory
+            && lhs.ledger.epistemicBeliefs == rhs.ledger.epistemicBeliefs
+            && lhs.ledger.beliefHistory == rhs.ledger.beliefHistory
+            && lhs.ledger.threads == rhs.ledger.threads
+            && lhs.ledger.episodicEvents == rhs.ledger.episodicEvents
+            && lhs.ledger.conflictWarnings == rhs.ledger.conflictWarnings
+            && lhs.pyramid == rhs.pyramid
+            && lhs.anchorIndex == rhs.anchorIndex
+            && lhs.reFoldBoundary == rhs.reFoldBoundary
+            && lhs.preservedStyle == rhs.preservedStyle
+            && lhs.latestStyleLint == rhs.latestStyleLint
+            && lhs.hasLiveLedgers == rhs.hasLiveLedgers
+            && lhs.pendingSyncNodeIDs == rhs.pendingSyncNodeIDs
+            && lhs.syncedManuscriptUTF16Offset == rhs.syncedManuscriptUTF16Offset
+            && lhs.activePOVCharacterID == rhs.activePOVCharacterID
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(schemaVersion)
+        hasher.combine(storyGraph)
+        hasher.combine(entityPages)
+        hasher.combine(ledger.activeFacts)
+        hasher.combine(ledger.factHistory)
+        hasher.combine(ledger.epistemicBeliefs)
+        hasher.combine(ledger.beliefHistory)
+        hasher.combine(ledger.threads)
+        hasher.combine(ledger.episodicEvents)
+        hasher.combine(ledger.conflictWarnings)
+        hasher.combine(pyramid)
+        hasher.combine(anchorIndex)
+        hasher.combine(reFoldBoundary)
+        hasher.combine(preservedStyle)
+        hasher.combine(latestStyleLint)
+        hasher.combine(hasLiveLedgers)
+        hasher.combine(pendingSyncNodeIDs)
+        hasher.combine(syncedManuscriptUTF16Offset)
+        hasher.combine(activePOVCharacterID)
+    }
+
     /// O(1) 读取当前活跃状态快照；尚未初始化实时账本且图中存在增量时回退重放。
     public func currentState() -> NarrativeSnapshot {
         if hasLiveLedgers {

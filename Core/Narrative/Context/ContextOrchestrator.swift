@@ -160,13 +160,6 @@ enum ContextOrchestrator {
         if let section = prefetch.section {
             tailSections.append(section)
         }
-        if !queryCone.block.isEmpty {
-            tailSections.append(queryCone.block)
-        }
-        tailSections.append(contentsOf: buildTailBodySections(
-            tailSlice: tailSlice,
-            continuationAnchor: continuationAnchor
-        ))
         if settings.corpusEnabled,
            let styleBlock = renderSceneStyleReference(
                effectiveStyle: effectiveStyle,
@@ -176,6 +169,13 @@ enum ContextOrchestrator {
            ) {
             tailSections.append(styleBlock)
         }
+        if !queryCone.block.isEmpty {
+            tailSections.append(queryCone.block)
+        }
+        tailSections.append(contentsOf: buildTailBodySections(
+            tailSlice: tailSlice,
+            continuationAnchor: continuationAnchor
+        ))
         if let povConstraint {
             tailSections.append(povConstraint)
         }

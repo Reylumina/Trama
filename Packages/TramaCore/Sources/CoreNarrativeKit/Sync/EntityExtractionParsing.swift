@@ -360,7 +360,7 @@ extension EntityExtractor {
     ) {
         var merged = current
         let nextAliases = EntityResolver.sanitizedAliases(
-            merged.aliases + input.aliases,
+            merged.aliases + input.aliases + [input.name],
             canonicalName: merged.name
         )
         let nextKeywords = EntityResolver.deduplicatedNonEmptyStrings(
@@ -426,7 +426,7 @@ extension EntityExtractor {
     ) {
         var merged = current
         let nextAliases = EntityResolver.sanitizedAliases(
-            merged.aliases + input.aliases,
+            merged.aliases + input.aliases + [input.name],
             canonicalName: merged.name
         )
         let nextKeywords = EntityResolver.deduplicatedNonEmptyStrings(
