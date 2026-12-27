@@ -24,9 +24,11 @@ struct WriterMessageBubble: View {
     var bodyMaxWidth: CGFloat = .infinity
     /// 用户气泡的宽度上限 = 对话列宽的 80%。nil 表示列宽还没量到。
     var userBubbleMaxWidth: CGFloat?
-    /// 由外层列表统一维护展开态，确保外层 `NoPreviewContextMenu` 容器同步重算高度。
+    /// 由外层列表维护思考过程展开态。
     var isReasoningExpanded: Bool = false
     var onToggleReasoning: () -> Void = {}
+    /// 非多选态下的长按菜单构建闭包（仅挂载在非交互正文区，避免拦截思考折叠与版本切换点击）。
+    var contextMenu: (@MainActor () -> [ContextMenuSection])? = nil
     let actions: WriterMessageActions
 
     @Environment(AppStore.self) private var store
@@ -120,6 +122,7 @@ struct WriterMessageBubble: View {
                 }
             }
             .frame(maxWidth: userBubbleMaxWidth, alignment: .trailing)
+            .writerContextMenu(enabled: !isSelecting, sections: contextMenu)
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
@@ -127,6 +130,7 @@ struct WriterMessageBubble: View {
     private var assistantRow: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.s) {
             header
+                .writerContextMenu(enabled: !isSelecting, sections: contextMenu)
             if message.contextMode == .summaryOnly,
                !message.prunedSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text("发给模型的摘要：\(message.prunedSummary)")
@@ -145,6 +149,7 @@ struct WriterMessageBubble: View {
             }
             content
                 .opacity(message.contextMode == .normal ? 1 : (message.contextMode == .summaryOnly ? 0.72 : 0.55))
+                .writerContextMenu(enabled: !isSelecting, sections: contextMenu)
             if message.hasBranches, !isSelecting {
                 versionSwitcher
                     .padding(.top, Theme.Spacing.xs)

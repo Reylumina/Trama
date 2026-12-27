@@ -8,127 +8,115 @@ extension WriterPane {
 
     // MARK: - 上下文菜单
 
-    @ViewBuilder
-    func bubbleContextMenu(for message: ChatMessage) -> some View {
+    @ContextMenuSectionBuilder
+    func bubbleContextMenuSections(for message: ChatMessage) -> [ContextMenuSection] {
         if message.role == .user {
-            userContextMenu(for: message)
+            userContextMenuSections(for: message)
         } else {
-            assistantContextMenu(for: message)
+            assistantContextMenuSections(for: message)
         }
     }
 
-    @ViewBuilder
-    private func userContextMenu(for message: ChatMessage) -> some View {
-        Button {
-            copyToClipboard(message.content)
-        } label: {
-            Label("复制", systemImage: "doc.on.doc")
-        }
-        Divider()
-        contextPruningMenuButtons(for: message)
-        Divider()
-        Button(role: .destructive) {
-            withdrawUserMessage(message)
-        } label: {
-            Label("撤回", systemImage: "arrow.uturn.backward")
-        }
-        Button(role: .destructive) {
-            messageAction = .deleteMessage(message)
-        } label: {
-            Label("删除消息", systemImage: "trash")
-        }
-        .disabled(controller.isBusy)
-    }
-
-    @ViewBuilder
-    private func assistantContextMenu(for message: ChatMessage) -> some View {
-        let isBusy = controller.isBusy
-        Button {
-            copyToClipboard(message.content)
-        } label: {
-            Label("复制", systemImage: "doc.on.doc")
-        }
-        Button {
-            insertIntoManuscript(message.content)
-        } label: {
-            Label("插入到光标处", systemImage: "text.insert")
-        }
-        Button {
-            messageAction = .append(message)
-        } label: {
-            Label("追加到正文末尾", systemImage: "text.append")
-        }
-        Divider()
-        contextPruningMenuButtons(for: message)
-        Divider()
-        Button {
-            controller.regenerate(messageID: message.id, session: session, store: store)
-        } label: {
-            Label("重新生成", systemImage: "arrow.clockwise")
-        }
-        .disabled(isBusy)
-        Button {
-            messageAction = .rollback(message)
-        } label: {
-            Label("回退到此", systemImage: "arrow.uturn.backward")
-        }
-        .disabled(isBusy)
-        if message.variants.count > 1 {
-            Button {
-                messageAction = .cleanup(message)
-            } label: {
-                Label("清理历史版本", systemImage: "archivebox")
+    @ContextMenuSectionBuilder
+    private func userContextMenuSections(for message: ChatMessage) -> [ContextMenuSection] {
+        ContextMenuSection {
+            ContextMenuAction("复制", systemImage: "doc.on.doc") {
+                copyToClipboard(message.content)
             }
         }
-        Divider()
-        Button(role: .destructive) {
-            messageAction = .delete(message)
-        } label: {
-            Label(message.variants.count > 1 ? "删除当前版本" : "删除气泡", systemImage: "trash")
+        ContextMenuSection {
+            contextPruningMenuActions(for: message)
         }
-        .disabled(isBusy)
+        ContextMenuSection {
+            ContextMenuAction("撤回", systemImage: "arrow.uturn.backward", destructive: true) {
+                withdrawUserMessage(message)
+            }
+            ContextMenuAction(
+                "删除消息",
+                systemImage: "trash",
+                destructive: true,
+                disabled: controller.isBusy
+            ) {
+                messageAction = .deleteMessage(message)
+            }
+        }
     }
 
-    @ViewBuilder
-    private func contextPruningMenuButtons(for message: ChatMessage) -> some View {
+    @ContextMenuSectionBuilder
+    private func assistantContextMenuSections(for message: ChatMessage) -> [ContextMenuSection] {
+        let isBusy = controller.isBusy
+        ContextMenuSection {
+            ContextMenuAction("复制", systemImage: "doc.on.doc") {
+                copyToClipboard(message.content)
+            }
+            ContextMenuAction("插入到光标处", systemImage: "text.insert") {
+                insertIntoManuscript(message.content)
+            }
+            ContextMenuAction("追加到正文末尾", systemImage: "text.append") {
+                messageAction = .append(message)
+            }
+        }
+        ContextMenuSection {
+            contextPruningMenuActions(for: message)
+        }
+        ContextMenuSection {
+            ContextMenuAction("重新生成", systemImage: "arrow.clockwise", disabled: isBusy) {
+                controller.regenerate(messageID: message.id, session: session, store: store)
+            }
+            ContextMenuAction("回退到此", systemImage: "arrow.uturn.backward", disabled: isBusy) {
+                messageAction = .rollback(message)
+            }
+            if message.variants.count > 1 {
+                ContextMenuAction("清理历史版本", systemImage: "archivebox") {
+                    messageAction = .cleanup(message)
+                }
+            }
+        }
+        ContextMenuSection {
+            ContextMenuAction(
+                message.variants.count > 1 ? "删除当前版本" : "删除气泡",
+                systemImage: "trash",
+                destructive: true,
+                disabled: isBusy
+            ) {
+                messageAction = .delete(message)
+            }
+        }
+    }
+
+    @ContextMenuActionBuilder
+    private func contextPruningMenuActions(for message: ChatMessage) -> [ContextMenuAction] {
         let isBusy = controller.isBusy
         switch message.contextMode {
         case .normal:
-            Button {
+            ContextMenuAction(
+                "折叠为摘要…",
+                systemImage: "arrow.down.right.and.arrow.up.left",
+                disabled: isBusy
+            ) {
                 openPruneSheet(for: message)
-            } label: {
-                Label("折叠为摘要…", systemImage: "arrow.down.right.and.arrow.up.left")
             }
-            .disabled(isBusy)
-            Button {
+            ContextMenuAction("不发给模型", systemImage: "eye.slash", disabled: isBusy) {
                 session.conversation.setMessageContextMode(.excluded, for: message.id)
                 store.feedback.toast = "已设为此条不发给模型"
-            } label: {
-                Label("不发给模型", systemImage: "eye.slash")
             }
-            .disabled(isBusy)
         case .summaryOnly:
-            Button {
+            ContextMenuAction("编辑摘要…", systemImage: "text.badge.checkmark", disabled: isBusy) {
                 openPruneSheet(for: message)
-            } label: {
-                Label("编辑摘要…", systemImage: "text.badge.checkmark")
             }
-            .disabled(isBusy)
-            Button {
+            ContextMenuAction(
+                "恢复发送原文",
+                systemImage: "arrow.uturn.backward.circle",
+                disabled: isBusy
+            ) {
                 session.conversation.setMessageContextMode(.normal, for: message.id)
                 store.feedback.toast = "已恢复发送原文"
-            } label: {
-                Label("恢复发送原文", systemImage: "arrow.uturn.backward.circle")
             }
-            .disabled(isBusy)
         case .excluded:
-            Button {
+            ContextMenuAction("恢复发送原文", systemImage: "eye", disabled: isBusy) {
                 session.conversation.setMessageContextMode(.normal, for: message.id)
                 store.feedback.toast = "已恢复发送原文"
-            } label: {
-                Label("恢复发送原文", systemImage: "eye")
             }
-            .disabled(isBusy)
         }
     }
 

@@ -565,7 +565,7 @@ struct WriterPane: View {
             },
             toggleSelection: { toggleSelection(message.id) }
         )
-        let row = WriterMessageBubble(
+        WriterMessageBubble(
             message: message,
             isBusy: controller.isBusy,
             isSelecting: selectionMode,
@@ -581,21 +581,9 @@ struct WriterPane: View {
                     expandedReasoningIDs.insert(message.id)
                 }
             },
+            contextMenu: selectionMode ? nil : { bubbleContextMenuSections(for: message) },
             actions: actions
         )
-
-        menuAnchor(row, message: message)
-    }
-
-    @ViewBuilder
-    private func menuAnchor<Row: View>(_ row: Row, message: ChatMessage) -> some View {
-        if selectionMode {
-            row
-        } else {
-            row.contextMenu {
-                bubbleContextMenu(for: message)
-            }
-        }
     }
 }
 
