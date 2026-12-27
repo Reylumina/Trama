@@ -40,7 +40,7 @@ struct UniversePane: View {
                 list
             }
         }
-        // 占满可用空间，使缺省空状态视图保持居中展示。
+        // 占满空间以居中空状态。
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .groupedPageBackground()
         .settingsFormColumn()

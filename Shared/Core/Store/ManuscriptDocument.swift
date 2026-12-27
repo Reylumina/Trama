@@ -14,7 +14,7 @@ struct WindowedEditorState {
 
 /// 单书正文分页、尾部窗口编辑、章节索引与尾追加的组合文档对象。
 ///
-/// 直接持有正文缓冲与章节列表，仅通过最小事件钩子向上通知编辑、偏移平移、只读切换与落盘请求。
+/// 直接持有正文缓冲与章节列表，通过回调向上通知编辑、偏移平移、只读切换和落盘请求。
 @MainActor
 @Observable
 final class ManuscriptDocument {
@@ -59,7 +59,7 @@ final class ManuscriptDocument {
     @ObservationIgnored private var chapterScanTask: Task<Void, Never>?
     @ObservationIgnored private var chapterScanGeneration = 0
 
-    /// 由宿主 `ProjectSession` 注入的最小单向上报钩子（零数据存储回调）。
+    /// 由 `ProjectSession` 注入的单向上报钩子。
     @ObservationIgnored var onRequestBodySave: () -> Void = {}
     @ObservationIgnored var onAdjustOffsets: (String, String, Int, NSRange?, Int) -> Void = { _, _, _, _, _ in }
     @ObservationIgnored var onDidMutateContent: () -> Void = {}

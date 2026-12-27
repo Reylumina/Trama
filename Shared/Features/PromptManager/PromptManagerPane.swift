@@ -12,7 +12,7 @@ struct PromptManagerPane: View {
     @State private var showingPreview = false
     @State private var pendingDelete: Skill?
 
-    /// 技能编辑页的导航路由：新建操作固定生成单个空白技能并确定 ID，避免导航跳转时重复求值导致 ID 变动。
+    /// 技能编辑页路由：新建时先固定单个空白技能及其 ID，避免跳转重求值换 ID。
     private enum SkillRoute: Hashable {
         case create(Skill)
         case edit(Skill)

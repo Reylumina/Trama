@@ -6,8 +6,8 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 正文按空行切分为段落并通过 `LazyVStack` 惰性渲染，避免一次性渲染全量文本造成卡顿。
-/// 章节、搜索命中与书签跳转均换算为段落起始偏移，通过 `scrollPosition` 实现精确定位。
+/// 正文按空行切段并交由 `LazyVStack` 惰性渲染，避免一次排版全文。
+/// 章节、搜索命中与书签跳转都换算成段落起点，用 `scrollPosition` 定位。
 struct ReaderPane: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -40,7 +40,7 @@ struct ReaderPane: View {
     @State private var matches: [ReaderMatch] = []
     @State private var highlightMap: [Int: [NSRange]] = [:]
     @State private var matchIndex = 0
-    /// 搜索进行中状态；用于展示加载中视图，避免界面闪烁空结果提示。
+    /// 搜索中标记，防止结果未返回时先闪出空提示。
     @State private var isSearching = false
     /// 文本排版与切块后台任务，避免阻塞主线程。
     @State private var rebuildTask: Task<Void, Never>?
@@ -123,7 +123,7 @@ struct ReaderPane: View {
         .onChange(of: session.chapters) { _, _ in
             refreshChapterOffsets()
         }
-        // 搜索防抖：输入停止 220ms 后执行检索；输入变更或页面销毁时自动取消前置任务。
+        // 搜索防抖 220ms；输入变化或离页时自动取消旧任务。
         .task(id: query) {
             searchTask?.cancel()
             let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -5,8 +5,7 @@ import SwiftUI
 
 /// 搜索面板：检索当前正文内容。
 ///
-/// 面板以覆盖层形式展示于正文上方，不改变正文布局。检索进行中展示加载态，
-/// 结果就绪或确认为空后再切换内容，避免界面闪烁。
+/// 以覆盖层叠在正文上方，不改动正文布局。检索中先显示加载态，结果就绪或确认为空再切换，避免闪烁。
 struct ReaderSearchPanel: View {
     @Binding var query: String
     let matches: [ReaderMatch]

@@ -19,7 +19,7 @@ extension ProjectSession {
         )
     }
 
-    /// 正文前中段增删改写时同步平移/裁剪基于 UTF-16 偏移的锚点、场景边界与事件索引。
+    /// 正文前中段变动时，同步平移或裁剪 UTF-16 偏移的锚点、换场边界与事件索引。
     func adjustOffsetsForManuscriptEdit(
         oldText: String,
         newText: String,

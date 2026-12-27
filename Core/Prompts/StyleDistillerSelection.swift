@@ -7,9 +7,8 @@ extension StyleDistiller {
 
     // MARK: - 仿写参考块组装
 
-    /// 从语料库中挑选最多 `maxSamples` 条「仿写样本」，封装为显式隔离的只读参考块（`system` 侧），
-    /// 避免伪装成 `role: "assistant"` 对话轮次导致模型将其误认为前文结尾。
-    /// 当 `maxSamples` 不少于 2 且存在匹配样本时，固定保留全书主基调质心样本（首条）与当前场景最佳匹配样本。
+    /// 从语料库挑选最多 `maxSamples` 条仿写样本，放在 `system` 侧隔离参考块中，防止模型误当成前文结尾。
+    /// `maxSamples >= 2` 且有匹配样本时，保留全书质心样本（首条）与当前场景最佳匹配样本。
     static func styleReferenceBlock(
         from corpus: [PromptAssembly.Corpus],
         maxSamples: Int = 2,

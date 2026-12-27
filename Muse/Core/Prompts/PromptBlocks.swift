@@ -51,9 +51,7 @@ struct Skill: Identifiable, Codable, Hashable {
 
 /// 提示词集成负责的三类可编辑指令。
 ///
-/// 装配顺序由 `PromptComposer` 统一处理：全局预设 → 技能 → 去 AI 味规则。
-/// 此处不手动拼接字符串，而是构造 `PromptAssembly` 委托 `PromptComposer` 处理，
-/// 保证预览与真正发出去的提示词逐字一致。
+/// 构造 `PromptAssembly` 交给 `PromptComposer` 装配（全局预设 → 技能 → 去 AI 味规则），保证预览与实发逐字一致。
 enum PromptIntegration {
     static func blocks(
         projectID: String,

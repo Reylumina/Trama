@@ -121,8 +121,7 @@ final class AppStore {
 
     /// 后台解码整份 payload 再建会话。
     ///
-    /// 大体量 JSON 解码置于后台异步执行以避免阻塞主线程渲染；
-    /// 界面先行展示骨架屏与加载状态。
+    /// 大体积 JSON 在后台解码，避免阻塞主线程；界面先显示加载占位。
     func openSessionAsync(for project: Project) async -> ProjectSession {
         if let existing = sessionRegistry.session(for: project.id) {
             return existing

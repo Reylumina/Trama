@@ -33,8 +33,9 @@ struct OrchestratedPrompt {
 }
 
 /// 三段式上下文编排器：
-/// 将缓慢变化的指令、静态文风基石与常驻世界观固定在系统消息前缀以最大化 KV-Cache 命中，
-/// 中段历史交由 ReFold 维持 append-only 可逆边界，仅在尾部动态区注入卷纲、参考资料、在场状态与尾段正文，紧贴用户指令。
+/// - 前缀：固定指令、文风基石与常驻世界观，提高 KV-Cache 命中；
+/// - 中段：由 ReFold 维护追加式可逆边界；
+/// - 尾部：紧贴用户指令注入卷纲、参考资料、在场状态与尾段正文。
 enum ContextOrchestrator {
 
     static let maxTailPresetReinforcementChars = 1_500
@@ -313,7 +314,7 @@ enum ContextOrchestrator {
         bookIndex: [String],
         enableTools: Bool
     ) -> [String] {
-        // 参考资料前置，随后是当前场次正文与续写锚点；文风例证、视角约束、尾部锚定、节奏纠偏与本幕目标依次靠近用户指令。
+        // 尾部顺序：参考资料 → 当前场次正文与续写锚点 → 文风例证、视角约束、尾部锚定、节奏纠偏、本幕目标 → 用户指令。
         var sections: [String] = []
         let cleanVolumes = effectiveState.pyramid.volumeOneLiners
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -444,8 +445,7 @@ enum ContextOrchestrator {
         return rendered
     }
 
-    /// 仅在尾段正文对白明显偏密且本轮未要求写对话时，在尾部追加 1 句节奏调整，
-    /// 正常密度下返回 nil，不触碰 Tier 0 缓存前缀。
+    /// 尾段对白偏密且本轮未要求写对话时，在尾部追加 1 句节奏提示；不改动 Tier 0 前缀。
     static func buildDialoguePacingCorrection(
         tailText: String,
         userInstruction: String,

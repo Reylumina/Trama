@@ -88,8 +88,8 @@ enum PayloadCipher {
 
     /// 获取主密钥；若不存在则生成并持久化至 Keychain（仅用于加密写入路径）。
     ///
-    /// Keychain IPC 在锁外执行，避免跨进程调用阻塞其余加密读取；
-    /// 写入后执行回读校验，防止写入失败而仅使用内存临时密钥加密。
+    /// Keychain IPC 放在锁外，避免跨进程调用阻塞其他加密读取；
+    /// 写完回读校验，免得失败后误用内存临时密钥加密。
     private static func getOrCreateMasterKey() throws -> SymmetricKey {
         let service = StorageRuntime.config.keychainPayloadService
         if let entry = cachedKey.withLock({ $0 }), entry.service == service {

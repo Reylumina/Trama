@@ -204,7 +204,7 @@ struct ProviderIcon: View {
 
 // MARK: - 区块标题
 
-/// 带轻量符号切换与触感反馈的复制按钮：复制后短暂停留为对勾图标并自动复原。
+/// 复制按钮：复制后短暂显示对勾并带触感反馈，随后复原。
 struct CopyFeedbackButton: View {
     let title: String
     var copiedTitle: String = "已复制"
@@ -328,7 +328,7 @@ struct AppValueRow: View {
     @ScaledMetric(relativeTo: .footnote) private var iconColumn: CGFloat = 20
 
     var body: some View {
-        // 辅助功能字号下数值无法单行容纳时切换为纵向排版，避免数值异常折行断字。
+        // 辅助功能字号下改用纵向排版，避免数值折行断字。
         ViewThatFits(in: .horizontal) {
             horizontal
             vertical
@@ -391,8 +391,7 @@ struct StatusPill: View {
     var body: some View {
         Text(text)
             .font(Theme.badge)
-            // 同色小字置于 16% 纯度背景时，浅色模式对比度仅约 2:1；向正文色阶调整后，
-            // 深浅两档对比度均满足 4.5:1 标准，且保持色彩语义清晰。
+            // 浅色模式下同色小字叠在 16% 淡底上对比度仅约 2:1；混入正文色后，深浅模式均达 4.5:1。
             .foregroundStyle(tone.resolvedPillText(with: palette))
             .padding(.horizontal, Theme.Spacing.s)
             .padding(.vertical, 2)

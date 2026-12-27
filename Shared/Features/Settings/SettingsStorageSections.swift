@@ -6,7 +6,7 @@ import SwiftUI
 
 /// 软件占用：应用数据目录的大小与项目数。
 ///
-/// 仅读取文件元数据（不解析正文内容），可在页面呈现时高效计算。
+/// 只读文件元数据（不解密正文），页面打开时直接算。
 struct SettingsStorageSection: View {
     let store: AppStore
 

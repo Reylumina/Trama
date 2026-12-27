@@ -337,8 +337,7 @@ extension ContextOrchestrator {
         return score
     }
 
-    /// 构建当前激活叙事视角的显式限知约束（置于尾部高注意力工作区，不破坏 Tier 0 静态前缀缓存；
-    /// 角色具体盲区已由 Query-Cone 人物行承载，此处不重复展开）。
+    /// 构建当前视角的限知约束，置于尾部工作区以免破坏 Tier 0 缓存。角色具体盲区由 Query-Cone 人物行承载。
     static func buildPOVConstraintBlock(
         state: NarrativeSnapshot,
         povCharacterID: String?
@@ -356,8 +355,7 @@ extension ContextOrchestrator {
         ].joined(separator: "\n")
     }
 
-    /// 视角盲区过滤：当前存在 POV 视角且该角色在特定主题上不知情时，
-    /// 同步裁剪关联该秘密主题的历史事件与待推进伏笔，避免全知事件/伏笔旁路泄密。
+    /// 视角盲区过滤：按 POV 角色不知情的主题裁剪关联事件与伏笔，防止旁路泄密。
     static func povFilteredSnapshot(
         _ state: NarrativeSnapshot,
         povCharacterID: String?

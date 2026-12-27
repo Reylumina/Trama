@@ -130,7 +130,7 @@ final class ArchiveImportController {
         }
     }
 
-    /// 用户退出导入页：终止当前读写任务，已完整落盘的项目予以保留，确保原子性。
+    /// 用户退出导入页：取消当前读写任务，保留已完整落盘的项目。
     func cancel() {
         runTask?.cancel()
         runTask = nil
@@ -291,13 +291,13 @@ final class ArchiveImportController {
     /// 写入暂存目录后原子替换：
     /// - 写入失败或取消时不会损坏原有项目；
     /// - 覆盖同名项目前暂停旧会话保存逻辑，写入成功后同步刷新内存会话；
-    /// - 取消操作时已完整落盘的项目予以保留并刷新书架。
+    /// - 取消时保留已完整落盘的项目并刷新书架。
     private func restore(_ backups: [Archive.ProjectBackup], setsOutcome: Bool = true) async throws {
         guard !backups.isEmpty else {
             throw ArchiveError.emptyProjectArchive
         }
         let files = store.fileStore
-        // 流程结束（成功/失败/取消）均触发书架刷新，确保已写入数据即时可见。
+        // 无论成功、失败或取消都刷新书架，让已落盘项目立刻可见。
         defer { store.reload() }
         for (index, backup) in backups.enumerated() {
             try Task.checkCancellation()
@@ -318,12 +318,12 @@ final class ArchiveImportController {
             if let project = restoredProject {
                 PreferencesStore.shared.clearReaderState(projectID: project.id)
                 PreferencesStore.shared.clearDismissedAuditFindings(projectID: project.id)
-                // 磁盘已写入新数据：需同步更新内存会话，防止后续编辑将旧数据回写。
+                // 磁盘已写入新数据，同步刷新内存会话，避免后续编辑写回旧内容。
                 existingSession?.replaceLoadedState(project: project, fileStore: files)
             } else {
                 existingSession?.resumeSaving()
             }
-            // 写入中途取消时，确保当前项目状态处于已完全替换或未改动状态，避免产生不完整数据。
+            // 每本原子落盘后再检查取消，保证项目要么完整替换要么保持原样。
             try Task.checkCancellation()
         }
         if setsOutcome {
@@ -360,8 +360,8 @@ final class ArchiveImportController {
 
 /// 读取存档文件，并统一转换为导入错误。
 ///
-/// 使用 `NSFileCoordinator` 协调文件读取，避免直接读取云盘或外部提供方文件时发生死锁或无响应；
-/// 不支持协调的提供方降级为直接读取。
+/// 经 `NSFileCoordinator` 读取文件，避免直读云盘或外部来源时卡死；
+/// 不支持协调时退回直读。
 private enum ArchiveFileReader {
     private static let maxArchiveBytes = Archive.maxBytes
 

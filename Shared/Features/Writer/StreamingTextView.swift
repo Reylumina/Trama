@@ -3,8 +3,7 @@ import UIKit
 
 /// 流式阶段只读正文视图：直接往 `UITextView.textStorage` 尾端追加，不重建全文属性串。
 ///
-/// 采用 `UITextView` 与 `NSLayoutManager` 排版链路保障中文标点禁则与两端对齐渲染一致性，
-/// 与 `JustifiedText` 共享排版属性与行距测量规则，避免生成完成切换视图组件时产生布局跳动。
+/// 走 `UITextView` + `NSLayoutManager` 管线，与 `JustifiedText` 共用排版与行距规则，保证中文禁则、两端对齐一致且切换时不跳动。
 struct StreamingTextView: UIViewRepresentable {
     let text: String
     /// 已接收的文本字符数。外部按合帧频率增量传入，避免视图更新时重复执行线性长度计算。
@@ -15,8 +14,7 @@ struct StreamingTextView: UIViewRepresentable {
     let foregroundColor: UIColor
 
     func makeUIView(context: Context) -> UITextView {
-        // 保持 TextKit 1 (`NSLayoutManager`) 以确保流式阶段增量 `textStorage.replaceCharacters`
-        // 与中文标点禁则、两端对齐布局稳定无跳动。
+        // 保持 TextKit 1（`NSLayoutManager`），让流式增量替换和中文禁则、两端对齐更稳。
         let view = UITextView(usingTextLayoutManager: false)
         view.isEditable = false
         view.isSelectable = false

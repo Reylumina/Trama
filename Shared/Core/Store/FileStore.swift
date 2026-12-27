@@ -100,8 +100,7 @@ struct FileStore {
 
     /// 导入前先写入暂存目录，校验通过后再替换至 `projects/`。
     ///
-    /// 若直接写入正式目录，中途失败将导致原有数据丢失且残留未完成文件；
-    /// 在覆盖导入场景下尤需避免此问题，以防旧数据清除后新数据写入不全。
+    /// 直接写正式目录一旦中断，会丢旧数据并留下半成品；覆盖导入时尤其危险。
     func makeImportStagingRoot() throws -> URL {
         let stagingRoot = root
             .appendingPathComponent(StorageFileName.stagingDirectory, isDirectory: true)
@@ -417,7 +416,7 @@ struct FileStore {
         case keyUnavailable
     }
 
-    /// 区分「正文尚未创建」、「密钥不可用」与「页文件或元信息损坏」，避免用空串覆写原稿。
+    /// 区分未创建、密钥不可用与文件损坏，避免拿空串覆盖原稿。
     func loadBodyResult(_ projectID: String) -> BodyLoadResult {
         let decoder = makeDecoder()
         switch readEncryptedResult(file(StorageFileName.bodyMeta, in: projectID)) {

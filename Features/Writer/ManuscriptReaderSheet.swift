@@ -1,7 +1,7 @@
 // 正文页：以阅读为主，按需切换编辑。
 //
 // 创作界面采用单栏布局，正文视图独立承载。
-// 阅读状态不唤起键盘，切换至编辑状态时激活第一响应者，退出编辑立即保存并更新只读视图。
+// 阅读态不弹键盘；切到编辑态时聚焦输入框，退出即保存并刷新只读视图。
 
 import CoreModelKit
 import CoreTextKit
@@ -271,7 +271,7 @@ struct ManuscriptReaderSheet: View {
         )
     }
 
-    /// 重写面板关闭后清理选区状态，并将光标移动至相应位置滚动至视口。
+    /// 重写面板关闭后清空选区，把光标移到目标位置并滚动到视口。
     private func rewriteDidDismiss() {
         selection = NSRange(location: 0, length: 0)
         rewritePayload = nil

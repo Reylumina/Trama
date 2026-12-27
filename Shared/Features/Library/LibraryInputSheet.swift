@@ -83,7 +83,7 @@ struct LibraryInputSheet: View {
             .pageBackground()
             .navigationTitle(navTitle)
             .navigationBarTitleDisplayMode(.inline)
-            // 确保当前弹窗能够展示操作结果 Toast 提示。
+            // 让弹窗内也能显示操作结果 Toast。
             .sheetToast()
             .toolbar { toolbarContent }
             .discardChangesDialog(isPresented: $confirmingDiscard, hasChanges: hasChanges) {
@@ -128,8 +128,7 @@ struct LibraryInputSheet: View {
 
     private func commit() {
         guard canCommit else { return }
-        // 先提交再关闭：新建项目在此处触发 onOpen，
-        // 先提交可确保弹窗收起与导航推入由同一轮状态更新驱动。
+        // 先提交再关闭：新建项目在此处触发 onOpen，让收起弹窗和推入页面落在同一轮状态更新里。
         onCommit(trimmedText)
         dismiss()
     }

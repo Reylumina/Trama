@@ -13,7 +13,7 @@ struct WorldRunError: LocalizedError {
 
 /// 世界任务共用的一次性请求上下文：当前服务商、客户端与统一请求参数。
 ///
-/// 统一构建 `LLMRequest` 与获取 activeProvider，各工作流专注于上下文消息与截断控制。
+/// 统一构建 `LLMRequest` 并读取 activeProvider，调用方只处理消息与截断。
 struct WorldRequestContext {
     let client: any LLMClient
     let provider: ProviderSetting
@@ -38,9 +38,8 @@ struct WorldRequestContext {
 
     static let structuredTaskTemperature: Double = 0.2
 
-    /// 结构化世界任务请求：关闭思考、截断即失败，并由调用方按任务指定采样温度。
-    ///
-    /// 统一调用此处，确保 `maxTokens` 满足大批量 JSON 结构输出需求。
+    /// 结构化世界任务请求：关闭思考，截断即失败，采样温度由调用方指定。
+    /// 统一从这里发起，保证 `maxTokens` 够大批量 JSON 输出。
     static func request(
         provider: ProviderSetting,
         messages: [LLMMessage],
@@ -103,7 +102,7 @@ struct WorldRequestContext {
         )
     }
 
-    /// 结构化 JSON 同步请求统一走退避重试：固定关闭思考、完整输出门控与 JSON 响应格式契约。
+    /// 结构化 JSON 同步请求：关闭思考、要求完整输出、限定 JSON 格式，并走退避重试。
     func completeStructured(
         _ messages: [LLMMessage],
         temperature: Double = Self.structuredTaskTemperature,

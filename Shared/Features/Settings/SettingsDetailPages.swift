@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 /// 存档与备份页：单书与全量存档的导入导出。
 ///
-/// 导入与导出面板挂载在当前页面，避免因文件选择器收起转场冲突导致后续弹窗被系统丢弃。
+/// 导入与导出面板直接挂在本页，免得文件选择器收起转场吞掉后续弹窗。
 struct SettingsArchivePage: View {
     let store: AppStore
 

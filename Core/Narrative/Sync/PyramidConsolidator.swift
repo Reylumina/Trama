@@ -2,9 +2,9 @@ import CoreModelKit
 import Foundation
 import CoreNarrativeKit
 
-/// 分层记忆金字塔滚动巩固器：
-/// 将溢出的场拍卡滚动合并为阶段/章节摘要（`closedPlotlines`），
-/// 并将溢出的阶段摘要滚动合成为全书卷纲（`volumeOneLiners`），保持上下文常量预算且有确定性离线回退。
+/// 分层记忆金字塔巩固器：
+/// 场拍卡溢出时合并为阶段摘要（`closedPlotlines`），阶段摘要溢出时合并为卷纲（`volumeOneLiners`）。
+/// 上下文保持常量预算，失败时退回确定性离线摘要。
 enum PyramidConsolidator {
 
     private struct RollupRule<Root>: Sendable {

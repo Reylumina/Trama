@@ -225,7 +225,7 @@ struct LibraryView: View {
 
     // MARK: - 数据
 
-    /// 仅展示当前活跃书稿；无活跃项目时隐藏顶部区域。
+    /// 只展示当前打开的书；没有时隐藏这一节。
     private var continueProject: Project? {
         guard let activeProjectID else { return nil }
         return store.activeProjects.first { $0.id == activeProjectID }
@@ -306,7 +306,7 @@ struct LibraryView: View {
     /// 新建成功后直接进入工作区；创建失败时由 `createProject` 设置错误信息，此处不执行跳转。
     private func createProject(titled title: String) {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 未命名项目规范写入默认标题，确保列表展示与重命名弹窗保持一致。
+        // 未命名时写入默认标题，让列表和重命名弹窗保持一致。
         let finalTitle = trimmed.isEmpty ? Project.untitledTitle : trimmed
         guard let project = store.createProject(title: finalTitle) else { return }
         guard store.activeProjects.contains(where: { $0.id == project.id }) else { return }

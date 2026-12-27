@@ -114,7 +114,7 @@ enum ContextMenuSectionBuilder {
 
 extension View {
     /// 透明覆盖层挂载 `UIContextMenuInteraction`：原地弹出原生菜单且不展示抬起预览卡，
-    /// 同时提供 VoiceOver 自定义动作以便无障碍用户触发全部菜单项。
+    /// 同时注册 VoiceOver 自定义动作，方便无障碍用户触发全部菜单项。
     @ViewBuilder
     func writerContextMenu(
         enabled: Bool = true,

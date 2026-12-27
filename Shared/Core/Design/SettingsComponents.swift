@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 
 /// 二级、三级页的导航行：标题与行尾的值。
 ///
-/// 二级页面采用简洁导航行样式，避免无明确语义的图标干扰内容展示，与系统设置保持一致。
+/// 二级页用简洁导航行，不加装饰图标，与系统设置一致。
 struct SettingsLabelRow: View {
     let title: String
     var detail: String? = nil
@@ -118,7 +118,7 @@ struct SettingsTextEditorPage: View {
 extension View {
     /// 常规宽度下将表单限制为 640pt 并水平居中。
     ///
-    /// 紧凑模式下自适应宽度，宽屏模式下限制表单最大宽度以优化可读性。
+    /// 紧凑屏铺满，宽屏限宽以保住行长。
     @ViewBuilder
     func settingsFormColumn() -> some View {
         modifier(FormColumnModifier())
@@ -147,7 +147,7 @@ private struct FormColumnModifier: ViewModifier {
 
 /// 将 `AppSettings` 字段包装为 Binding，值变更时触发持久化。
 ///
-/// 适用于离散单值控件；连续变化的滑块控件需避免使用，以防止高频序列化写入配置文件。
+/// 用于离散单值控件；连续滑块勿用，免得高频重写配置文件。
 @MainActor
 func settingsBinding<T>(
     _ store: AppStore,
@@ -181,7 +181,7 @@ extension AppTheme {
     }
 }
 
-/// 文件选择器取消时回调返回 failure，判定是否为用户主动取消以忽略该事件。
+/// 判断文件选择器回调里的 failure 是否只是用户点了取消。
 func settingsIsUserCancelled(_ error: Error) -> Bool {
     guard let cocoa = error as? CocoaError else { return false }
     return cocoa.code == .userCancelled

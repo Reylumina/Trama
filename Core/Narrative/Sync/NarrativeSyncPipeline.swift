@@ -13,8 +13,7 @@ enum NarrativeSyncMode: String, Sendable {
     case entityRefresh
 }
 
-/// 叙事同步统一管线：以实例上下文持有 `(session, context, projectID, commitGeneration)`，
-/// 消除跨 4 个文件多层静态方法重复透传参数。
+/// 叙事同步管线：持有 `(session, context, projectID, commitGeneration)`，免去跨文件层层透传。
 @MainActor
 final class NarrativeSyncPipeline {
 

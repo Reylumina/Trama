@@ -335,7 +335,7 @@ struct WriterStreamingBubble: View {
         .padding(.vertical, Theme.Spacing.xs)
     }
 
-    /// 生成中的状态行：仅显示「创作中与字数」（停止入口在输入条主操作键）。
+    /// 生成中的状态行：只显示状态和字数（停止入口在输入条上）。
     private var header: some View {
         HStack(spacing: Theme.Spacing.s) {
             WriterAssistantBadge()

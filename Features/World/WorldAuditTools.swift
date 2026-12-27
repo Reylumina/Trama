@@ -134,7 +134,7 @@ enum WorldAuditTools {
         PreferencesStore.shared.clearDismissedAuditFindings(projectID: projectID)
     }
 
-    /// 精确匹配会被 `MemoryAuditor.applyCleanup` 安全修改且不触碰角色认知的条目。
+    /// 匹配 `MemoryAuditor.applyCleanup` 可安全清理且不改动角色认知的条目。
     static func isAutoSafeCleanable(
         _ finding: MemoryFinding,
         in state: NarrativeSnapshot
@@ -156,7 +156,7 @@ enum WorldAuditTools {
         }
     }
 
-    /// 判断 `staleBelief` 是否存在更深剧情节点上的最新事实可供单条同步。
+    /// 判断 `staleBelief` 是否有更深节点的最新事实可供同步。
     static func canSyncLatestFact(
         for finding: MemoryFinding,
         workspace: NarrativeState,
@@ -196,7 +196,7 @@ enum WorldAuditTools {
             }
     }
 
-    /// 将内部英文属性槽位转换为自然可读的中文标签，去除工具感。
+    /// 将内部英文属性槽位转成中文标签。
     static func humanFactLabel(for attribute: String) -> String {
         FactAttribute.humanLabel(attribute)
     }
@@ -237,7 +237,7 @@ struct EntityAvatarBadge: View {
     }
 }
 
-/// 扁平化多选档案列表区块：复用于关键事件与伏笔编辑弹窗，消除深层嵌套并在标题实时显示已选数量。
+/// 多选档案列表区块：复用于事件与伏笔弹窗，标题实时显示已选数。
 struct EntityPickerSection: View {
     let title: String
     let entities: [EntityPage]

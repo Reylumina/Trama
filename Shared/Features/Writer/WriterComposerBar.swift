@@ -32,7 +32,7 @@ struct WriterComposerBar: View {
     /// 输入条里控件的行内高度，跟随字号缩放。
     @ScaledMetric(relativeTo: .body) private var controlSize: CGFloat = Theme.Layout.inlineControl
 
-    /// 键盘弹起时右侧关闭按钮的直径：至少满足 44pt 触控热区，并随字号缩放保持与输入胶囊同高。
+    /// 键盘弹起时右侧关闭键直径：热区至少 44pt，并随字号与输入胶囊同高。
     private var dismissButtonSize: CGFloat {
         max(Theme.Layout.hitTarget, controlSize + Theme.Spacing.m)
     }
@@ -202,7 +202,7 @@ struct WriterComposerBar: View {
 
 /// 输入条外壳。iOS 26 只有输入框是玻璃胶囊，发送键是实心圆，
 /// 所以这一条只有一个玻璃元素、不套 `GlassEffectContainer`，也不铺满宽底条；
-/// 内部兼容不同系统版本的材质适配，封装系统版本分支判断。
+/// 内部按系统版本切换材质。
 private struct WriterComposerShell<Content: View>: View {
     private let content: Content
 

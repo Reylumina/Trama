@@ -119,7 +119,7 @@ struct ProjectArchiveSection: View {
         }
         isPreparingExport = true
         isPreparingAnyExport = true
-        // 先将挂起的编辑变更同步落盘，再从磁盘读取全文，避免阻塞主线程并确保获取最新改动。
+        // 先落盘挂起修改，再从磁盘读全文。
         let session = store.sessionRegistry.session(for: project.id)
         let files = store.fileStore
         let universeEntries = store.settings.universeEntries

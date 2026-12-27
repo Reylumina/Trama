@@ -173,7 +173,7 @@ enum Theme {
         /// 行首图标直接取此值；AI 服务商品牌标在此基础上加 4pt 容纳外框留白。
         static let iconTileSize: CGFloat = 28
 
-        /// 阅读页页脚进度条高度：2 像素，兼顾清晰识别度与避免干扰正文阅读。
+        /// 阅读页页脚进度条高度：2pt，清晰但不抢眼。
         static let progressBarHeight: CGFloat = 2
 
         /// 列表行的最小内容高度。
@@ -182,7 +182,7 @@ enum Theme {
         static let rowContentHeight: CGFloat = 28
 
         /// 输入条里控件的行内高度：发送/停止圆、续写图标。
-        /// 略小于 `controlHeight`：因该控件悬浮于正文上方，紧凑设计可减少对正文的遮挡。
+        /// 略小于 `controlHeight`：悬浮在正文上方，紧凑一些少遮挡文字。
         static let inlineControl: CGFloat = 34
     }
 
@@ -345,7 +345,7 @@ extension UIColor {
 
 extension View {
     /// 内容层上方成组悬浮的玻璃材质。iOS 26 由 `GlassEffectContainer` 统一渲染，
-    /// 确保多玻璃元素之间产生正确的边缘与光感协同效果；更早的系统版本直接原样返回。
+    /// 让多块玻璃的边缘和光感协同；更早版本直接原样返回。
     @ViewBuilder
     func glassStack() -> some View {
         if #available(iOS 26.0, *) {
@@ -367,7 +367,7 @@ struct EmptyStateView: View {
     let title: String
     var message: String = ""
     var actionTitle: String? = nil
-    /// 仅当当前屏幕无其他可操作项时，采用实底主操作按钮（如书架首次启动场景）。
+    /// 当前屏幕没有其他可操作项时才用实底主按钮（如书架空态）。
     var isPrimaryAction: Bool = false
     var action: (() -> Void)? = nil
 
@@ -386,9 +386,7 @@ struct EmptyStateView: View {
         }
     }
 
-    /// 默认采用次操作按钮样式；当页面仅有单一动作时
-    /// 传入 isPrimaryAction 切换为主操作实底样式。
-    ///
+    /// 默认用次操作样式；页面只有一个动作时传 `isPrimaryAction` 切为实底主按钮。
     @ViewBuilder
     private func actionButton(title: String, action: @escaping () -> Void) -> some View {
         let base = Button(title, action: action)

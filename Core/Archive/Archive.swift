@@ -200,7 +200,7 @@ enum Archive {
         return payload
     }
 
-    /// 单次解码信封与载荷，避免按格式探针重复完整解析大体积备份。
+    /// 单次解码信封与载荷，避免按格式探针重复解析大备份。
     static func openAny(_ data: Data) throws(ArchiveError) -> AnyArchive {
         guard !data.isEmpty else { throw ArchiveError.emptyOrDamaged }
         guard data.count <= maxBytes else { throw ArchiveError.fileTooLarge(isFull: true) }

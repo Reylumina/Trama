@@ -99,7 +99,7 @@ struct LibraryCoverImage: View {
         image = decoded
     }
 
-    /// 在后台完成空白修剪、内容哈希与 Base64 解码为 240×320 缩略图；失败返回 nil 并降级显示书脊占位。
+    /// 后台去空白、算哈希并解码 240×320 缩略图；失败返回 nil 并退回书脊占位。
     private nonisolated static func decodeThumbnail(payload: String) async -> UIImage? {
         let raw = payload.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return nil }
@@ -154,8 +154,7 @@ private actor CoverThumbnailCache {
 /// 根据书项目 ID 确定性获取，确保同一书项目图标固定。
 /// 纸色定义于 Theme.Identity，与一级分类图标共用色盘。
 private enum ShelfCoverSymbols {
-    /// 仅使用纯书本轮廓符号，排除非书籍类图形以保持语义一致。
-    ///
+    /// 只用书本轮廓符号，保持书脊语义统一。
     private static let symbols: [String] = [
         "book",
         "book.closed",

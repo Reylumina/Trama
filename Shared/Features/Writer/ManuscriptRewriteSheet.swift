@@ -57,7 +57,7 @@ struct ManuscriptRewriteSheet: View {
                 .navigationTitle("改写选中正文")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { toolbarContent }
-                // 存在未保存内容或任务运行中时禁用手势下滑，需通过明确的取消操作并进行二次确认。
+                // 有未保存内容或正在改写时禁用手势下滑，点取消并确认后再关。
                 .interactiveDismissDisabled(hasUnsavedWork || isRunning)
                 .alert("放弃这次改写？", isPresented: $showDiscardConfirm) {
                     discardAlertButtons

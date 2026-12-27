@@ -115,6 +115,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Parse, test TramaCore, and typecheck non-UI Core
+        shell: bash
         run: |
           set -euo pipefail
           TARGET="${{ needs.plan.outputs.target }}"

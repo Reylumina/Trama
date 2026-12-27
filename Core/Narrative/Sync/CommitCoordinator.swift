@@ -1,7 +1,7 @@
 import Foundation
 import CoreNarrativeKit
 
-/// 正文采纳落盘回执：绑定本次追加生成的剧情节点与退回基准，支持系统撤销/重做同步回滚时间线头与三账本现状。
+/// 正文采纳回执：绑定本次剧情节点与回退基准，供撤销/重做同步回滚时间线与账本。
 struct NarrativeCommitReceipt {
     let projectID: String
     let previousHeadNodeID: String
@@ -16,8 +16,7 @@ struct NarrativeCommitReceipt {
     let committedSceneBoundaryOffset: Int?
 }
 
-/// 写作台「采纳后落盘」协调器：
-/// 仅在作者插入或追加正文后提交剧情节点并执行本地锚定、文风检查与后台增量抽取，
+/// 采纳后落盘协调器：仅在插入或追加正文后提交节点，执行锚定、文风检查与后台增量抽取。
 /// 未采纳气泡与候选变体不写入剧情图。
 @MainActor
 enum CommitCoordinator {
@@ -26,7 +25,7 @@ enum CommitCoordinator {
         #/^(?:第[零一二三四五六七八九十百千万0-9]+[章节回幕卷部篇]|序章|楔子|尾声)/#
     }
 
-    /// 采纳正文后的同步落盘主入口，并将符合条件的节拍登记至待同步队列按需后台提取。
+    /// 采纳正文后落盘节点，符合条件的节拍入队等待后台抽取。
     @discardableResult
     static func commitAcceptedProse(
         _ text: String,
@@ -148,7 +147,7 @@ enum CommitCoordinator {
         return receipt
     }
 
-    /// 撤销对应采纳提交：取消后台同步、保留期间手动编辑的修订补丁并剪除该提交节点后重放状态。
+    /// 撤销采纳提交：取消后台同步，保留期间手动修订，剪除该节点后重放状态。
     static func undoCommit(_ receipt: NarrativeCommitReceipt, session: ProjectSession) {
         cancelPendingSync(projectID: receipt.projectID)
         guard var workspace = session.narrative.state else { return }
@@ -189,7 +188,7 @@ enum CommitCoordinator {
         return firstLine.firstMatch(of: chapterBreakRegex) != nil
     }
 
-    /// 重做对应采纳提交：将已撤销的剧情节拍放回图谱、恢复机械锚点，并在增量尚未抽取时重新入队待同步。
+    /// 重做采纳提交：放回节点、恢复锚点；未完成增量抽取时重新入队。
     static func redoCommit(
         _ receipt: NarrativeCommitReceipt,
         session: ProjectSession,

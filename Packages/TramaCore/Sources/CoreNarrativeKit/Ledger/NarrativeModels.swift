@@ -42,7 +42,7 @@ public struct TextSpanAnchor: Codable, Hashable, Sendable {
     }
 }
 
-/// 三级事实权威等级：确保低权威推断无法覆写高权威设定。
+/// 三级事实权威等级：低权威推断不能覆盖高权威设定。
 public enum AuthorityRank: Int, Codable, Hashable, Comparable, Sendable {
     /// 后台增量抽取的推断结果
     case inferredByAI = 1

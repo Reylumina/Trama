@@ -294,7 +294,7 @@ extension ManuscriptIndex {
         )
     }
 
-    /// 按文本位置将候选命中均分为多个时间桶并轮询抽样，确保早、中、后期均保留代表性结果。
+    /// 按位置把命中分成多个时间桶轮询抽样，让早、中、后期都有结果保留。
     private static func sampleTimeBucketMatches(
         from candidates: [GrepMatch],
         limit: Int

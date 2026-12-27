@@ -47,7 +47,7 @@ struct ManuscriptTextEditor: UIViewRepresentable {
 
     /// 正文被外部改动过的次数（`ProjectSession.manuscriptRevision`）。
     ///
-    /// 仅在版本号递增时全量同步文本至 UITextView，避免常规输入引发频繁文本比较与光标重置。
+    /// 仅在版本号递增时全量同步文本，避免普通输入触发比对与光标重置。
     var revision: Int = 0
 
     /// 阅读状态传 false：不弹键盘、不触发编辑回调，但仍可滚动与选择插入位置。
@@ -103,7 +103,7 @@ struct ManuscriptTextEditor: UIViewRepresentable {
         context.coordinator.appliedFontSize = fontSize
         context.coordinator.appliedLineHeight = lineHeight
         context.coordinator.appliedTheme = palette.theme
-        // 延迟绑定代理，防止初始化设置触发状态同步回调。
+        // 延迟绑定 delegate，避免初始化阶段触发回调。
         view.delegate = context.coordinator
         context.coordinator.bindFlusher(to: view)
         context.coordinator.reportUndoManagerIfNeeded(view.undoManager)
@@ -126,7 +126,7 @@ struct ManuscriptTextEditor: UIViewRepresentable {
             if !isEditable {
                 uiView.resignFirstResponder()
             } else {
-                // 切换至编辑模式时自动激活键盘；延迟至下一事件循环以确保编辑属性生效。
+                // 切到编辑态时自动弹键盘；延后一轮等 `isEditable` 生效。
                 Task { @MainActor in
                     await Task.yield()
                     guard uiView.isEditable, uiView.window != nil else { return }
@@ -349,13 +349,13 @@ struct ManuscriptTextEditor: UIViewRepresentable {
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
-            // 收起键盘或离开页面时立即提交，刷新防抖窗口内未落盘的输入。
+            // 收起键盘或离开页面时立刻提交防抖窗口内未落盘的输入。
             flushPending(from: textView)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard !isUpdating else { return }
-            // 仅在选区存在或状态改变时触发回调，降低视图刷新频次。
+            // 仅在有选区或选区状态变化时回调，减少视图刷新。
             let range = textView.selectedRange
             if range.length > 0 || lastSelectionLength > 0 {
                 parent.onSelectionChange?(range)

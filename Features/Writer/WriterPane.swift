@@ -27,7 +27,7 @@ struct WriterPane: View {
     @State var undoActions: [WriterBodyUndoAction] = []
     /// 撤销栈菜单状态，随环境 `UndoManager` 变化同步更新。
     @State var undoState: WriterUndoState?
-    /// 针对正文插入与追加等可撤销操作展示的专用操作反馈条。
+    /// 正文插入、追加等可撤销操作的反馈条。
     @State var undoPrompt: WriterUndoPrompt?
     /// 底部控制条（输入栏或多选栏）的测量高度。
     @State private var bottomBarHeight: CGFloat = 0

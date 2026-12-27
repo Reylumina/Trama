@@ -27,9 +27,7 @@ enum WorldBusy: Equatable {
     }
 }
 
-/// 后台任务登记令牌的持有盒。
-///
-/// 用于在任务注册与生命周期结束间传递令牌，避免闭包捕获局部可变状态。
+/// 后台任务登记令牌盒，用于在任务注册与结束间传递令牌。
 private final class WorldTaskToken {
     var value: UUID?
 }

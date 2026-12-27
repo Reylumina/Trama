@@ -140,8 +140,7 @@ public enum MemoryAuditor {
         )
     }
 
-    /// 为选定的审计发现向当前头节点追加整理补丁并归约现状账本，
-    /// 不新增剧情节点，同时确保重放不丢失清理结果。
+    /// 向当前头节点追加整理补丁并归约账本；不新增剧情节点，重放时保留清理结果。
     @discardableResult
     public static func applyCleanup(
         findings: [MemoryFinding],

@@ -603,8 +603,7 @@ private struct CorpusRowContent: View {
         )
     }
 
-    /// 单个标签胶囊视图。ID 采用「标签名与索引」：导入的历史数据可能包含重复标签，
-    /// 附带索引可保证 ForEach 的 ID 唯一，避免与名称形如「a#1」的标签产生 ID 冲突。
+    /// 标签胶囊视图。ID 组合标签名与索引，避免重复标签或形如 `a#1` 的名称冲突。
     private static func tagPills(
         for tags: [String],
         tokens: [String],

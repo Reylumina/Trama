@@ -359,7 +359,7 @@ extension SelfCheck {
             return "上下文剪枝 + 换场起点隔离 + 检索防回流 ok"
         }
 
-        // 验证自动换场信号解析（主观插曲不落入客观事实）、消息自动收起与 ReFoldBoundary 同步清理、以及 Few-Shot 对白防滚雪球。
+        // 验证自动换场信号、消息收起与折叠边界清理、Few-Shot 对白上限。
         check("narrative.autoScenePruningAndDialogueBalance") {
             try SelfCheckRunner.withTempDirectory("auto-prune") { root in
                 let files = FileStore(root: root)
@@ -462,7 +462,7 @@ extension SelfCheck {
             }
         }
 
-        // 验证两阶段全书同步抽取（阶段 1 档案+精确事实，阶段 2 剧情+认知+伏笔）及写作上下文人物摘要与顺时序事件视野。
+        // 验证两阶段全书抽取，以及上下文中的人物摘要与顺时序事件。
         check("narrative.twoStageSyncAndCharacterSummaryInjection") {
             let t0 = Date(timeIntervalSince1970: 1_796_300_000)
             let lin = EntityPage(

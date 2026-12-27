@@ -178,7 +178,7 @@ extension WriterPane {
             autoFocus: LaunchArguments.focusComposer
         )
         .sensoryFeedback(.impact(weight: .light), trigger: session.conversation.messages.count) { _, _ in store.settings.hapticsEnabled }
-        // 预算弹窗确认逻辑：用户指令与挂起状态由控制器统一管理调度。
+        // 预算弹窗确认：指令与挂起状态交由控制器调度。
         .alert("上下文预算不足", isPresented: budgetAlertBinding) {
             Button("裁剪正文末尾后重试") {
                 controller.retryAfterTrimming(session: session, store: store)

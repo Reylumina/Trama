@@ -1,6 +1,6 @@
 // 本文件负责：正文与气泡的排版换算。
 //
-// 集中管理正文与气泡排版换算，确保流式视图与静态气泡具有一致的高度与行距。
+// 集中管理正文与气泡的排版换算，让流式视图和静态气泡保持同一高度与行距。
 
 import CoreModelKit
 import Foundation
@@ -114,7 +114,7 @@ enum WriterTypography {
 
     /// 将正文拆分为独立段落，过滤空行与分隔线并去除首尾空白字符。
     static func paragraphs(_ text: String) -> [String] {
-        // 识别各类换行符并修剪多余空白，确保跨平台换行格式一致。
+        // 兼容各类换行符并去除首尾空白。
         text.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && !MarkdownInline.isDivider($0) }

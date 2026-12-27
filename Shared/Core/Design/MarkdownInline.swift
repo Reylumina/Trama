@@ -74,10 +74,7 @@ enum MarkdownInline {
     /// 行内样式。
     enum InlineStyle { case normal, bold, italic }
 
-    /// 通过系统行内 Markdown 解析生成带样式的 run，标记本身不显示。
-    ///
-    /// 流式气泡与完成态气泡共享此解析逻辑，避免两套解析差异导致生成结束切换视图时
-    /// 出现格式跳变或标记残留。
+    /// 用系统行内 Markdown 解析出带样式的 run，隐藏原始标记。流式与完成态共用同一套解析，切换时不跳样。
     static func runs(_ raw: String) -> [(String, InlineStyle)] {
         guard let attributed = attributed(raw) else { return [(raw, .normal)] }
 

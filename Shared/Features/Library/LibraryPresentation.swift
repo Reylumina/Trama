@@ -5,7 +5,7 @@ import Foundation
 
 /// 编辑目标枚举，标识待修改的字段与目标项目。
 ///
-/// 传入 `Project` 快照而非 ID：防止弹窗期间外部数据变动引起状态不一致，确保展示触发时的项目状态。
+/// 传入 `Project` 快照而非 ID：锁定弹窗打开时的项目状态，避免外部刷新时跳变。
 enum LibraryEditTarget: Identifiable {
     case newProject
     case rename(Project)
@@ -25,7 +25,7 @@ enum LibraryEditTarget: Identifiable {
 
 /// 书架上的时间文案格式化。
 ///
-/// 自定义相对时间格式化：提供精简的时间描述，避免 `DateFormatter` 的 Locale 依赖与并发缓存开销。
+/// 轻量相对时间格式化，不依赖 `DateFormatter`，避开 Locale 差异与缓存开销。
 enum LibraryFormat {
     static func updatedText(_ date: Date) -> String {
         "更新于 " + relativeText(date)

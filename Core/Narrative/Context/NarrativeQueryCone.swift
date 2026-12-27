@@ -4,7 +4,7 @@ import CoreTextKit
 
 extension ContextOrchestrator {
 
-    /// 裁剪并汇总当前场景相关实体、POV 安全私有认知、伏笔、因果祖先脉络与近期场拍，供尾部动态上下文使用。
+    /// 汇总当前场景的实体、POV 私有认知、伏笔、因果链与近期场拍，供尾部上下文使用。
     static func buildQueryConeBlock(
         state: NarrativeSnapshot,
         scanText: String,
@@ -379,7 +379,7 @@ extension ContextOrchestrator {
                     ? "\(first) \(tailText)"
                     : "\(first)…\(tailText)"
             }
-            // 若首句过长导致与最新完整句超预算，优先保留完整最新句并按预算裁剪首句前缀。
+            // 总长超预算时优先保留最新完整句，首句按剩余预算截取前缀。
             if let latest = sentences.last, latest.count + 4 < maxLength {
                 let headBudget = max(10, maxLength - latest.count - 1)
                 return String(first.prefix(headBudget)) + "…" + latest
@@ -392,7 +392,7 @@ extension ContextOrchestrator {
         FactAttribute.localized(raw)
     }
 
-    /// 从已选伏笔的关联实体及在场实体的关系事实出发，做纯符号一跳扩展，补全最多 2 个离场关键实体。
+    /// 从已选伏笔和在场实体的关系出发做一跳扩展，最多补 2 个离场实体。
     private static func collectOneHopRelatedOffStagePages(
         selectedPages: [EntityPage],
         onStageIDs: Set<String>,

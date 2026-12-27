@@ -4,9 +4,9 @@ import CoreNarrativeKit
 
 extension ContextOrchestrator {
 
-    /// 单轮直出模式下的结构化多字段 BM25F 预检：
-    /// 在不依赖模型 Tool Calling 的前提下，按当前指令与尾段正文一次性检索高相关的离场实体档案与历史事件/伏笔，
-    /// 复用既有 POV 盲区遮蔽逻辑，并严格限制注入条数以防上下文稀释。
+    /// 单轮直出模式的 BM25F 预检：
+    /// 不依赖 Tool Calling，按当前指令与尾段正文一次检索离场档案与历史事件/伏笔。
+    /// 复用 POV 盲区过滤，并限制注入条数。
     static func buildStructuredBM25FPrefetchLines(
         state: NarrativeSnapshot,
         onStageEntityIDs: Set<String>,

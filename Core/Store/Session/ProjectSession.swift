@@ -6,8 +6,8 @@ import Observation
 
 /// 单个书项目的编辑态。
 ///
-/// 通过组合持有 `manuscriptDoc`（正文缓冲、分页、窗口与章节）、`conversation`（对话/草稿/请求快照）、
-/// `streaming`（流式执行引擎与后台租约）与 `narrative`（叙事状态与持久化）。
+/// 组合 `manuscriptDoc`（正文、分页、窗口与章节）、`conversation`（对话、草稿与快照）、
+/// `streaming`（流式生成与后台租约）和 `narrative`（叙事状态与落盘）。
 @MainActor
 @Observable
 final class ProjectSession {

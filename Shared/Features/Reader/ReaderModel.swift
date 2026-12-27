@@ -7,7 +7,7 @@ import os
 /// 正文分块：优先按空行分割，超长段落按句末标点细分。
 ///
 /// `start` 为块在全文中的 UTF-16 偏移，兼作稳定滚动锚点；
-/// 章节、搜索命中与书签均映射至对应块起点进行定位。
+/// 章节、搜索命中与书签都映射到块起点定位。
 struct ReaderBlock: Identifiable, Equatable {
     let start: Int
     let length: Int
@@ -307,7 +307,7 @@ enum ReaderSearch {
         return result
     }
 
-    /// 匹配片段：提取前后上下文并将换行符转换为空格，适配列表单行展示。
+    /// 截取命中前后上下文并把换行换成空格，适配单行列表。
     private static func snippet(in ns: NSString, around range: NSRange) -> String {
         let before = 12
         let after = 18

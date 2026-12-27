@@ -1,6 +1,6 @@
 // 写作台请求组装：将值类型快照转换为发送给模型的消息序列。
 //
-// 提示词组装基于不可变快照在后台执行，避免长篇正文与历史记录处理阻塞主线程。
+// 基于不可变快照在后台组装提示词，不阻塞主线程。
 
 import CoreTextKit
 import CoreContextKit
@@ -246,8 +246,7 @@ enum WriterPromptBuilder {
         }
 
         var next = snapshot
-        // 保留原始 manuscript、continuationAnchor 与 sceneBoundaryOffset，
-        // 仅通过 explicitBodyRange 收缩尾段正文窗口，防止重试时丢失因果与换场边界造成剧透。
+        // 保留原始正文、锚点与换场边界，仅用 `explicitBodyRange` 收缩尾部窗口，防止重试时剧透。
         next.explicitBodyRange = .tail(count: trimmed.unicodeScalars.count)
         let prepared = try prepare(next)
         try Task.checkCancellation()

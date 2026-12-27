@@ -3,7 +3,7 @@ import CoreNarrativeKit
 
 extension NarrativeStore {
 
-    /// 按先写子文件、最后写 `manifest.json` 作为提交点的顺序落盘，确保并发或中断下状态一致。
+    /// 先写子文件、最后写 `manifest.json` 作为提交点，中断时不会留下半套状态。
     func saveWorkspace(_ workspace: NarrativeState, projectID: String) throws {
         try saveWorkspace(workspace, previous: nil, projectID: projectID)
     }
@@ -17,7 +17,7 @@ extension NarrativeStore {
         let canDiff: Bool
     }
 
-    /// 通过同目录暂存区原子提交叙事状态，避免中途崩溃或写失败导致 `narrative/*` 半写入。
+    /// 经同目录暂存区原子提交叙事状态，避免写入中断留下半成品。
     func saveWorkspace(
         _ workspace: NarrativeState,
         previous: NarrativeState?,
