@@ -326,7 +326,7 @@ public extension ManuscriptRecallIndex {
         return NSRange(range, in: sourceText).location
     }
 
-    /// 返回完整落入尾段文本的末尾段落号；仅显示后半段的段落保持未读，避免跳过未展示前缀。
+    /// 返回完整落入尾段文本的末尾段落号；仅显示后半段的段落视为未读，避免跳过未展示前缀。
     func paragraphNumbersCovered(by tailText: String) -> Set<Int> {
         guard !tailText.isEmpty, !paragraphs.isEmpty else { return [] }
         if let offset = trailingExclusionOffset(tailText: tailText, explicit: nil) {

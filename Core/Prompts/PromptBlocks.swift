@@ -24,7 +24,7 @@ struct Skill: Identifiable, Codable, Hashable {
         self.enabled = enabled
     }
 
-    /// 技能块：`# <技能名>\n<内容>`。没启用或没名字 → 不生成块。
+    /// 技能块：`# <技能名>\n<内容>`。未启用或名称为空时不生成。
     var promptBlock: String? {
         guard enabled,
               !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

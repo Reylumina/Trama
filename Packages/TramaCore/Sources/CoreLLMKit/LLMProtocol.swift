@@ -106,7 +106,7 @@ public struct LLMRequest: Sendable {
     }
 }
 
-/// 单次 LLM 请求的结构化 Token 用量记录（含缓存命中量），替代全局可变统计读取。
+/// 单次 LLM 请求的 Token 用量记录（含缓存命中量）。
 public struct LLMUsageRecord: Sendable, Equatable {
     public let promptTokens: Int
     public let completionTokens: Int
@@ -159,7 +159,7 @@ public enum LLMTokenUsage {
         cacheStats.withLock { $0 }
     }
 
-    /// 非流式路径统一收口：记录缓存命中观测、解析用量并回调调用方。
+    /// 非流式路径收尾：记录缓存命中、解析用量并回调调用方。
     @discardableResult
     public static func recordAndReport(
         providerKind: String,
@@ -312,7 +312,7 @@ public protocol LLMClient: Sendable {
 }
 
 public extension LLMClient {
-    /// 通用连通性探测：模型留空时读取列表验证鉴权，否则发送一条禁思考短请求。
+    /// 连通性探测：模型留空时读取列表验证鉴权，否则发送关闭思考的短请求。
     func probeConnection(
         provider: ProviderSetting,
         fallbackModel: String? = nil,

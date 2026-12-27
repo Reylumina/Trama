@@ -124,7 +124,7 @@ public enum ProviderBrand: String, Hashable, Sendable {
     }
 }
 
-/// 「OpenAI 兼容」服务的显式预设，替代仅靠 URL 猜测厂商的做法。
+/// 「OpenAI 兼容」服务的显式预设。
 public enum OpenAICompatiblePreset: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case custom
     case openAI
@@ -414,7 +414,7 @@ public struct ProviderSetting: Identifiable, Codable, Hashable, Sendable {
         baseURL.isEmpty ? kind.defaultBaseURL : baseURL
     }
 
-    /// 真正要发出去的模型名。
+    /// 实际请求的模型名。
     ///
     /// 模型字段留空时依次回退到预设缺省模型、服务商目录中的最新模型。
     public var resolvedModel: String {
@@ -495,7 +495,7 @@ public struct ProviderSetting: Identifiable, Codable, Hashable, Sendable {
         return host == "localhost" || host == "127.0.0.1" || host == "::1"
     }
 
-    /// 本地回环端点免填 API Key，其余远程端点要求非空 Key。
+    /// 本地回环地址可不填 API Key，远程地址必填。
     public var requiresAPIKey: Bool {
         !Self.isLoopbackBaseURL(baseURLForDisplay)
     }

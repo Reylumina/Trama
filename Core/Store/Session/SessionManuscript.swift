@@ -106,7 +106,7 @@ extension ProjectSession {
         !oldText.isEmpty && newText.count >= oldText.count && newText.hasPrefix(oldText)
     }
 
-    /// 在光标处插入文本（续写结果「插入到正文」用），每次插入记录凭据供 `undoLastBodyAppend()` 撤销。
+    /// 在光标处插入文本（用于续写结果「插入到正文」），并记录凭据供 `undoLastBodyAppend()` 撤销。
     @discardableResult
     func insertIntoManuscript(_ text: String, at offset: Int) -> BodyAppendReceipt {
         loadManuscriptIfNeeded()
@@ -203,7 +203,7 @@ extension ProjectSession {
         }
     }
 
-    /// 整段替换正文（「导入正文」用）。同步重置阅读定位、窗口状态与叙事索引。
+    /// 整段替换正文（用于「导入正文」），同步重置阅读定位、窗口状态与叙事索引。
     func replaceManuscript(_ text: String) {
         payload.continuationAnchor = nil
         payload.sceneBoundaryOffset = nil
@@ -218,7 +218,7 @@ extension ProjectSession {
         scheduleSave()
     }
 
-    /// 覆盖导入后，把内存态整体换成磁盘上的新内容。
+    /// 覆盖导入后，将内存状态替换为磁盘上的新内容。
     func replaceLoadedState(project: Project, fileStore: FileStore) {
         payloadSaveChannel.invalidateAndReset()
         savesQuiesced = false

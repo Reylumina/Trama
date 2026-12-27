@@ -24,7 +24,7 @@ private struct FieldCaption: View {
 
 /// 字段下方的说明文字；为空时整块不出现，也不占位。
 ///
-/// 用 @ViewBuilder 函数直接展开进父 VStack，避免包一层 View 影响间距计算。
+/// 直接通过 `@ViewBuilder` 展开到父容器，避免额外包裹层影响间距。
 @ViewBuilder
 private func fieldHint(_ text: String?) -> some View {
     if let text, !text.isEmpty {
@@ -142,8 +142,7 @@ struct AppSecureField: View {
                 .accessibilityLabel(title)
 
                 Button {
-                    // TextField 与 SecureField 切换会换控件身份，光标和焦点会丢；
-                    // 记住切换前的聚焦状态，替身出现后把焦点还回去。
+                    // 切换 TextField 与 SecureField 会重建控件，需保留并恢复焦点。
                     let wasFocused = focused
                     reveals.toggle()
                     if wasFocused {
@@ -168,7 +167,7 @@ struct AppSecureField: View {
 
 /// 长正文编辑器，用于单输入区的三级编辑页。
 ///
-/// 外层不要再包 ScrollView：让它自己滚动，避免键盘与滚动互相抢。
+/// 外层勿再嵌套 ScrollView，由编辑器自身处理滚动与键盘避让。
 struct AppTextEditor: View {
     @Binding var text: String
     var title: String = ""
@@ -292,7 +291,7 @@ struct DestructiveActionRow: View {
                 Spacer(minLength: 0)
             }
             .font(.body)
-            // 这是列表行：行高由内容与系统内边距给，不再撑到 44。
+            // 列表行高度由内容与系统内边距决定，不强制扩至 44pt。
             .frame(minHeight: Theme.Layout.rowContentHeight)
             .contentShape(Rectangle())
         }
@@ -430,8 +429,7 @@ struct FloatingGlassButton: View {
     @ScaledMetric(relativeTo: .body) private var size: CGFloat = Theme.Layout.controlHeight
 
     var body: some View {
-        // iOS 26 用系统玻璃按钮样式：按压形变和高亮由系统给，自己画一个静态玻璃
-        // 会丢掉「点下去有反应」。
+        // iOS 26 使用系统玻璃按钮样式，保留原生按压形变与高亮反馈。
         if #available(iOS 26.0, *) {
             button.buttonStyle(.glass)
         } else {

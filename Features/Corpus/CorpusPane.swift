@@ -463,7 +463,7 @@ private struct CorpusFilterMenuRow: View {
 
 // MARK: - 行内容
 
-/// 单条语料项：点击编辑，左滑支持取用或删除，长按菜单提供取用、编辑与删除。
+/// 单条语料项：点击编辑，左滑可取用或删除，长按菜单提供取用、编辑与删除。
 private struct CorpusEntryRow: View {
     let entry: CorpusEntry
     let highlighted: CorpusRowHighlight

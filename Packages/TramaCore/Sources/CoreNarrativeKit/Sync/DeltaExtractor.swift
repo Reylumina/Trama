@@ -11,7 +11,7 @@ public enum SceneNarrativeLayer: String, Codable, Hashable {
     case subjectiveInsert = "subjective_insert"
 }
 
-/// 场景切换与前情衔接信号：在现有单步抽取中顺带判定是否发生换场，并强制保留显式时间锚点。
+/// 场景切换与前情衔接信号：在单步抽取时判定是否换场，并保留显式时间锚点。
 public struct SceneTransitionSignal: Codable, Hashable {
     public var shifted: Bool
     public var previousLayer: SceneNarrativeLayer

@@ -13,7 +13,7 @@ struct SettingsLabelRow: View {
     var detail: String? = nil
 
     var body: some View {
-        // 无障碍字号下放不下一行时改竖排：标题在上、值在下。
+        // 辅助功能字号下改为纵向排版，标题在上、数值在下。
         ViewThatFits(in: .horizontal) {
             horizontal
             vertical

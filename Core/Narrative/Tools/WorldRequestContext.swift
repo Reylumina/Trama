@@ -3,7 +3,7 @@ import Foundation
 import CoreLLMKit
 import CoreNarrativeKit
 
-/// 世界流程里需要把原始响应交给 UI 展示时用的错误。
+/// 世界流程中需将原始响应交给 UI 展示的错误。
 struct WorldRunError: LocalizedError {
     let message: String
     var rawResponse: String? = nil
@@ -127,7 +127,7 @@ struct WorldRequestContext {
         )
     }
 
-    /// 对 HTTP 429 / 5xx 及瞬态网络错误执行有界指数退避重试，避免长篇同步因单次限流中断。
+    /// 遇 HTTP 429 / 5xx 及瞬态网络错误时做有界指数退避重试，避免长篇同步因单次限流中断。
     static func completeWithBackoff(
         client: any LLMClient,
         request: LLMRequest,

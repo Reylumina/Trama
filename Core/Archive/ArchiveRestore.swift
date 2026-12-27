@@ -153,7 +153,7 @@ extension Archive {
         return result
     }
 
-    /// 单书导入时把备份携带的宇宙条目按 ID 合并入本机设置，返回是否有新增条目。
+    /// 单书导入时按 ID 将备份中的宇宙条目并入本机设置，返回是否有新增。
     @discardableResult
     static func mergeProjectUniverseEntries(
         _ backups: [ProjectBackup],

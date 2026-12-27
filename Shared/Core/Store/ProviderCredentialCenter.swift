@@ -88,7 +88,7 @@ final class ProviderCredentialCenter {
         return !base.isEmpty && !model.isEmpty && (!provider.requiresAPIKey || !key.isEmpty)
     }
 
-    /// 供应方列表变化（新增/覆盖）后把缓存补齐。已有缓存不重复读钥匙串，读失败不写入缓存。
+    /// 服务商列表变更后补齐缓存；已有缓存不重读钥匙串，读取失败不写入缓存。
     func refresh(providers: [ProviderSetting]) {
         for provider in providers {
             cacheAccountIfNeeded(keyAccount(for: provider))

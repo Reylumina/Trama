@@ -72,7 +72,7 @@ extension EntityResolver {
         return false
     }
 
-    /// 从模型输出的引用字段中规范提取请求级短编号（支持 `"E1"`、`"[E1]"`、`"E1（林清羽）"`、`"EV2"` 等）。
+    /// 从模型输出的引用字段中提取请求级短编号（支持 `"E1"`、`"[E1]"`、`"E1（林清羽）"`、`"EV2"` 等）。
     public static func parseShortIDToken(_ raw: String, prefix: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }

@@ -94,8 +94,8 @@ struct ManuscriptReaderSheet: View {
                     }
                 }
                 if editing, let undoState {
-                    // 编辑器的逐字撤销登记在 UITextView 自己的栈上；没有聚焦输入框
-                    // 时摇一摇和 ⌘Z 不一定能触发，所以给一个看得见的入口。
+                    // 逐字撤销登记在 UITextView 自身撤销栈上；未聚焦输入框时
+                    // 摇一摇与 ⌘Z 未必生效，因此提供显式入口。
                     ToolbarItem(placement: .topBarTrailing) {
                         undoMenu(undoState)
                     }
@@ -191,9 +191,9 @@ struct ManuscriptReaderSheet: View {
 
     // MARK: - 底栏
 
-    /// 底栏只放章节与字数，不设常驻撤销/重做按钮。
+    /// 底栏仅显示章节与字数，不设常驻撤销/重做按钮。
     ///
-    /// 撤销/重做走系统 `UndoManager`（⌘Z / ⇧⌘Z、摇一摇、编辑菜单）。
+    /// 撤销/重做使用系统 `UndoManager`（⌘Z / ⇧⌘Z、摇一摇、编辑菜单）。
     private var bottomBar: some View {
         HStack(spacing: Theme.Spacing.s) {
             chapterButton

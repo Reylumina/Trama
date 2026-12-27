@@ -7,7 +7,7 @@ public enum MessageContextMode: String, Codable, Hashable, Sendable {
     case excluded
 }
 
-/// 写作台里的一条消息。
+/// 写作台中的一条消息。
 public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
     public enum Role: String, Codable, Hashable, Sendable {
         case user

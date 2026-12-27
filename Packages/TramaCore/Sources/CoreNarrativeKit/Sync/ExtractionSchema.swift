@@ -19,7 +19,7 @@ public enum StructuredOutputParseError: Error, LocalizedError, Equatable {
 /// 叙事结构化抽取统一 `Decodable` 协议层。
 public enum ExtractionSchema {
 
-    /// 直接对候选 `{...}` 片段执行 `JSONDecoder` 解码；首段失败时顺延尝试后续候选对象。
+    /// 对候选 `{...}` 片段做 `JSONDecoder` 解码；首段失败时尝试后续候选对象。
     public static func decode<T: Decodable>(
         _ type: T.Type,
         from raw: String,

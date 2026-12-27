@@ -81,7 +81,7 @@ final class SessionLifecycleRegistry<Session: ManagedProjectSession> {
     }
 
     /// 登记运行中的世界任务；同书目同一时刻仅允许单项任务。
-    /// 返回的令牌交给收尾方，只会清掉自己登记的条目。
+    /// 返回的令牌供收尾方核对，仅移除自身登记的条目。
     @discardableResult
     func registerWorldTask(_ task: Task<Void, Never>, for projectID: String) -> UUID {
         worldTasks[projectID]?.task.cancel()

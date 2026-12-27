@@ -13,11 +13,11 @@ enum AppDestination: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .compose: return "square.and.pencil"
-        // `book.pages` 是新版字号的书本符号；`book` 的旧字形在 iOS 26 上显得过时。
+        // `book.pages` 是新版书本图标；`book` 的旧字形在 iOS 26 上显得陈旧。
         case .reader: return "book.pages"
         case .world: return "point.3.connected.trianglepath.dotted"
-        // 宇宙页承载跨书共享的预设、共享世界书与技能：六边形网格象征共享条目集合，
-        // 并与世界页的连接点图标形成视觉区隔。
+        // 宇宙页汇总跨书共享的预设、世界书与技能；
+        // 六边形网格与世界页的连接点图标区分开。
         case .universe: return "circle.hexagongrid"
         case .settings: return "gearshape"
         }

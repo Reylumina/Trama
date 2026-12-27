@@ -218,7 +218,7 @@ struct FullArchiveSection: View {
         files: FileStore,
         settings: AppSettings
     ) async throws -> Data {
-        // 宇宙条目统一随 settings.universeEntries 保存一次，避免在每本书内重复写入 N+1 份。
+        // 宇宙条目随 settings.universeEntries 统一保存一次，不在每本书内重复写入。
         let backups = try projects.map { project -> Archive.ProjectBackup in
             let narrative = try loadArchiveNarrative(files: files, project: project, isFull: true)
             return Archive.ProjectBackup(

@@ -374,7 +374,7 @@ extension WriterPane {
         controller.republishBudgetAlert()
     }
 
-    /// 浮层关闭后补上光标：负数表示阅读页没有放过插入点，按末尾处理。
+    /// 浮层关闭后同步光标位置；负数表示阅读页未设置插入点，按末尾处理。
     private func resolveCursorAfterSheet() {
         if cursorOffset < 0 {
             cursorOffset = session.manuscriptLength

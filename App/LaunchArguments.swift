@@ -2,7 +2,7 @@ import Foundation
 
 /// 启动参数集中解析。
 ///
-/// 调试与截图流水线通过 `-initialTab` / `-worldTab` / `-readerPanel` 等参数导航至指定状态。
+/// 调试与截图脚本通过 `-initialTab` / `-worldTab` / `-readerPanel` 等参数进入指定状态。
 enum LaunchArguments {
     static var initialTab: String? { value(after: "-initialTab") }
     static var worldTab: String? { value(after: "-worldTab") }

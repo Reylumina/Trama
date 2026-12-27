@@ -1,6 +1,6 @@
 import Foundation
 
-/// 把正文切成可单独送给模型的片段，按 token 预算切片并尽量在换行处断开。
+/// 按 token 预算切分正文为可独立送入模型的片段，尽量在换行处断开。
 public enum WorldDigest {
     /// 段间重叠 token 数，避免跨段人名与因果被切断。
     public static let overlapTokens = 96

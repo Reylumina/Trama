@@ -111,7 +111,7 @@ struct AppearanceSection: View {
         _fontSize = State(initialValue: min(28, max(13, store.settings.bodyFontSize)))
     }
 
-    /// 预览要和正文页用同一套换算，否则设置页看着合适、正文却更大。
+    /// 预览与正文页共用同一套字号换算。
     private var previewFontSize: CGFloat {
         DynamicTypeFont.bodySize(fontSize, dynamicTypeSize: dynamicTypeSize)
     }

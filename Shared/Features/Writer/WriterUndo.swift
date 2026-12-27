@@ -17,7 +17,7 @@ final class WriterBodyUndoAction {
 
     /// 当前仍在正文里的那一次插入或追加。重做成功后会换成新回执。
     private var receipt: BodyAppendReceipt
-    /// 上一次撤销掉的段落，重做时照原位置插回。
+    /// 上一次撤销的段落，供重做时按原位置插回。
     private var undoneReceipt: BodyAppendReceipt?
 
     init(
@@ -86,7 +86,7 @@ final class WriterBodyUndoAction {
         undoManager.setActionName(actionName)
     }
 
-    /// 真正移除这次正文变更。只有移除成功才提示「已撤销」。
+    /// 执行移除；仅在成功时提示「已撤销」。
     ///
     /// 若无有效回执或原插入位置文本已发生变更，提示对应原因。
     @discardableResult

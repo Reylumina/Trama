@@ -76,7 +76,7 @@ struct UniversePane: View {
 
     // MARK: - 列表
 
-    /// 按类型分组后每组只排序一次，避免在 body 求值时执行 N+1 遍全量排序。
+    /// 按类型分组后每组仅排序一次，避免在 body 求值时重复全量排序。
     private var sections: [UniverseSectionGroup] {
         let grouped = Dictionary(grouping: store.settings.universeEntries, by: \.kind)
         return UniverseEntry.Kind.allCases.compactMap { kind in

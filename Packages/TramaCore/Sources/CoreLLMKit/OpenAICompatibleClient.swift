@@ -5,7 +5,7 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// OpenAI 兼容协议的纯编解码器。DeepSeek、OpenRouter 与自建网关都复用这一份。
+/// OpenAI 兼容协议的纯编解码器，供 DeepSeek、OpenRouter 与自建网关共用。
 ///
 /// 端点：`{base}/chat/completions`、`{base}/models`。
 /// 鉴权：`Authorization: Bearer <key>`。
@@ -328,7 +328,7 @@ public struct OpenAICompatibleClient: LLMWireCodec {
         toolCalls: inout ToolCallAccumulator,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) throws {
-        // 状态码 200 的流式响应中亦可能下发错误信息，须捕获防止不完整正文被误判为正常结束。
+        // 状态码为 200 的流式响应仍可能包含错误信息，需提前捕获，避免将残缺正文误判为正常结束。
         if let streamError = chunk.error {
             throw LLMError.streamError(detail: streamError.detail)
         }
@@ -613,7 +613,7 @@ public struct OpenAICompatibleClient: LLMWireCodec {
         let usage: UsagePayload?
     }
 
-    /// 200 响应里也可能以 `{"error":{...}}` 返回限流、过滤等错误。
+    /// 200 响应也可能以 `{"error":{...}}` 返回限流、过滤等错误。
     private struct StreamError: Decodable {
         let message: String?
         let type: String?
@@ -643,7 +643,7 @@ public struct OpenAICompatibleClient: LLMWireCodec {
                 let text: String?
                 let output_text: String?
                 let tool_calls: [ToolCall]?
-                /// 思考型模型把推理过程放这里，`content` 可能为空。
+                /// 思考型模型将推理过程置于此字段，`content` 可能为空。
                 let reasoning_content: String?
                 let reasoning: String?
                 let analysis: String?

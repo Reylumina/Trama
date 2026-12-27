@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// 正文导入的确认页：先给文件名和字数，再让用户决定是否覆盖。
+/// 正文导入确认页：展示文件名与字数，供用户确认是否覆盖。
 struct BodyImportConfirmPage: View {
     let pending: WriterPane.PendingBodyImport
     let onConfirm: () -> Void

@@ -271,7 +271,7 @@ enum PromptComposer {
         )
     }
 
-    /// 把块拼成 system 侧文本。块之间用空行隔开。
+    /// 将块拼接为 system 侧文本，块间以空行分隔。
     static func systemPrompt(from blocks: [PromptBlock]) -> String {
         blocks.map(\.rendered).filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
@@ -291,7 +291,7 @@ enum PromptComposer {
     // MARK: - 历史消息
 
     /// `ChatMessage` → `LLMMessage`：空内容丢弃，角色直映射，并按策略附带思维链。
-    /// 写请求组装与上下文占用估算共用这一份规则。
+    /// 写请求组装与上下文占用估算共用同一规则。
     static func llmMessages(
         from messages: [ChatMessage],
         reasoningPolicy: ReasoningContextPolicy = .all

@@ -68,7 +68,7 @@ public enum BM25FEngine {
     }
 
     /// 预建倒排索引：一次构建语料级 `docFreq`、各字段平均长度 `avgFieldLength` 与 `postings`，
-    /// 预建倒排索引：检索时仅遍历查询词命中的候选文档。
+    /// 检索时仅遍历查询词命中的候选文档。
     public struct InvertedIndex<ID: Hashable & Sendable>: Sendable {
         private struct MutablePostingList {
             var documentIndices: [Int] = []
@@ -423,7 +423,7 @@ public enum BM25FEngine {
         return score + recencyBonus(recencyBias)
     }
 
-    /// 对多字段文档集合执行标准 BM25F 排序；重复检索应优先复用 `InvertedIndex`。
+    /// 对多字段文档集合做 BM25F 排序；重复检索建议复用 `InvertedIndex`。
     public static func rank<ID: Hashable & Sendable>(
         documents: [Document<ID>],
         fieldSpecs: [FieldSpec],

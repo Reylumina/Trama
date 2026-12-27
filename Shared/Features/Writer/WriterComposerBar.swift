@@ -253,10 +253,8 @@ private struct ComposerCircleSurface: ViewModifier {
 
 /// 输入条右侧的主操作：发送 / 停止。
 ///
-/// 直径 34pt（主题里的行内高度 token）的强调色实心圆，不用 glassProminent：玻璃主操作会给 44pt 的
-/// 热区再包一圈内边距，@3x 下量出来的实心圆是 59pt，比输入框还高，圆心比
-/// 输入框中线高 12pt，整行看着是歪的。「一屏一个主操作」靠颜色和位置表达，
-/// 不靠放大。禁用时退回 field 底与次要色图标。
+/// 直径 34pt 的强调色实心圆，不使用 glassProminent，避免系统外扩热区后圆心偏离输入框中线。
+/// 禁用时退回填充底色与次要色图标。
 private struct ComposerPrimaryButton: View {
     let symbol: String
     let label: String

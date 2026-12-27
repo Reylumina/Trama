@@ -163,7 +163,7 @@ public struct NarrativeState: Codable, Hashable, Sendable {
         return try storyGraph.replay(to: nodeID ?? storyGraph.headNodeID)
     }
 
-    /// 对现状账本执行确定性单步归约，并将已接受的实体合并同步至辅助索引与视角状态。
+    /// 对现状账本做单步归约，并将已接受的实体合并同步至辅助索引与视角状态。
     @discardableResult
     public mutating func applyLedgerDelta(
         _ delta: PlotNodeDelta,
@@ -222,7 +222,7 @@ public struct NarrativeState: Codable, Hashable, Sendable {
         return entityPages[id] == nil
     }
 
-    /// 沿当前头节点重放情节图谱，并将结果同步至叙事状态现状账本。
+    /// 沿当前头节点重放情节图谱，同步结果至现状账本。
     @discardableResult
     public mutating func synchronizeMaterializedHead() throws -> NarrativeSnapshot {
         let state = try storyGraph.replay(to: storyGraph.headNodeID)

@@ -144,7 +144,6 @@ private actor CoverThumbnailCache {
 private enum ShelfCoverSymbols {
     /// 仅使用纯书本轮廓符号，排除非书籍类图形以保持语义一致。
     ///
-    /// 系统纯书本轮廓符号结合 12 种主题纸色可提供充足的区分度。
     private static let symbols: [String] = [
         "book",
         "book.closed",

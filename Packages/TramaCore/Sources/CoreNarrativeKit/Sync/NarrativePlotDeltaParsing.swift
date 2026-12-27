@@ -190,7 +190,7 @@ extension DeltaExtractor {
                 newEntityRefs: context.newEntityRefs
             ) ?? []
 
-            // 未命中已有事件时一律本地生成确定性 ID，禁止采纳模型自由填写的未知 ID 导致跨段撞车。
+            // 未命中已有事件时统一本地生成确定性 ID，不采用模型填写的未知 ID，避免跨段冲突。
             let resolvedID = existing?.id
                 ?? makeDeterministicItemID(nodeID: context.nodeID, prefix: "evt", index: idx, seed: item.title)
             let authority: AuthorityRank = anchor != nil ? .canonProseQuote : .inferredByAI

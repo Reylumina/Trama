@@ -5,7 +5,7 @@ import CoreLLMKit
 
 /// 全局设置。落盘到 `Application Support/Trama/settings.json`。
 struct AppSettings: Codable {
-    /// 外部备份缺少 `providers` 时解成空数组，由 `Archive.mergeSettings` 保留本机列表，
+    /// 外部备份缺少 `providers` 时解码为空数组，由 `Archive.mergeSettings` 保留本机列表，
     /// 避免生成新 UUID 导致 Keychain 中已存 API Key 失配。
     @DefaultEmptyArray<ProviderSetting> var providers: [ProviderSetting]
     @DefaultEmptyString var activeProviderID: String
@@ -23,7 +23,7 @@ struct AppSettings: Codable {
 
     /// 全局预设。正文原样注入，不加任何前后缀。
     @DefaultEmptyString var globalPreset: String
-    /// 去 AI 味规则。渲染成「用户确认的写作偏好：\n<内容>」。
+    /// 去 AI 味规则。渲染为「用户确认的写作偏好：\n<内容>」。
     @Default<AIFlavorRulesDefault> var aiFlavorRules: String
     /// 出厂默认去 AI 味规则。
     static let defaultAIFlavorRules: String = """
@@ -51,11 +51,11 @@ struct AppSettings: Codable {
 
     // MARK: 外观
 
-    /// 主题。设置页用 `.preferredColorScheme` 立刻生效。
+    /// 主题。设置页通过 `.preferredColorScheme` 立即生效。
     @Default<AppThemeDefault> var theme: AppTheme
     /// 浅色纸感杂志主题（同时联动暗黑策展深色态的暖墨与印章强调色）。
     @Default<LightPaperThemeDefault> var lightPaperTheme: LightPaperTheme
-    /// 正文字号（pt）。写作台、阅读页渲染正文时读它；设置页负责写入和预览。
+    /// 正文字号（pt），供写作台和阅读页渲染使用，由设置页写入和预览。
     @Default<BodyFontSizeDefault> var bodyFontSize: Double
 
     // MARK: 长上下文预算
@@ -64,8 +64,8 @@ struct AppSettings: Codable {
     static let defaultInputBudgetTokens = 32_768
     static let defaultReservedOutputTokens = 30_000
 
-    /// 上下文窗口大小（token）。默认按 `TokenEstimator.contextWindow(for:)` 的
-    /// 估计值；用户改过就以这里的值为准。
+    /// 上下文窗口大小（token），默认取 `TokenEstimator.contextWindow(for:)` 的估算值，
+    /// 用户修改后以此处为准。
     @DefaultZero var contextWindowTokens: Int
     /// 输入预算（token），出厂 32768。
     @Default<InputBudgetDefault> var inputBudgetTokens: Int
@@ -169,10 +169,9 @@ struct AppSettings: Codable {
         self.enableWriterReadOnlyTools = enableWriterReadOnlyTools
     }
 
-    /// 提示词能用的预算：上下文窗口 − 预留输出，再留一成安全空间。
+    /// 提示词可用预算：上下文窗口 − 预留输出，再保留一成余量。
     ///
-    /// `TokenEstimator.trimTail(_:toTokens:)` 直接吃这个值；下限 1024 防止把
-    /// 窗口/预留填反了以后算出负数。
+    /// 供 `TokenEstimator.trimTail(_:toTokens:)` 使用，下限 1024 以防窗口或预留填反导致负值。
     var promptBudgetTokens: Int {
         let model = activeProvider?.resolvedModel ?? ""
         let plan = try? PromptBudget.make(

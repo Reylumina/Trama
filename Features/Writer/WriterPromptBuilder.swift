@@ -60,15 +60,15 @@ struct WriterPreparedPrompt {
 /// 预算重试的三种结果。
 enum WriterPromptRetryResult {
     case prepared(WriterPreparedPrompt)
-    /// 正文已经剪无可剪，仍放不下。
+    /// 正文已裁剪至最小仍超出预算。
     case cannotTrim
-    /// 剪到末尾后还是超预算。
+    /// 裁剪至末尾后仍超出预算。
     case stillTooLarge(characters: Int)
 }
 
 enum WriterPromptBuilder {
 
-    /// 一次组装。纯函数，不碰会话与磁盘；每个耗时阶段前通过 `Task.checkCancellation()` 响应取消。
+    /// 单次组装纯函数，不访问会话与磁盘；各耗时阶段前通过 `Task.checkCancellation()` 响应取消。
     static func prepare(_ snapshot: WriterPromptSnapshot) throws -> WriterPreparedPrompt {
         try build(snapshot)
     }
@@ -261,7 +261,7 @@ enum WriterPromptBuilder {
     }
 }
 
-/// 把正文裁到 token 预算内，保留末尾。
+/// 将正文裁剪至 token 预算内，保留末尾部分。
 ///
 /// 基于预算九成字符量初始化探测窗口并二分折半，最后由 `TokenEstimator.trimTail` 执行精确截断。
 enum WriterBudgeting {

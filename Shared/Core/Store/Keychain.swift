@@ -70,7 +70,7 @@ enum Keychain {
         case failed(OSStatus)
     }
 
-    /// 仅在不存在主密钥时写入新密钥；若并发线程已先写入则返回 `errSecDuplicateItem`，绝不覆盖既有主密钥。
+    /// 仅在主密钥不存在时写入；并发写入返回 `errSecDuplicateItem`，不覆盖已有密钥。
     @discardableResult
     static func addPayloadKey(_ value: Data) -> OSStatus {
         guard !value.isEmpty else {

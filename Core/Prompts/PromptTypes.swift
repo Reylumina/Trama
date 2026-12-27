@@ -29,8 +29,7 @@ struct PromptBlock {
 
     /// 块的渲染形态：`# <标题>` 与换行与正文。
     ///
-    /// 标题行用 `# ` 前缀，是因为技能与世界资料类块的正文本身就是
-    /// `# <名称>\n<内容>`，块标题沿用的是同一套 Markdown 写法。
+    /// 标题行使用 `# ` 前缀，与技能、世界资料类块的 `# <名称>\n<内容>` 写法保持一致。
     var rendered: String {
         if body.isEmpty { return "" }
         if hasOwnHeading || title.isEmpty { return body }
@@ -71,7 +70,7 @@ struct PromptAssembly {
     var globalPreset: String = ""
     /// 第 2 块：启用的技能。
     var skills: [Skill] = []
-    /// 第 3 块：去 AI 味规则。标题叫「全局审查规则」。
+    /// 第 3 块：去 AI 味规则，标题为「全局审查规则」。
     var aiFlavorRules: String = ""
     /// 第 4 块：宇宙共享世界书。
     var universes: [Universe] = []

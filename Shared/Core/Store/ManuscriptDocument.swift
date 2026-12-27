@@ -24,7 +24,7 @@ final class ManuscriptDocument {
 
     /// 正文被结构性修改的次数（插入、撤销、导入替换、窗口扩容）。
     ///
-    /// 逐字输入不递增该值，避免 `UITextView` 重灌全文丢失光标。
+    /// 逐字输入不递增该值，避免 `UITextView` 重载全文导致光标丢失。
     var manuscriptRevision = 0
 
     /// 正文字数缓存（随章节扫描与写入元数据异步更新，避免热路径 O(n) `String.count`）。
@@ -344,7 +344,7 @@ final class ManuscriptDocument {
         manuscriptRevision += 1
     }
 
-    /// 编辑器退出时扫一遍窗口里的章节；全文不拼回来。
+    /// 编辑器退出时仅扫描当前窗口内的章节，不拼接全文。
     func finishWindowEditing() {
         guard let window = editorWindow else { return }
         let snapshot = window.text
@@ -443,7 +443,7 @@ final class ManuscriptDocument {
         }
     }
 
-    /// 外部确实需要整本正文时，才补读窗口之前的分页并拼回全文。
+    /// 仅在外部需要完整正文时，才补读前置分页并拼接全文。
     func collapseEditorWindow() {
         guard let window = editorWindow else { return }
         let prefix: String
@@ -478,7 +478,7 @@ final class ManuscriptDocument {
         rescanChapters()
     }
 
-    /// 按需解密正文。打开书时不会调用；编辑器、阅读器、拼提示词前调用。
+    /// 按需解密正文；打开书时不调用，仅在编辑、阅读或拼装提示词前调用。
     func loadManuscriptIfNeeded() {
         if editorWindow != nil {
             collapseEditorWindow()

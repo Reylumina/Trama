@@ -68,7 +68,7 @@ public enum TokenEstimator {
         messages.reduce(0) { $0 + estimate($1.content) }
     }
 
-    /// 将正文截断至指定 token 预算范围内，从文本末尾向前保留。单遍 O(N) 反向累加码点权重避免反复切片。
+    /// 从正文末尾向前截断至指定 token 预算。单遍 O(N) 反向累加码点权重，避免反复切片。
     public static func trimTail(_ text: String, toTokens budget: Int) -> String {
         guard budget > 0 else { return "" }
         guard !text.isEmpty else { return "" }

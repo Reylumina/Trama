@@ -21,7 +21,7 @@ struct WriterPane: View {
     @Environment(\.undoManager) var undoManager
 
     @State var controller: WriterController
-    /// 输入框文本与焦点都在子视图里，打字不触发整页重算。
+    /// 输入框文本与焦点均置于子视图，避免输入时触发整页重绘。
     @State var composer = WriterComposerModel()
     /// 应用级撤销动作（`UndoManager` 只保存 unowned target），由这里登记与清理。
     @State var undoActions: [WriterBodyUndoAction] = []
@@ -31,9 +31,9 @@ struct WriterPane: View {
     @State var undoPrompt: WriterUndoPrompt?
     /// 底部控制条（输入栏或多选栏）的测量高度。
     @State private var bottomBarHeight: CGFloat = 0
-    /// 对话列的实际宽度，用来算用户气泡 80% 的宽度上限。
+    /// 对话列的实际宽度，用于计算用户气泡 80% 的宽度上限。
     @State private var columnWidth: CGFloat = 0
-    /// 光标的 UTF-16 偏移。负数表示还没拿到（初始状态），插入正文时按末尾处理。
+    /// 光标的 UTF-16 偏移。负数为初始未获取状态，插入正文时按末尾处理。
     @State var cursorOffset = -1
     /// 记录用户是否明确指定过正文插入位置。
     @State var cursorPlaced = false
@@ -93,7 +93,7 @@ struct WriterPane: View {
         }
     }
 
-    /// 已经读进内存、等着确认替换正文的文件。
+    /// 已读入内存、待确认替换正文的文件。
     struct PendingBodyImport: Identifiable, Hashable {
         let id = UUID()
         let filename: String
@@ -103,7 +103,7 @@ struct WriterPane: View {
         func hash(into hasher: inout Hasher) { hasher.combine(id) }
     }
 
-    /// 带「撤销」的轻提示。一次只显示一条，几秒后自动消失。
+    /// 带「撤销」按钮的轻提示，同时仅显示一条，数秒后自动消失。
     struct WriterUndoPrompt: Identifiable {
         let id = UUID()
         let text: String

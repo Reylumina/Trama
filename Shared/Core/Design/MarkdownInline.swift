@@ -20,7 +20,7 @@ enum MarkdownInline {
 
     /// 整行只有分隔线标记（`---`、`***`、`___`）时返回 true。
     ///
-    /// 模型生成时常在段落间插入水平分割线；在小说正文中此类符号多属冗余噪点，渲染时予以忽略。
+    /// 模型常在段落间插入水平分隔线，渲染时忽略此类符号。
     static func isDivider(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
         guard trimmed.count >= 3 else { return false }

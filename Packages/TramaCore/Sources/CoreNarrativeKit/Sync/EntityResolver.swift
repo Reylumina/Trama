@@ -127,7 +127,7 @@ public enum EntityResolver {
             mapping: ExtractionIDMapping?,
             newEntityRefs: [String: EntityPage]
         ) -> EntityPage? {
-            // 1. 请求级短编号（如 E1 / [E1] / E1（林清羽））：必须交叉校验类型与姓名兼容性。
+            // 1. 请求级短编号（如 E1 / [E1] / E1（林清羽））：需交叉校验类型与姓名兼容性。
             if let shortToken = EntityResolver.parseShortIDToken(cleanID, prefix: "E"),
                let realID = mapping?.entities.realID(for: shortToken),
                let mapped = byID[realID],

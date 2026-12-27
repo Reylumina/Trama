@@ -87,7 +87,7 @@ public enum EntityExtractor {
 
     // MARK: - 终态实体整理 Pass（仅清理档案与近况，不修改剧情线）
 
-    /// 筛选全书同步后需要执行终态整理的实体：多轮反复修改、活跃近况膨胀、摘要过长或存在跨字段重复。
+    /// 筛选全书同步后需整理的实体：多轮修改、近况过长、摘要超限或存在跨字段重复。
     public static func entitiesNeedingConsolidation(
         pages: [EntityPage],
         factsByEntity: [String: [WorldFactEvent]],

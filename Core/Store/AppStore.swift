@@ -174,7 +174,7 @@ final class AppStore {
         return session
     }
 
-    /// 缺失按新书处理；损坏按只读处理并上屏原因，避免用空 payload 覆盖原文件。
+    /// 缺失按新书处理；损坏则以只读方式打开并提示原因，避免空 payload 覆盖原文件。
     private func decodedPayload(
         _ state: FileStore.PayloadLoadResult<ProjectPayload>,
         project: Project

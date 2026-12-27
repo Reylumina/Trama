@@ -131,13 +131,13 @@ enum AppTone {
 /// 设置行 / 分类入口左侧的图标印章。
 ///
 /// 尺寸采用 `@ScaledMetric`（基准 28pt）：图标背景方块在辅助功能字号下同步缩放。
-/// 圆角与字形比例严格对齐系统设置规范：22.6% 圆角、54% 字形比例、medium 字重。
+/// 圆角与字形比例对齐系统设置：22.6% 圆角、54% 字形比例、medium 字重。
 struct IconTile: View {
     let symbol: String
     var tint: Color? = nil
     /// 显式尺寸（可选，用于特殊场合）。不传就按 28pt 基准跟随 Dynamic Type 缩放。
     var size: CGFloat? = nil
-    /// 实底与白色符号（一级分类用，和 Apple 设置同一个做法）；默认是淡底与 tint 符号。
+    /// 实底搭配白色符号（用于一级分类）；默认使用淡底与 tint 符号。
     var filled: Bool = false
 
     @Environment(\.editorialPalette) private var palette
@@ -248,7 +248,7 @@ struct CopyFeedbackButton: View {
 
 /// Form / List 的 Section header。
 ///
-/// 中文没有大小写，默认的 uppercase 不适用；层级交给字重与颜色。
+/// 中文无大小写之分，不启用 uppercase，以字重与颜色区分层级。
 struct AppSectionHeader: View {
     let title: String
 
@@ -264,7 +264,7 @@ struct AppSectionHeader: View {
 
 /// 设置/索引页的统一导航行：图标与标题与右侧值。
 ///
-/// 放在 `NavigationLink` 里由系统补 chevron；单独使用时自行决定是否可点。
+/// 置于 `NavigationLink` 内时由系统添加箭头；单独使用时按需配置交互。
 struct AppSettingsRow: View {
     let title: String
     var symbol: String? = nil
@@ -332,7 +332,7 @@ struct AppValueRow: View {
     var tone: AppTone = .neutral
 
     @Environment(\.editorialPalette) private var palette
-    /// 图标列宽随字号缩放，和无障碍字号下的文字列对齐。
+    /// 图标列宽随字号缩放，与辅助功能字号下的文本列对齐。
     @ScaledMetric(relativeTo: .footnote) private var iconColumn: CGFloat = 20
 
     var body: some View {
@@ -403,7 +403,7 @@ struct StatusPill: View {
 
 /// 一行业务状态：加载中 / 成功 / 失败 / 普通说明。
 ///
-/// 自带最小高度，状态在「无」与「一行」之间切换时页面不跳。
+/// 预留最小高度，避免空态与单行状态切换时布局抖动。
 struct AppStatusLine: View {
     enum Kind {
         case info
@@ -462,9 +462,7 @@ struct FieldChrome: ViewModifier {
     var vertical: CGFloat = Theme.Spacing.s
     /// 表单行内的字段：不自己画圆角矩形。
     ///
-    /// 卡片容器本身具备圆角，若内部输入框重复绘制圆角易造成视觉嵌套不协调，
-    /// 且同心圆角半径难保证完全匹配。表单场景下将圆角由外部卡片统一呈现，
-    /// 输入字段仅保留内边距与聚焦描边。
+    /// 卡片容器自带圆角，内部字段仅保留内边距与聚焦描边，避免嵌套圆角。
     var flat: Bool = false
 
     @Environment(\.editorialPalette) private var palette

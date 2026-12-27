@@ -86,7 +86,7 @@ struct FileStore {
 
     // MARK: - 原子写
 
-    /// 采用先写入临时文件后执行 `replaceItemAt` 的原子写入策略，防止异常中断导致数据损坏。
+    /// 先写临时文件，再通过 `replaceItemAt` 原子替换，防止写入中断损坏数据。
     ///
     /// 临时文件名附带 UUID：避免会话自动保存与导入写盘并发写入同一目标路径时
     /// （如覆盖导入期间旧会话的延迟保存），因固定文件名引发临时文件竞争覆盖与数据错乱。
@@ -168,7 +168,7 @@ struct FileStore {
         }
     }
 
-    /// 导入结束（成功、失败或取消）都要清掉暂存目录。
+    /// 导入结束（无论成功、失败或取消）均清理暂存目录。
     func discardImportStagingRoot(_ stagingRoot: URL) {
         try? FileManager.default.removeItem(at: stagingRoot)
     }
@@ -394,7 +394,7 @@ struct FileStore {
             .appendingPathComponent(String(format: "%04d.bin", index))
     }
 
-    /// 页边界不能切在代理对中间。
+    /// 分页边界不可切分 UTF-16 代理对。
     static func pageRanges(_ text: String) -> [NSRange] {
         let ns = text as NSString
         var ranges: [NSRange] = []

@@ -34,10 +34,10 @@ final class ProjectSession {
         case all
     }
 
-    /// 防抖窗口：正文边打边存，2 秒足够合并连续输入。
+    /// 防抖窗口：正文实时保存，2 秒足以合并连续输入。
     @ObservationIgnored let payloadSaveChannel = DebouncedSaveChannel<SaveKind>(debounceInterval: .seconds(2))
     var isPayloadSaveInFlight: Bool { payloadSaveChannel.isInFlight }
-    /// 外部要整体替换磁盘内容（导入覆盖）期间暂停一切保存。
+    /// 导入覆盖磁盘内容期间暂停所有保存。
     @ObservationIgnored var savesQuiesced = false
     /// 下一次落盘的范围；打字默认只写正文。
     @ObservationIgnored var nextSaveKind: SaveKind = .all
@@ -250,7 +250,7 @@ final class ProjectSession {
         await narrative.saveNowAndWait()
     }
 
-    /// 导入覆盖同名书之前调用：停掉挂起保存，等正在进行的写盘结束。
+    /// 导入覆盖同名书前调用：取消挂起保存，等待进行中的写盘完成。
     func quiesceSaves() async {
         payloadSaveChannel.cancelDebounce()
         narrative.saveChannel.cancelDebounce()

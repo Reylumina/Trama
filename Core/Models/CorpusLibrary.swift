@@ -68,7 +68,7 @@ struct CorpusQuery: Equatable {
             .filter { !$0.isEmpty }
     }
 
-    /// 预先处理关键词后再统一执行批量过滤，避免对每条语料重复执行 split 与 lowercase 操作。
+    /// 预处理关键词后再批量过滤，避免对每条语料重复拆分和转小写。
     func filtered(_ entries: [CorpusEntry]) -> [CorpusEntry] {
         let words = tokens.map { $0.lowercased() }
         return entries.filter { entry in

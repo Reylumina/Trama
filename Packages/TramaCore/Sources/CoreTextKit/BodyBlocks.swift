@@ -2,8 +2,7 @@ import Foundation
 
 /// 正文块索引。保存正文时算一次，阅读页按块取文时直接复用。
 ///
-/// `start` 是全文 UTF-16 偏移，也是滚动锚点的稳定 id；块本身不存文字，
-/// 避免把整本书再复制一份。
+/// `start` 是全文 UTF-16 偏移，也作为滚动锚点的稳定 id；块内不存文字，避免重复拷贝全文。
 public struct BodyBlock: Codable, Hashable, Sendable {
     public var start: Int
     public var length: Int
@@ -16,7 +15,7 @@ public struct BodyBlock: Codable, Hashable, Sendable {
     public var range: NSRange { NSRange(location: start, length: length) }
 }
 
-/// 按空行切块，超长段落再按句末切。切法必须稳定，否则旧块锚点会漂。
+/// 按空行切块，超长段落按句末再切。切分规则须保持稳定，防止旧块锚点偏移。
 public enum BodyBlockIndex {
     public static let maxBlockLength = 1200
 
@@ -82,7 +81,7 @@ public enum BodyBlockIndex {
         }
     }
 
-    /// 在 `limit` 之前寻找位于标点后的分割点，若不存在合适标点则强制截断。
+    /// 在 `limit` 前寻找标点后的分割点；找不到时强制截断。
     private static func breakPoint(_ ns: NSString, from start: Int, limit: Int) -> Int {
         let floor = start + maxBlockLength / 2
         var probe = limit

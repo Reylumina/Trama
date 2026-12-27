@@ -178,7 +178,7 @@ enum WorldViewSupport {
         ) != nil
     }
 
-    /// 一次性按分类与名称排序返回全部已启用档案，供编辑弹窗在初始化时缓存。
+    /// 按分类与名称排序返回全部已启用档案，供编辑弹窗初始化时缓存。
     static func sortedEnabledEntities(from session: ProjectSession) -> [EntityPage] {
         (session.narrative.state?.currentState().entityPages.values.filter(\.enabled) ?? [])
             .sorted { lhs, rhs in

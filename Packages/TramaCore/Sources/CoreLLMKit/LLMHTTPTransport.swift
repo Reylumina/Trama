@@ -126,7 +126,7 @@ public extension LLMWireCodec {
     }
 }
 
-/// 显式注入的 LLM 传输层依赖环境：消除全局可变服务定位器。
+/// 显式注入的 LLM 传输层依赖环境。
 public struct LLMTransportEnvironment: Sendable {
     public var executor: any LLMHTTPExecutor
     public var sessionStore: any ProviderSessionStore
@@ -232,7 +232,7 @@ public enum LLMHTTPTransport {
         return url
     }
 
-    /// 构造统一的 JSON/SSE 请求，收口缓存策略、默认超时、标准头与幂等键。
+    /// 构造 JSON/SSE 请求，统一设置缓存策略、默认超时、标准头与幂等键。
     static func makeRequest(
         url: URL,
         method: String? = nil,
@@ -296,7 +296,7 @@ public enum LLMHTTPTransport {
         }
     }
 
-    /// 执行单次 HTTP 请求并校验 2xx 状态码，将 URLSession/Task 取消统一映射为 `LLMError.cancelled`。
+    /// 执行单次 HTTP 请求并校验 2xx 状态码，取消时统一映射为 `LLMError.cancelled`。
     public static func performData(
         _ urlRequest: URLRequest,
         executor: any LLMHTTPExecutor
@@ -522,7 +522,7 @@ public enum LLMHTTPTransport {
     }
 }
 
-/// 唯一通用客户端执行器：把协议编解码器接到统一传输、重试与收尾流程上。
+/// 通用客户端执行器：串联协议编解码、传输、重试与收尾流程。
 public struct LLMTransportClient<Codec: LLMWireCodec>: LLMClient {
     private let codec: Codec
     private let environment: LLMTransportEnvironment

@@ -9,7 +9,7 @@ public enum UTF16Boundary {
         return UTF16.isTrailSurrogate(ns.character(at: clamped)) ? clamped - 1 : clamped
     }
 
-    /// 对 UTF-16 码元数组执行向左对齐，用于逐码元比较场景。
+    /// 将 UTF-16 码元数组的偏移向左对齐到完整字符边界。
     public static func alignBackward(_ offset: Int, in units: [UInt16]) -> Int {
         let clamped = max(0, min(offset, units.count))
         guard clamped > 0, clamped < units.count else { return clamped }

@@ -250,7 +250,7 @@ public protocol ProviderSessionStore: Sendable {
     func setSessionIdentifier(_ value: String, forKey key: String)
 }
 
-/// 默认内存会话存储，确保无 UserDefaults 的环境与单元测试可直接运行。
+/// 默认内存会话存储，供无 UserDefaults 环境与单元测试使用。
 public final class InMemoryProviderSessionStore: ProviderSessionStore {
     private let values = LockedState(initialState: [String: String]())
 

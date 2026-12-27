@@ -362,7 +362,7 @@ extension ContextOrchestrator {
             let first = sentences[0]
             var keptTail: [String] = []
             var tailCost = 0
-            // 优先保住完整首句（核心定位）与末尾最新完整句，不从半句话中间硬截。
+            // 优先保留完整首句（核心定位）与末尾最新完整句，不在句中截断。
             for sentence in sentences.dropFirst().reversed() {
                 let extra = keptTail.isEmpty ? sentence.count : (sentence.count + 1)
                 if !keptTail.isEmpty && first.count + 1 + tailCost + extra > maxLength {

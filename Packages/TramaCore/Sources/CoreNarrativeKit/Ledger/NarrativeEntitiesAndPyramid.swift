@@ -209,7 +209,7 @@ public struct EntityPage: Identifiable, Codable, Hashable, Sendable {
         }
     }
 
-    /// 结构化分节（供 Markdown 渲染与按需工具读取共享唯一实现）。
+    /// 结构化分节，供 Markdown 渲染与按需工具读取共用。
     public func markdownSections(
         resolvedFacts: [WorldFactEvent],
         beliefs: [EpistemicBelief],

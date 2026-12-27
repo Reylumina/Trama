@@ -364,7 +364,7 @@ struct WriterStreamingBubble: View {
         }
 
         if controller.streamingText.isEmpty {
-            // 首帧就有内容：占位也算一行正文，气泡不会是零高度。
+            // 占位内容占满一行高度，避免首帧气泡塌陷。
             Text("……")
                 .font(Theme.reply)
                 .foregroundStyle(.tertiary)

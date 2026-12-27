@@ -6,8 +6,7 @@ import UIKit
 
 /// 章节跳转请求。
 ///
-/// 用 UUID 而不是裸的偏移量：同一章节连点两次，偏移没变，SwiftUI 不会重画，
-/// 滚动就不会发生。每次请求都是一个新的 id。
+/// 使用 UUID 标识每次跳转，确保重复点击同一章节也能触发滚动。
 struct ManuscriptScrollRequest: Equatable {
     let id = UUID()
     let location: Int
@@ -66,8 +65,7 @@ struct ManuscriptTextEditor: UIViewRepresentable {
     /// 选区变化（读写都回调）。改写条在选区非空时出现。
     var onSelectionChange: ((NSRange) -> Void)? = nil
 
-    /// 把 UITextView 自己的撤销栈交出去：编辑页的 ⋯ 菜单要用它显示「撤销 / 重做」。
-    /// 逐字编辑的撤销本来就登记在这份栈上，不需要再造一个。
+    /// 暴露 `UITextView` 原生撤销栈供编辑页 ⋯ 菜单使用。
     var onUndoManagerReady: ((UndoManager?) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
@@ -98,7 +96,7 @@ struct ManuscriptTextEditor: UIViewRepresentable {
             lineHeight: lineHeight,
             foregroundColor: palette.inkUIColor
         )
-        // 打开书稿时光标落在末尾：写作时继续往下写的概率最高。
+        // 打开书稿时默认将光标置于末尾，便于继续写作。
         let end = (text as NSString).length
         view.selectedRange = NSRange(location: end, length: 0)
         context.coordinator.appliedRevision = revision
@@ -118,7 +116,7 @@ struct ManuscriptTextEditor: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UITextView, context: Context) {
-        // 视图重建后委托手里还握着旧的 Binding，每次都换新。
+        // 视图重建后刷新委托持有的 Binding。
         context.coordinator.parent = self
         context.coordinator.bindFlusher(to: uiView)
         context.coordinator.reportUndoManagerIfNeeded(uiView.undoManager)
@@ -142,7 +140,7 @@ struct ManuscriptTextEditor: UIViewRepresentable {
             || context.coordinator.appliedLineHeight != lineHeight
             || context.coordinator.appliedTheme != palette.theme
 
-        // 只有外部改动（插入正文 / 撤销 / 导入正文）才回灌文字。
+        // 仅在外部改动（插入、撤销、导入）时重载文本。
         if context.coordinator.appliedRevision != revision {
             // 外部替换会覆盖编辑器里的内容，挂起的旧文本提交必须先取消。
             context.coordinator.cancelPendingWrites()

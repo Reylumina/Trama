@@ -192,7 +192,7 @@ public struct StoryGraph: Codable, Hashable, Sendable {
         }
     }
 
-    /// 删除匹配谓词的节点及其全部后代，并把头指针退回最近存活祖先。
+    /// 删除匹配谓词的节点及其后代，将头指针退回最近的存活祖先。
     @discardableResult
     public mutating func pruneSubtree(matching predicate: (PlotNode) -> Bool) -> [PlotNode] {
         var toRemove = Set(

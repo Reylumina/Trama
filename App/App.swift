@@ -55,7 +55,7 @@ struct TramaApp: App {
         WindowGroup {
 #if DEBUG
             if SelfCheck.isRequested {
-                // CI 通过 `-runSelfCheck` 参数启动执行纯逻辑自检，将结果输出至日志后退出。
+                // CI 通过 `-runSelfCheck` 启动纯逻辑自检，结果写入日志后退出。
                 Color.clear
                     .onAppear {
                         let code = SelfCheck.run()

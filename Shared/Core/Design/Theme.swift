@@ -18,7 +18,7 @@ enum Theme {
     /// 强调色淡底：选中胶囊、圆钮、图标印章的底色。
     static let accentSoft = Theme.accent.opacity(Theme.tintedFillOpacity)
 
-    /// 输入框、标签、次级容器。比卡片再深一点，用来区分「可点」和「只读」。
+    /// 输入框、标签与次级容器底色，较卡片略深以区分交互区域与只读内容。
     static let field = Color(uiColor: .tertiarySystemFill)
 
     /// 分隔线用系统值，自动适配深浅色。
@@ -49,12 +49,11 @@ enum Theme {
     /// 内容身份色：书封占位色使用的一套纸色。
     ///
     /// 仅用作书封内容标识色，不用于按钮、开关、状态或页面底色。
-    /// 按「这是哪一类东西」上色。色相拉开、明度有深有浅，深色模式各降一档亮度。
+    /// 按内容类别着色，色相分散，深色模式下降低一档亮度。
     enum Identity {
         /// 12 个色相，彩度拉到能一眼分开（浅色 C*≈60–70），深色各降一档。
         ///
-        /// 系统色在白底上偏灰，一排书封看着像褪了色；这里按色相环铺开，同一明度档，
-        /// 白符号对比度都在 4:1 以上。只给书封和封面类身份用。
+        /// 各色相在同一明度档位展开，白色图标对比度均高于 4:1，仅用于书封标识。
         static let colors: [Color] = [
             dynamic(light: 0xC2352B, dark: 0x8A211A),  // 朱红
             dynamic(light: 0xC96A0B, dark: 0x93490A),  // 橙
@@ -77,8 +76,7 @@ enum Theme {
 
         /// 稳定哈希：FNV-1a 打底，末尾再做一轮 splitmix 收尾。
         ///
-        /// 只做 FNV 时，名字相近的 id 会落进相邻槽位，一排书封经常撞色撞图标。
-        /// 收尾那两步把低位打散，跨版本、跨设备结果一致。
+        /// 单纯 FNV 易使相近 id 落入相邻槽位；splitmix 混淆可打散低位，保持跨设备结果一致。
         static func stableHash(_ seed: String) -> UInt64 {
             var hash: UInt64 = 1_469_598_103_934_665_603
             for scalar in seed.unicodeScalars {
@@ -180,9 +178,7 @@ enum Theme {
 
         /// 列表行的最小内容高度。
         ///
-        /// 行高 = 内容基准高度与系统上下内边距。避免直接指定为 44：系统在 iOS 26 上
-        /// 增加了 22–30pt 内边距，若设为 44 会撑大至 66–74pt，导致列表项垂直占用空间过大。
-        /// 设定为 28 可使带图标徽章的行高维持在 50pt 左右，整行响应且点击热区充足。
+        /// 行高由内容基准高度与系统上下内边距构成。iOS 26 已自带较大内边距，设为 28pt 可保持约 50pt 的总行高。
         static let rowContentHeight: CGFloat = 28
 
         /// 输入条里控件的行内高度：发送/停止圆、续写图标。
@@ -249,9 +245,7 @@ extension View {
 
     /// 任意形状的玻璃表面，用于胶囊类的浮层。
     ///
-    /// `interactive` 启用系统的玻璃触觉交互反馈：iOS 26 下可点击的玻璃材质需声明为
-    /// interactive，否则按下时缺失形变动画与交互反馈。
-    /// 只给真正可点的元素开：输入框、可点的胶囊。
+    /// `interactive` 启用 iOS 26 玻璃按压形变与反馈，仅用于可交互元素（输入框、可点胶囊）。
     func glassSurface<S: Shape>(_ shape: S, interactive: Bool = false) -> some View {
         modifier(GlassShapeModifier(shape: shape, interactive: interactive))
     }
@@ -391,8 +385,7 @@ struct EmptyStateView: View {
     var action: (() -> Void)? = nil
 
     var body: some View {
-        // 系统空态组件（iOS 17 起）：字形层级、字号、间距都由系统给，
-        // 和无障碍字号的行为一致。
+        // 复用系统空态组件，统一字形层级与辅助功能字号表现。
         ContentUnavailableView {
             Label(title, systemImage: symbol)
         } description: {
@@ -409,7 +402,6 @@ struct EmptyStateView: View {
     /// 默认采用次操作按钮样式；当页面仅有单一动作时
     /// 传入 isPrimaryAction 切换为主操作实底样式。
     ///
-    /// 两种按钮样式属于不同类型，无法使用三元运算符统一返回，需按条件分支分别修饰。
     @ViewBuilder
     private func actionButton(title: String, action: @escaping () -> Void) -> some View {
         let base = Button(title, action: action)

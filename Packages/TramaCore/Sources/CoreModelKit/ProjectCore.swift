@@ -16,9 +16,9 @@ public struct Project: Identifiable, Codable, Hashable, Sendable {
     /// 分支（平行稿）归属：同一根的所有分支共享 `branchRootId`。
     public var branchRootId: String
     public var branchOrder: Int
-    /// 非 nil 表示在回收站里。
+    /// 非 nil 表示位于回收站中。
     public var trashedAt: Date?
-    /// 正文字符数（正文懒加载时，书架和字数不依赖解密全文）。
+    /// 正文字符数；懒加载正文时，书架展示和字数统计无需解密全文。
     public var bodyCharacterCount: Int?
     /// 正文 UTF-16 长度（光标、锚点边界用）。
     public var bodyUTF16Length: Int?
@@ -31,7 +31,7 @@ public struct Project: Identifiable, Codable, Hashable, Sendable {
         return trimmed.isEmpty ? Project.untitledTitle : trimmed
     }
 
-    /// 封面身份种子：同一根的分支沿用母本的种子，没有分支归属时用它自己的 id。
+    /// 封面种子：同源分支沿用母本种子，无分支归属时取自身 id。
     public var coverSeed: String { branchRootId.isEmpty ? id : branchRootId }
 
     public init(

@@ -26,7 +26,7 @@ struct RootView: View {
     @State private var libraryVisible = false
     @State private var resetNarrativeAlertVisible = false
 
-    /// 活跃书稿 ID 唯一真相源位于 `store.sessionRegistry.activeProjectID`。
+    /// 当前书稿 ID 以 `store.sessionRegistry.activeProjectID` 为准。
     private var activeProjectID: String? {
         store.sessionRegistry.activeProjectID
     }
@@ -40,7 +40,7 @@ struct RootView: View {
         }
     }
 
-    /// 书稿已选中但会话尚未解码完成。此时不显示空状态，避免切换书稿时产生界面闪烁。
+    /// 书稿已选中但会话尚未解码完成。此时不显示空状态，避免切换书稿时闪烁。
     private var openingBook: Bool {
         activeProject != nil && session == nil
     }
@@ -67,7 +67,7 @@ struct RootView: View {
             selectActiveProject(store.activeProjects.first?.id)
         }
         .onChange(of: scenePhase) { _, phase in
-            // 应用进入后台时立即同步向系统申请后台执行时间，再将挂起的编辑内容落盘。
+            // 应用进入后台时立即向系统申请后台时间，再将未保存的编辑落盘。
             if phase == .background {
                 store.sessionRegistry.beginBackgroundFlush()
             }
@@ -95,7 +95,7 @@ struct RootView: View {
         } message: {
             Text("将丢弃损坏的叙事文件并重新建立空白叙事状态。正文与对话记录不受影响。")
         }
-        // 「正在打开书稿…」只留各 Tab 里的占位（openingPlaceholder），不在此处另加全屏浮层。
+        // 「正在打开书稿…」仅在各 Tab 内显示占位，不另加全屏浮层。
         .themeAnimation(Theme.motionLayout, value: store.feedback.toast)
     }
 
@@ -122,8 +122,8 @@ struct RootView: View {
             }
         }
 
-        // SettingsView 自带 NavigationStack（它内部用 NavigationLink 进二级页），
-        // 这里不能再套一层，否则出现双重导航栏。
+        // SettingsView 自带 NavigationStack（内部通过 NavigationLink 进入二级页），
+        // 此处不再嵌套，避免双重导航栏。
         Tab(AppDestination.settings.rawValue, systemImage: AppDestination.settings.symbol, value: .settings) {
             SettingsView(store: store)
         }
@@ -147,7 +147,7 @@ struct RootView: View {
                 selectActiveProject(nil)
             }
             await store.sessionRegistry.trimCache(keeping: [])
-            // 上次打开的书被删除或放进回收站：落到最近一本，不留空白页。
+            // 上次打开的书已删除或移入回收站时，自动切换到最近一本。
             if let fallback = store.activeProjects.first {
                 selectActiveProject(fallback.id)
             }
@@ -173,7 +173,7 @@ struct RootView: View {
                 onOpen: { project in
                     selectActiveProject(project.id)
                     libraryVisible = false
-                    // 从书架打开书稿时，默认导航至「创作」页。
+                    // 从书架打开书稿时，默认进入「创作」页。
                     destination = .compose
                 },
                 onOpenSettings: {
@@ -183,8 +183,8 @@ struct RootView: View {
                 onResetProject: { store.resetBookState($0) }
             )
         }
-        // sheet 会盖住根视图的 toast：书架里的重命名、移入回收站等结果
-        // 要在这一层显示，包括 push 出来的回收站页。
+        // sheet 会遮挡根视图的 toast，书架及子页（如回收站）的操作提示
+        // 需在此层显示。
         .sheetToast()
     }
 
@@ -219,7 +219,7 @@ struct RootView: View {
         }
     }
 
-    /// 没有工具栏的 Tab（宇宙页）用的重载。
+    /// 无工具栏的 Tab（宇宙页）使用的重载。
     private func tabStack<Content: View>(
         _ title: String,
         @ViewBuilder content: () -> Content
@@ -316,7 +316,7 @@ struct RootView: View {
         }
     }
 
-    /// 选中书稿后、会话解码完成前的占位展示：显示加载状态，避免出现空状态闪烁。
+    /// 书稿已选中但会话尚未解码完成时的加载占位，避免空状态闪烁。
     private var openingPlaceholder: some View {
         VStack(spacing: Theme.Spacing.s) {
             ProgressView()
@@ -335,13 +335,12 @@ struct RootView: View {
             Button {
                 libraryVisible = true
             } label: {
-                // 工具栏仅放置「返回书架」操作。书名已显示于 navigationTitle，
-                // 无需在导航栏重复展示。
+                // 工具栏仅放置「返回书架」按钮，书名已在 navigationTitle 中显示。
                 Label("书架", systemImage: "books.vertical")
                     .font(Font.subheadline)
             }
         }
-        // 不在右上角放「正在保存」转圈：自动保存保持无感，避免与页面内状态行重复。
+        // 自动保存不显示右上角转圈，避免与页面内状态行重复。
     }
 
 }

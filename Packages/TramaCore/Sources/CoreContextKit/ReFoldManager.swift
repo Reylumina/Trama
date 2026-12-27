@@ -58,7 +58,7 @@ public struct ReFoldBoundary: Codable, Hashable, Sendable {
         )
     }
 
-    /// 历史消息被删改、撤回或重插后，清理从受影响轮次起的折叠边界与存根，防止错位覆盖后续短消息。
+    /// 删改、撤回或重插历史消息后，清理受影响轮次及之后的折叠边界与存根，避免错位覆盖后续消息。
     public mutating func invalidate(fromTurnIndex turnIndex: Int) {
         if turnIndex <= 0 {
             boundaryTurnIndex = 0
@@ -74,12 +74,12 @@ public struct ReFoldBoundary: Codable, Hashable, Sendable {
     }
 }
 
-/// 确定性对话流可逆折叠器（Trama 与 Muse 共用单一实现）。
+/// 对话流可逆折叠器，Trama 与 Muse 共用。
 public enum ReFoldManager {
 
     /// 活跃历史窗口统一上限（token）。
     public static let maxHistoryHorizonTokens = 64_000
-    /// 折叠滞回低水位比例：触发折叠后推进到窗口的 65% 以下，避免满窗附近每轮击穿 Tier 1 KV Cache。
+    /// 折叠低水位比例：触发折叠后将窗口压至 65% 以下，减少满窗附近的缓存失效。
     public static let hysteresisLowWaterRatio = 0.65
 
     public static func adaptiveHorizonTokens(
@@ -136,11 +136,11 @@ public enum ReFoldManager {
             }
         }
 
-        // 确保滑窗边界不会落在 orphan tool 结果中间，避免破坏 assistant(toolCalls) -> tool 配对。
+        // 避免滑窗边界切在孤立 tool 结果处，保持 assistant(toolCalls) -> tool 配对完整。
         while boundaryIdx > 0 && boundaryIdx < working.count && working[boundaryIdx].role == .tool {
             boundaryIdx += 1
         }
-        // 尽量跳过边界首位的孤立 assistant/tool，使活跃窗口从完整 user 轮次开始并保留至少一条消息。
+        // 跳过边界首位的孤立 assistant/tool，让活跃窗口从完整 user 轮次开始，至少保留一条消息。
         while boundaryIdx > 0,
               boundaryIdx + 1 < working.count,
               working[boundaryIdx].role == .assistant || working[boundaryIdx].role == .tool {

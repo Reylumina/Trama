@@ -3,7 +3,7 @@ import Foundation
 /// 当前激活叙事视角的认知盲区过滤器。
 ///
 /// 统一判断任意文本、世界事实与角色认知是否会越过 POV 角色的已知边界，
-/// 供预检、查询锥与按需读取工具共用，避免盲区泄密逻辑分叉。
+/// 供预检、查询锥与按需读取工具共用，统一盲区过滤规则。
 public struct POVBlindSpotFilter: Equatable, Sendable {
     public let povCharacterID: String?
     public let blindSpots: [EpistemicBelief]

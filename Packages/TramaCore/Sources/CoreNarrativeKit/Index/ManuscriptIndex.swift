@@ -205,7 +205,7 @@ public enum ManuscriptIndex {
         public var cachedPageCount: Int { cachedPages.count }
 
         /// 返回 `true` 表示该页内容、偏移或专名词典发生变更并已重算；返回 `false` 表示命中缓存跳过重分词。
-        /// 正文未变而仅 `domainTerms` 变更时，复用已分词的 `windows` 与 `windowBodyTokens`，仅重扫轻量专名字段，避免全书重分词雪崩。
+        /// 若正文未变、仅 `domainTerms` 变化，则复用已分词的 `windows` 与 `windowBodyTokens`，只重扫专名字段。
         @discardableResult
         public mutating func updatePage(
             index: Int,
@@ -501,7 +501,7 @@ public enum ManuscriptIndex {
         }
     }
 
-    /// 从完整正文中扣除已被 `activeWindowText` 覆盖的末尾部分，并遵循 `causalLimit` 截断未来剧情，使用 BM25F 检索最相关的早期句窗。
+    /// 从正文中扣除 `activeWindowText` 覆盖的末尾部分，并按 `causalLimit` 截断后续内容，再用 BM25F 检索相关的早期句窗。
     public static func recallHistoricalExcerpts(
         fullManuscript: String,
         activeWindowText: String,
