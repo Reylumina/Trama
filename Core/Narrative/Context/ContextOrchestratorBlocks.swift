@@ -37,6 +37,9 @@ private struct ExcerptRecallLimits {
 
 extension ContextOrchestrator {
 
+    /// 词法预检块首部的状态时序规则：早期细节回忆不得覆盖当前在场事实与关键事件。
+    static let lexicalPrefetchPrecedenceRule = "以下早期片段与锚点仅作细节回忆；若与当前在场事实、关键事件或正文状态冲突，一律以当前最新状态为准。"
+
     static func buildFrozenSystemPrefix(
         globalPreset: String,
         aiFlavorRules: String,
@@ -177,9 +180,7 @@ extension ContextOrchestrator {
             enableTools: request.enableTools
         )
         guard !lines.isEmpty else { return (nil, false) }
-        // 明确状态时序优先级：早期细节回忆不得覆盖当前在场事实与关键事件（抗状态漂移）。
-        let precedenceRule = "以下早期片段与锚点仅作细节回忆；若与当前在场事实、关键事件或正文状态冲突，一律以当前最新状态为准。"
-        return (([precedenceRule] + lines).joined(separator: "\n"), !request.enableTools)
+        return (([lexicalPrefetchPrecedenceRule] + lines).joined(separator: "\n"), !request.enableTools)
     }
 
     private static func recallFilteredExcerpts(

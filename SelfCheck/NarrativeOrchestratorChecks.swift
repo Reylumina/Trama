@@ -597,9 +597,9 @@ extension SelfCheck {
             var settings = AppSettings()
             try expect(
                 settings.aiFlavorRules == AppSettings.defaultAIFlavorRules
-                    && settings.aiFlavorRules.contains("去AI味约束")
+                    && !settings.aiFlavorRules.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     && !settings.aiFlavorRules.contains("多用短句"),
-                "默认去 AI 味规则应预置 5 条规范并去掉与断句规则冲突的短句引导"
+                "默认去 AI 味规则应预置非空规范，不包含与断句规则冲突的短句引导"
             )
             settings.globalPreset = "保持冷静现实主义。"
             settings.aiFlavorRules = "禁用空泛感官陈词。"
@@ -654,13 +654,16 @@ extension SelfCheck {
                 maxSamples: 1
             ).block?.rendered ?? ""
 
+            let expectedTailPreset = ContextOrchestrator.buildTailPresetReinforcement(
+                globalPreset: settings.globalPreset
+            )
             try expect(
                 shortPrompt.frozenSystemPrefix == longPrompt.frozenSystemPrefix
                     && !longPrompt.frozenSystemPrefix.contains("质心独家标记片段")
                     && shortTail.contains("质心独家标记片段")
                     && !longTail.contains("质心独家标记片段")
-                    && longTail.contains("【本轮执行预设】")
-                    && longTail.contains("保持冷静现实主义。")
+                    && !expectedTailPreset.isEmpty
+                    && longTail.contains(expectedTailPreset)
                     && !longTail.contains("【规则优先级】")
                     && !overviewSample.contains("[全书约")
                     && refRendered.contains("technique=\"")

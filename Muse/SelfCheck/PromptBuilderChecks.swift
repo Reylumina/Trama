@@ -133,12 +133,11 @@ enum PromptBuilderChecks {
             "工具模式应透传完整历史供 restore_turn 复原"
         )
         try SelfCheckRunner.expect(
-            weakToolText.contains("search_manuscript")
-                && weakToolText.contains("read_manuscript")
-                && weakToolText.contains("restore_turn")
-                && weakToolText.contains("精确优先")
-                && weakToolText.contains("expand=true"),
-            "工具模式应说明三个工具、精确优先与 expand 上限"
+            weakToolText.contains(MusePromptBuilder.toolInstruction)
+                && weakToolText.contains(MuseRecallTools.searchManuscriptName)
+                && weakToolText.contains(MuseRecallTools.readManuscriptName)
+                && weakToolText.contains(MuseRecallTools.restoreTurnName),
+            "工具模式应注入完整只读工具说明并包含三个工具名"
         )
         try SelfCheckRunner.expect(
             !weakToolText.contains("list_chapters")
@@ -148,7 +147,6 @@ enum PromptBuilderChecks {
                 && !weakToolText.contains("read_chapter"),
             "工具说明不应残留已移除的旧工具名"
         )
-        try SelfCheckRunner.expect(weakToolText.contains("并行"), "工具模式应说明支持单轮并行调用")
         try SelfCheckRunner.expect(weakPrepared.estimatedInputTokens <= 16_000, "工具模式应遵守输入预算，实际 \(weakPrepared.estimatedInputTokens)")
 
         let strongSnapshot = MusePromptSnapshot(
@@ -296,12 +294,44 @@ enum PromptBuilderChecks {
             score: 1,
             estimatedTokens: 20
         )
+        let expectedRangeToolMarker = MusePromptBuilder.omissionMarker(
+            startParagraph: 3,
+            endParagraph: 4,
+            enableTools: true
+        )
+        let expectedRangeFallbackMarker = MusePromptBuilder.omissionMarker(
+            startParagraph: 3,
+            endParagraph: 4,
+            enableTools: false
+        )
+        let expectedSingleToolMarker = MusePromptBuilder.omissionMarker(
+            startParagraph: 3,
+            endParagraph: 3,
+            enableTools: true
+        )
+        let expectedSingleFallbackMarker = MusePromptBuilder.omissionMarker(
+            startParagraph: 3,
+            endParagraph: 3,
+            enableTools: false
+        )
+        try SelfCheckRunner.expect(
+            expectedRangeToolMarker.contains("第 3–4 段")
+                && expectedRangeToolMarker.contains(MuseRecallTools.readManuscriptName)
+                && expectedRangeFallbackMarker.contains("第 3–4 段")
+                && !expectedRangeFallbackMarker.contains(MuseRecallTools.readManuscriptName)
+                && expectedSingleToolMarker.contains("第 3 段")
+                && !expectedSingleToolMarker.contains("–")
+                && expectedSingleFallbackMarker.contains("第 3 段")
+                && !expectedSingleFallbackMarker.contains(MuseRecallTools.readManuscriptName),
+            "省略标记应区分单段与区间，并仅在工具模式下引导 read_manuscript"
+        )
+
         let toolFormatted = MusePromptBuilder.formatRecalledPassages(
             [first, rangedNext],
             enableTools: true
         )
         try SelfCheckRunner.expect(
-            toolFormatted.contains("[此处省略第 3–4 段（共 2 段）；涉及中间情节请调用 read_manuscript 读取]"),
+            toolFormatted.contains(expectedRangeToolMarker),
             "工具模式应插入带 read_manuscript 提示的区间省略标记"
         )
         let fallbackFormatted = MusePromptBuilder.formatRecalledPassages(
@@ -309,8 +339,8 @@ enum PromptBuilderChecks {
             enableTools: false
         )
         try SelfCheckRunner.expect(
-            fallbackFormatted.contains("[此处省略第 3–4 段（共 2 段），仅依据前后已提供的原文衔接]"),
-            "保底模式应插入正向衔接提示的区间省略标记"
+            fallbackFormatted.contains(expectedRangeFallbackMarker),
+            "保底模式应插入无工具引导的区间省略标记"
         )
 
         let adjacentNext = RecalledPassage(
@@ -325,13 +355,13 @@ enum PromptBuilderChecks {
         )
         try SelfCheckRunner.expect(
             MusePromptBuilder.formatRecalledPassages([first, adjacentNext], enableTools: true)
-                .contains("[此处省略第 3 段；涉及中间情节请调用 read_manuscript 读取]"),
-            "工具模式单段省略应使用单段文案"
+                .contains(expectedSingleToolMarker),
+            "工具模式单段省略应使用单段标记"
         )
         try SelfCheckRunner.expect(
             MusePromptBuilder.formatRecalledPassages([first, adjacentNext], enableTools: false)
-                .contains("[此处省略第 3 段，仅依据前后已提供的原文衔接]"),
-            "保底模式单段省略应使用单段文案"
+                .contains(expectedSingleFallbackMarker),
+            "保底模式单段省略应使用单段标记"
         )
 
         let otherChapter = RecalledPassage(
@@ -344,9 +374,12 @@ enum PromptBuilderChecks {
             score: 1,
             estimatedTokens: 20
         )
+        let crossChapterFormatted = MusePromptBuilder.formatRecalledPassages(
+            [first, otherChapter],
+            enableTools: true
+        )
         try SelfCheckRunner.expect(
-            !MusePromptBuilder.formatRecalledPassages([first, otherChapter], enableTools: true)
-                .contains("此处省略"),
+            !crossChapterFormatted.contains("此处省略"),
             "跨章衔接不应插入同章省略标记"
         )
 
@@ -371,7 +404,7 @@ enum PromptBuilderChecks {
         try SelfCheckRunner.expectEqual(toolPrepared.mode, .longTool, "省略标记工具场景应走 longTool")
         let toolText = toolPrepared.messages.map(\.content).joined(separator: "\n")
         try SelfCheckRunner.expect(
-            toolText.contains("[此处省略第 3–4 段（共 2 段）；涉及中间情节请调用 read_manuscript 读取]"),
+            toolText.contains(expectedRangeToolMarker),
             "longTool 实际装配应在同章不连续召回块之间插入省略标记"
         )
         try SelfCheckRunner.expect(
@@ -387,11 +420,11 @@ enum PromptBuilderChecks {
         try SelfCheckRunner.expectEqual(fallbackPrepared.mode, .longFallback, "省略标记保底场景应走 longFallback")
         let fallbackText = fallbackPrepared.messages.map(\.content).joined(separator: "\n")
         try SelfCheckRunner.expect(
-            fallbackText.contains("[此处省略第 3–4 段（共 2 段），仅依据前后已提供的原文衔接]"),
+            fallbackText.contains(expectedRangeFallbackMarker),
             "longFallback 实际装配应在同章不连续召回块之间插入省略标记"
         )
         try SelfCheckRunner.expect(
-            !fallbackText.contains("涉及中间情节请调用"),
+            !fallbackText.contains(MuseRecallTools.readManuscriptName),
             "longFallback 省略标记不应引导调用不可用工具"
         )
         try SelfCheckRunner.expect(

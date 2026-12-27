@@ -1,10 +1,7 @@
 import CoreTextKit
 import CoreContextKit
-import CoreTextKit
 import CoreModelKit
-import CoreTextKit
 import Foundation
-import CoreTextKit
 import CoreRecallKit
 
 /// 灵感提示词的静态前缀、改写模板、召回段落格式化与消息规范化辅助方法。
@@ -155,7 +152,7 @@ extension MusePromptBuilder {
         return blocks.joined(separator: "\n\n")
     }
 
-    private static func omissionMarker(
+    static func omissionMarker(
         startParagraph: Int,
         endParagraph: Int,
         enableTools: Bool

@@ -178,7 +178,7 @@ extension SelfCheck {
             let customSkill = Skill(
                 id: "custom_skill",
                 name: "自定义技能",
-                content: "不输出没有帮助的固定流程或工作清单"
+                content: PromptLibrary.freeWritingAgentBase
             )
             let customFrozen = ContextOrchestrator.buildFrozenSystemPrefix(
                 globalPreset: settings.globalPreset,
@@ -188,9 +188,9 @@ extension SelfCheck {
                 preservedStyle: StyleDistillation()
             )
             try expect(
-                !frozen.contains("不输出没有帮助的固定流程或工作清单")
-                    && frozen.contains("若全局预设规定了格式或流程，以全局预设为准")
-                    && customFrozen.contains("不输出没有帮助的固定流程或工作清单"),
+                !frozen.contains(PromptLibrary.freeWritingAgentBase)
+                    && frozen.contains(PromptLibrary.freeWritingAgentBaseWithGlobalPreset)
+                    && customFrozen.contains(PromptLibrary.freeWritingAgentBase),
                 "全局预设应消解内置技能冲突，并逐字保留其他技能"
             )
 
@@ -198,7 +198,13 @@ extension SelfCheck {
             var tailSettings = AppSettings()
             tailSettings.globalPreset = "保持冷峻。"
             tailSettings.reinforceStyleAtTail = true
-            let expectedAnchor = "【本轮执行预设】\n保持冷峻。"
+            let expectedAnchor = ContextOrchestrator.buildTailPresetReinforcement(
+                globalPreset: tailSettings.globalPreset
+            )
+            try expect(
+                !expectedAnchor.isEmpty && expectedAnchor.contains(tailSettings.globalPreset),
+                "短全局预设应生成包含预设原文的尾部锚定块"
+            )
             let anchored = ContextOrchestrator.compose(
                 workspace: workspace,
                 manuscript: "夜雨敲窗，林昭坐在灯下。",
@@ -237,7 +243,7 @@ extension SelfCheck {
                 .joined(separator: "\n")
             let tooLong = String(repeating: "长", count: ContextOrchestrator.maxTailPresetReinforcementChars + 1)
             try expect(
-                !unanchoredTail.contains("【本轮执行预设】")
+                !unanchoredTail.contains(expectedAnchor)
                     && unanchored.ephemeralTailInstruction == nil
                     && !unanchored.didInjectTailPresetAnchor
                     && ContextOrchestrator.buildTailPresetReinforcement(
@@ -263,7 +269,7 @@ extension SelfCheck {
                 .map(\.content)
                 .joined(separator: "\n")
             try expect(
-                !outOfBandTail.contains("【本轮执行预设】")
+                !outOfBandTail.contains(expectedAnchor)
                     && outOfBand.ephemeralTailInstruction == expectedAnchor
                     && outOfBand.didInjectTailPresetAnchor,
                 "out-of-band 模式不得在 Tier 2 重复发送尾部预设，只写入 ephemeralTailInstruction"
@@ -287,7 +293,7 @@ extension SelfCheck {
             let rewriteSystem = rewriteMessages.first(where: { $0.role == .system })?.content ?? ""
             try expect(
                 rewriteSystem.contains("REWRITE_GLOBAL_PRESET")
-                    && rewriteSystem.contains("若全局预设规定了格式或流程，以全局预设为准")
+                    && rewriteSystem.contains(PromptLibrary.freeWritingAgentBaseWithGlobalPreset)
                     && !rewriteSystem.contains("DISABLED_SKILL"),
                 "改写提示词应注入全局预设与启用技能，并排除禁用技能"
             )

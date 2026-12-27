@@ -535,7 +535,7 @@ extension SelfCheck {
             )
             let prefetchJoined = composedWithPrefetch.messages.map(\.content).joined(separator: "\n")
             try expect(
-                prefetchJoined.contains("一律以当前最新状态为准"),
+                prefetchJoined.contains(ContextOrchestrator.lexicalPrefetchPrecedenceRule),
                 "词法预检片段应附带状态时序优先级规则以防状态漂移"
             )
             return "场景门控伏笔 + 一跳关系召回 + 预检时序规则 ok"
