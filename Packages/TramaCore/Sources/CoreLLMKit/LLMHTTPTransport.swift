@@ -8,7 +8,7 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// 跨平台 HTTP 执行器协议：使 `LLMHTTPTransport` 与 `LLMTransportClient` 彻底脱离 `URLSession.AsyncBytes` 并可直接注入 mock 单测。
+/// 跨平台 HTTP 执行器协议，隔离底层网络实现并支持注入测试桩。
 public protocol LLMHTTPExecutor: Sendable {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)
     func bytes(

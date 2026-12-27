@@ -14,9 +14,8 @@ struct WindowedEditorState {
 
 /// 单书正文分页、尾部窗口编辑、章节索引与尾追加的组合文档对象。
 ///
-/// 替代旧 `WindowedManuscriptSession` 大协议 Mixin，将 18 项分散状态收口为单一所有权边界；
-/// 处于尾部窗口模式时，`appendToManuscript` 与窗口内 `undoLastBodyAppend` 直接在窗口上原地修改，
-/// 不再触发 `collapseEditorWindow()` 强制坍缩。
+/// 处于尾部窗口模式时，`appendToManuscript` 与窗口内 `undoLastBodyAppend` 直接在尾部窗口原地修改，
+/// 保持分页窗口不坍缩。
 @MainActor
 @Observable
 final class ManuscriptDocument {

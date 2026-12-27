@@ -5,9 +5,8 @@ import Foundation
 
 /// 单项目持久化与叙事同步运行时（`actor`）。
 ///
-/// 统一取代旧的 `NarrativeProjectRegistry`（`NSRecursiveLock` + `@unchecked Sendable`）
-/// 与 `NarrativeSyncGate`：按 `projectID` 串行化异步磁盘 I/O、防抖任务与叙事提交闸门，
-/// 并管理单调递增的提交代次与写入令牌。
+/// 按 `projectID` 串行化异步磁盘 I/O、防抖任务与叙事提交闸门，
+/// 并维护单调递增的提交代次与写入令牌。
 actor ProjectPersistenceRuntime {
 
     private struct Waiter {

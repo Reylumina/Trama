@@ -16,14 +16,26 @@ enum SelfCheck {
         let message: String
     }
 
-    private static let filterPrefix: String? = {
-        ProcessInfo.processInfo.arguments
-            .first(where: { $0.hasPrefix("-only=") })
-            .map { String($0.dropFirst(6)) }
+    private static let filterPrefixes: [String] = {
+        guard let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("-only=") }) else {
+            return []
+        }
+        return arg.dropFirst(6)
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
     }()
+
+    private static let listOnly: Bool = ProcessInfo.processInfo.arguments.contains("-list")
+
+    private static func matchesFilter(_ name: String) -> Bool {
+        guard !filterPrefixes.isEmpty else { return true }
+        return filterPrefixes.contains { name.hasPrefix($0) }
+    }
 
     private struct RunReport {
         var lines: [String] = []
+        var failures: [String] = []
         var passedCount = 0
         var failureCount = 0
         var executedCount: Int { passedCount + failureCount }
@@ -35,7 +47,9 @@ enum SelfCheck {
 
         mutating func recordFailure(_ name: String, message: String, elapsedMs: Int) {
             failureCount += 1
-            lines.append("FAIL  \(name)  [\(elapsedMs)ms]  \(message)")
+            let entry = "FAIL  \(name)  [\(elapsedMs)ms]  \(message)"
+            lines.append(entry)
+            failures.append(entry)
         }
     }
 
@@ -48,7 +62,12 @@ enum SelfCheck {
 
     @MainActor
     static func check(_ name: String, _ body: () throws -> String) {
-        if let prefix = filterPrefix, !name.hasPrefix(prefix) { return }
+        guard matchesFilter(name) else { return }
+        if listOnly {
+            activeReport.passedCount += 1
+            activeReport.lines.append("CASE  \(name)")
+            return
+        }
         let started = Date()
         do {
             let detail = try body()
@@ -91,7 +110,12 @@ enum SelfCheck {
         _ name: String,
         _ body: @escaping @MainActor () async throws -> String
     ) {
-        if let prefix = filterPrefix, !name.hasPrefix(prefix) { return }
+        guard matchesFilter(name) else { return }
+        if listOnly {
+            activeReport.passedCount += 1
+            activeReport.lines.append("CASE  \(name)")
+            return
+        }
         let started = Date()
         let box = AsyncOutcomeBox()
         Task { @MainActor in
@@ -134,7 +158,7 @@ enum SelfCheck {
 
         let totalElapsedMs = Int(Date().timeIntervalSince(started) * 1000)
         if activeReport.executedCount == 0 {
-            let filterLabel = filterPrefix ?? "<none>"
+            let filterLabel = filterPrefixes.isEmpty ? "<none>" : filterPrefixes.joined(separator: ",")
             activeReport.recordFailure(
                 "runner.selection",
                 message: "未匹配到任何自检用例（-only=\(filterLabel)）",
@@ -143,6 +167,10 @@ enum SelfCheck {
         }
 
         let failureCount = activeReport.failureCount
+        if !activeReport.failures.isEmpty {
+            activeReport.lines.append("--- FAILURES (\(failureCount)) ---")
+            activeReport.lines.append(contentsOf: activeReport.failures)
+        }
         activeReport.lines.append(
             "SUMMARY  passed=\(activeReport.passedCount)  failed=\(failureCount)  elapsed=\(totalElapsedMs)ms"
         )

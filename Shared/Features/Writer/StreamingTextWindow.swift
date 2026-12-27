@@ -13,7 +13,7 @@ struct StreamingTextWindow {
         self.trimStep = max(1, trimStep)
     }
 
-    /// 返回要渲染的切片（零整窗 String 拷贝），以及是否发生了窗口重置与是否需要前置省略号。
+    /// 返回要渲染的切片（`Substring`），以及是否发生窗口重置与是否需要前置省略号。
     mutating func renderedSlice(
         _ fullText: String,
         characterCount: Int? = nil
@@ -41,7 +41,7 @@ struct StreamingTextWindow {
         return (fullText[start...], true, false)
     }
 
-    /// 兼容旧调用的 `String` 返回版本。
+    /// 返回完整 `String` 的便捷重载。
     mutating func rendered(
         _ fullText: String,
         characterCount: Int? = nil

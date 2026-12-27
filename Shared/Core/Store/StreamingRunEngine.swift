@@ -11,10 +11,9 @@ struct StreamRoundOutcome {
     let finishReason: String?
 }
 
-/// 挂在 `ProjectSession` 上的组合式流式执行引擎。
+/// 挂在 `ProjectSession` 上的流式执行引擎。
 ///
-/// 替代旧 `WriterStreamingHost` 大协议 Mixin：全部缓冲、节流任务与后台租约均为 `private` / `private(set)`，
-/// 生命周期归属单本书的会话而非视图控制器，消除跨 Tab 切书造成的孤儿流式。
+/// 全部缓冲、节流任务与后台租约均为内部私有状态，生命周期归属单书会话而非视图层。
 @MainActor
 @Observable
 final class StreamingRunEngine {

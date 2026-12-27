@@ -138,7 +138,7 @@ extension SelfCheck {
             return "语料开关隔离 + 导入正文重置锚点与阅读键 ok"
         }
 
-        // 验证非 BMP 代理对真实页起点切片无偏移漂移（文风检查已迁至 CoreNarrativeSyncTests）。
+        // 验证非 BMP 代理对真实页起点切片无偏移漂移。
         check("narrative.phase3Offsets") {
             let pages = [
                 "第零页甲乙丙丁戊己庚", // len 10

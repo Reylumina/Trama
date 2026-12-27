@@ -1,5 +1,5 @@
 name: Release Unsigned IPA
-run-name: "Release IPA (${{ inputs.target }}) #${{ github.run_number }}"
+run-name: "Release IPA (${{ inputs.target }}${{ inputs.release_tag && format(' -> {0}', inputs.release_tag) || '' }}) #${{ github.run_number }}"
 
 on:
   workflow_dispatch:
@@ -7,15 +7,20 @@ on:
       target:
         description: App target to package
         required: true
-        default: trama
+        default: all
         type: choice
         options:
+          - all
           - trama
           - muse
-          - all
+      release_tag:
+        description: Optional existing GitHub Release tag to update with built IPAs (e.g. v0.5.5)
+        required: false
+        default: ""
+        type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.target }}
@@ -108,3 +113,30 @@ jobs:
           path: ${{ runner.temp }}/DerivedData/Logs/Build
           if-no-files-found: ignore
           retention-days: 7
+
+  publish-release:
+    name: Update Release (${{ inputs.release_tag }})
+    needs: [plan, archive]
+    if: ${{ inputs.release_tag != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download built IPAs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: '*-unsigned-ipa'
+          merge-multiple: true
+          path: dist
+
+      - name: Upload IPAs to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          ls -lh dist/*.ipa
+          gh release upload "$TAG" dist/*.ipa --clobber --repo "${{ github.repository }}"
+          echo "Updated release \`$TAG\` with:" >> "$GITHUB_STEP_SUMMARY"
+          for f in dist/*.ipa; do
+            echo "- \`$(basename "$f")\`" >> "$GITHUB_STEP_SUMMARY"
+          done

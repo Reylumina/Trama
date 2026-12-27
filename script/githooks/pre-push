@@ -1,9 +1,9 @@
 #!/bin/sh
 set -eu
 
-# 按待推送改动范围智能选择本地门禁；设置 TRAMA_FULL_CHECK=1 可强制全量校验。
+# 按待推送改动范围智能选择双端本地门禁；设置 TRAMA_FULL_CHECK=1 可强制双端全量校验。
 if [ "${TRAMA_FULL_CHECK:-0}" = "1" ]; then
-  exec task check:all
+  exec task check:both
 fi
 
 UPSTREAM=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)
@@ -17,45 +17,99 @@ if [ -z "$CHANGED" ]; then
   exit 0
 fi
 
-HAS_SWIFT=0
-HAS_CORE=0
+HAS_TRAMA_SWIFT=0
+HAS_MUSE_SWIFT=0
+HAS_SHARED_SWIFT=0
 HAS_PACKAGE=0
+HAS_TRAMA_CORE=0
+HAS_MUSE_CORE=0
 HAS_SCRIPTS=0
 
 while IFS= read -r path; do
   case "$path" in
-    *.swift)
-      HAS_SWIFT=1
-      case "$path" in
-        Packages/TramaCore/*) HAS_PACKAGE=1 ;;
-        Core/*|SelfCheck/*|Shared/Core/Archive/*|Shared/Core/LLM/*|Shared/Core/Store/*) HAS_CORE=1 ;;
-      esac
-      ;;
     script/*)
       HAS_SCRIPTS=1
+      ;;
+    *.swift)
+      case "$path" in
+        Packages/TramaCore/*)
+          HAS_PACKAGE=1
+          ;;
+        Shared/Core/*)
+          HAS_SHARED_SWIFT=1
+          HAS_TRAMA_CORE=1
+          HAS_MUSE_CORE=1
+          ;;
+        Shared/*)
+          HAS_SHARED_SWIFT=1
+          ;;
+        Muse/Core/*|Muse/SelfCheck/*)
+          HAS_MUSE_SWIFT=1
+          HAS_MUSE_CORE=1
+          ;;
+        Muse/*)
+          HAS_MUSE_SWIFT=1
+          ;;
+        Core/*|SelfCheck/*)
+          HAS_TRAMA_SWIFT=1
+          HAS_TRAMA_CORE=1
+          ;;
+        *)
+          HAS_TRAMA_SWIFT=1
+          ;;
+      esac
       ;;
   esac
 done <<EOF
 $CHANGED
 EOF
 
-if [ "$HAS_SWIFT" = "0" ] && [ "$HAS_SCRIPTS" = "0" ]; then
-  echo "[pre-push] 仅非代码变更，执行表述严格检查..."
-  exec uv run python script/prose_check.py --strict .
+CHECK_TRAMA=0
+CHECK_MUSE=0
+if [ "$HAS_SCRIPTS" = "1" ] || [ "$HAS_SHARED_SWIFT" = "1" ] || [ "$HAS_PACKAGE" = "1" ]; then
+  CHECK_TRAMA=1
+  CHECK_MUSE=1
+else
+  [ "$HAS_TRAMA_SWIFT" = "1" ] && CHECK_TRAMA=1
+  [ "$HAS_MUSE_SWIFT" = "1" ] && CHECK_MUSE=1
 fi
 
-uv run python script/swift_check.py .
-uv run python script/design_check.py .
-uv run python script/prose_check.py --strict .
+if [ "$CHECK_TRAMA" = "0" ] && [ "$CHECK_MUSE" = "0" ]; then
+  echo "[pre-push] 仅非代码变更，执行双端表述严格检查..."
+  uv run python script/prose_check.py --strict .
+  exec uv run python script/prose_check.py --strict Muse
+fi
 
-if [ "$HAS_CORE" = "1" ] || [ "$HAS_SCRIPTS" = "1" ]; then
-  echo "[pre-push] 检测到核心/自检/脚本变更，执行语法解析 + 核心单测 + 非 UI 类型检查..."
-  task swift-parse
-  exec task typecheck
+if [ "$CHECK_TRAMA" = "1" ]; then
+  uv run python script/swift_check.py .
+  uv run python script/design_check.py .
+  uv run python script/prose_check.py --strict .
+fi
+
+if [ "$CHECK_MUSE" = "1" ]; then
+  uv run python script/swift_check.py Muse
+  uv run python script/design_check.py Muse
+  uv run python script/prose_check.py --strict Muse
+fi
+
+if [ "$HAS_SCRIPTS" = "1" ] || ([ "$HAS_TRAMA_CORE" = "1" ] && [ "$HAS_MUSE_CORE" = "1" ]); then
+  echo "[pre-push] 检测到共享核心/脚本变更，执行双端语法解析、核心单测与非 UI 类型检查..."
+  uv run python script/wsl_typecheck.py parse .
+  uv run python script/wsl_typecheck.py parse Muse
+  exec uv run python script/wsl_typecheck.py all
+elif [ "$HAS_TRAMA_CORE" = "1" ]; then
+  echo "[pre-push] 检测到 Trama 核心/自检变更，执行 Trama 语法解析、核心单测与非 UI 类型检查..."
+  uv run python script/wsl_typecheck.py parse .
+  exec uv run python script/wsl_typecheck.py trama
+elif [ "$HAS_MUSE_CORE" = "1" ]; then
+  echo "[pre-push] 检测到 Muse 核心/自检变更，执行 Muse 语法解析、核心单测与非 UI 类型检查..."
+  uv run python script/wsl_typecheck.py parse Muse
+  exec uv run python script/wsl_typecheck.py muse
 elif [ "$HAS_PACKAGE" = "1" ]; then
   echo "[pre-push] 检测到 TramaCore 变更，执行核心包单测..."
-  exec task test:core
+  exec uv run python script/wsl_typecheck.py packages
 else
-  echo "[pre-push] 仅 UI 层变更，执行全量语法解析..."
-  exec task swift-parse
+  echo "[pre-push] 仅 UI 层变更，执行受影响端语法解析..."
+  [ "$CHECK_TRAMA" = "1" ] && uv run python script/wsl_typecheck.py parse .
+  [ "$CHECK_MUSE" = "1" ] && uv run python script/wsl_typecheck.py parse Muse
 fi

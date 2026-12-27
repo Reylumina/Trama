@@ -1,14 +1,15 @@
 name: CI
-run-name: "CI (${{ inputs.target || 'trama' }} · ${{ inputs.scope || 'full' }}) #${{ github.run_number }}"
+run-name: "CI (${{ inputs.target || 'auto' }} · ${{ inputs.scope || 'full' }}) #${{ github.run_number }}"
 
 on:
   workflow_dispatch:
     inputs:
       target:
-        description: Target app
+        description: Target app (auto detects changed paths)
         type: choice
-        default: trama
+        default: auto
         options:
+          - auto
           - trama
           - muse
           - all
@@ -21,7 +22,7 @@ on:
           - fast
           - ios-only
       selfcheck_only:
-        description: Optional SelfCheck prefix filter (e.g. archive. or narrative.)
+        description: Optional SelfCheck prefix filter (comma-separated, e.g. archive.,session.)
         type: string
         required: false
         default: ""
@@ -34,22 +35,83 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  static-checks:
-    name: Static Checks (Linux)
+  plan:
+    name: Plan & Static Checks (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      target: ${{ steps.plan.outputs.target }}
+      run_packages: ${{ steps.plan.outputs.run_packages }}
+      run_ios: ${{ steps.plan.outputs.run_ios }}
       matrix: ${{ steps.plan.outputs.matrix }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
-      - name: Resolve iOS SelfCheck targets
+      - name: Resolve targets & scope
         id: plan
         run: |
-          TARGET="${{ inputs.target || 'trama' }}"
-          case "$TARGET" in
+          set -euo pipefail
+          REQ_TARGET="${{ inputs.target || 'auto' }}"
+          REQ_SCOPE="${{ inputs.scope || 'full' }}"
+
+          RESOLVED="$REQ_TARGET"
+          RUN_PACKAGES="true"
+          RUN_IOS="true"
+
+          if [ "$REQ_TARGET" = "auto" ]; then
+            CHANGED="$(git diff --name-only HEAD~1..HEAD 2>/dev/null || true)"
+            HAS_SHARED=0
+            HAS_TRAMA=0
+            HAS_MUSE=0
+            HAS_CODE=0
+            while IFS= read -r path; do
+              [ -z "$path" ] && continue
+              case "$path" in
+                Packages/*|Shared/*|script/*|.github/*)
+                  HAS_SHARED=1
+                  HAS_CODE=1
+                  ;;
+                Muse/*)
+                  HAS_MUSE=1
+                  case "$path" in *.swift|*.pbxproj|*.plist) HAS_CODE=1 ;; esac
+                  ;;
+                App/*|Core/*|Features/*|SelfCheck/*|Trama.xcodeproj/*|Info.plist)
+                  HAS_TRAMA=1
+                  HAS_CODE=1
+                  ;;
+                *.swift)
+                  HAS_TRAMA=1
+                  HAS_CODE=1
+                  ;;
+              esac
+            done <<EOF
+          $CHANGED
+          EOF
+
+            if [ "$HAS_CODE" = "0" ] && [ -n "$CHANGED" ]; then
+              RESOLVED="all"
+              RUN_PACKAGES="false"
+              RUN_IOS="false"
+            elif [ "$HAS_SHARED" = "1" ] || ([ "$HAS_TRAMA" = "1" ] && [ "$HAS_MUSE" = "1" ]); then
+              RESOLVED="all"
+            elif [ "$HAS_MUSE" = "1" ]; then
+              RESOLVED="muse"
+            else
+              RESOLVED="trama"
+            fi
+          fi
+
+          if [ "$REQ_SCOPE" = "fast" ]; then
+            RUN_IOS="false"
+          elif [ "$REQ_SCOPE" = "ios-only" ]; then
+            RUN_PACKAGES="false"
+          fi
+
+          case "$RESOLVED" in
             trama)
               MATRIX='[{"key":"trama","name":"Trama","project":"Trama.xcodeproj","scheme":"Trama","app-name":"Trama.app","bundle-id":"com.reylumina.trama","pass-marker":"=== ALL PASS ==="}]'
               ;;
@@ -60,12 +122,19 @@ jobs:
               MATRIX='[{"key":"trama","name":"Trama","project":"Trama.xcodeproj","scheme":"Trama","app-name":"Trama.app","bundle-id":"com.reylumina.trama","pass-marker":"=== ALL PASS ==="},{"key":"muse","name":"Muse","project":"Muse/Muse.xcodeproj","scheme":"Muse","app-name":"Muse.app","bundle-id":"com.muse.app","pass-marker":"[SELF CHECK] ALL PASS"}]'
               ;;
           esac
+
+          echo "target=$RESOLVED" >> "$GITHUB_OUTPUT"
+          echo "run_packages=$RUN_PACKAGES" >> "$GITHUB_OUTPUT"
+          echo "run_ios=$RUN_IOS" >> "$GITHUB_OUTPUT"
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+          echo "### CI Plan" >> "$GITHUB_STEP_SUMMARY"
+          echo "- target: \`$RESOLVED\` (requested: \`$REQ_TARGET\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- packages: \`$RUN_PACKAGES\` | ios-selfcheck: \`$RUN_IOS\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run architecture, design, and prose checks
         run: |
           set -euo pipefail
-          TARGET="${{ inputs.target || 'trama' }}"
+          TARGET="${{ steps.plan.outputs.target }}"
           if [ "$TARGET" = "trama" ] || [ "$TARGET" = "all" ]; then
             python3 script/swift_check.py .
             python3 script/design_check.py .
@@ -79,7 +148,8 @@ jobs:
 
   swift-packages:
     name: Swift 6 Package Tests (Linux)
-    if: ${{ (inputs.scope || 'full') != 'ios-only' }}
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run_packages == 'true' }}
     runs-on: ubuntu-latest
     container: swift:noble
     timeout-minutes: 10
@@ -93,14 +163,14 @@ jobs:
 
   ios-selfcheck:
     name: Build & SelfCheck (${{ matrix.name }})
-    needs: [static-checks, swift-packages]
-    if: ${{ always() && (inputs.scope || 'full') != 'fast' && needs.static-checks.result == 'success' && (needs.swift-packages.result == 'success' || needs.swift-packages.result == 'skipped') }}
+    needs: [plan, swift-packages]
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.run_ios == 'true' && (needs.swift-packages.result == 'success' || needs.swift-packages.result == 'skipped') }}
     runs-on: macos-15
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJson(needs.static-checks.outputs.matrix) }}
+        include: ${{ fromJson(needs.plan.outputs.matrix) }}
 
     steps:
       - name: Checkout
@@ -138,6 +208,16 @@ jobs:
           if ! grep -Fq "${{ matrix.pass-marker }}" "$LOG"; then
             echo "SelfCheck output missing pass marker: ${{ matrix.pass-marker }}" >&2
             exit 1
+          fi
+
+      - name: Summarize build or SelfCheck failures
+        if: failure()
+        run: |
+          echo "### ${{ matrix.name }} Failure Summary" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$RUNNER_TEMP/${{ matrix.name }}-selfcheck.log" ]; then
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            grep -E 'FAIL |SUMMARY|===' "$RUNNER_TEMP/${{ matrix.name }}-selfcheck.log" | tail -40 >> "$GITHUB_STEP_SUMMARY" || true
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload logs on failure

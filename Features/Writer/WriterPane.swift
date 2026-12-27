@@ -25,7 +25,7 @@ struct WriterPane: View {
     @State var composer = WriterComposerModel()
     /// 应用级撤销动作（`UndoManager` 只保存 unowned target），由这里登记与清理。
     @State var undoActions: [WriterBodyUndoAction] = []
-    /// 撤销栈的菜单状态：按需在视图出现或环境 `UndoManager` 变化时创建，避免 `init` 急切抖动通知中心。
+    /// 撤销栈菜单状态，随环境 `UndoManager` 变化同步更新。
     @State var undoState: WriterUndoState?
     /// 针对正文插入与追加等可撤销操作展示的专用操作反馈条。
     @State var undoPrompt: WriterUndoPrompt?

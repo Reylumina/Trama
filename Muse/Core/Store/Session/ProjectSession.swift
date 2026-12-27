@@ -54,9 +54,7 @@ final class RecallIndexCache: @unchecked Sendable {
     }
 }
 
-/// 单个书项目的编辑态。
-///
-/// 通过组合持有 `manuscriptDoc`、`conversation` 与 `streaming`，消除大协议 Mixin 与双端重复样板。
+/// 单个书项目的编辑态，组合持有 `manuscriptDoc`、`conversation` 与 `streaming`。
 @MainActor
 @Observable
 final class ProjectSession {
