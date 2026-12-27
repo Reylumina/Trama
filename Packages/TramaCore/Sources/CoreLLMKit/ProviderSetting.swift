@@ -76,7 +76,7 @@ public enum ProviderBrand: String, Hashable, Sendable {
     ]
 
     public static func matchingBrand(baseURL: String?) -> ProviderBrand? {
-        matchingRule(baseURL: baseURL, presetOnly: false)?.brand
+        matchingRule(baseURL: baseURL)?.brand
     }
 
     public static func matchingPreset(baseURL: String?) -> OpenAICompatiblePreset? {
@@ -101,8 +101,7 @@ public enum ProviderBrand: String, Hashable, Sendable {
     }
 
     private static func matchingRule(
-        baseURL: String?,
-        presetOnly: Bool
+        baseURL: String?
     ) -> Rule? {
         guard let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !raw.isEmpty else {
@@ -112,15 +111,14 @@ public enum ProviderBrand: String, Hashable, Sendable {
         let host = URL(string: raw)?.host?.lowercased() ?? ""
         let target = host.isEmpty ? raw : host
         for rule in rules {
-            if presetOnly, rule.preset == nil { continue }
             let matched = rule.keywords.contains { keyword in
                 target == keyword
                     || target.hasSuffix("." + keyword)
                     || (!keyword.contains(".") && target.contains(keyword))
             }
-            guard matched else { continue }
-            if presetOnly, rule.preset == .openCodeGo, !raw.contains("/go") { continue }
-            return rule
+            if matched {
+                return rule
+            }
         }
         return nil
     }

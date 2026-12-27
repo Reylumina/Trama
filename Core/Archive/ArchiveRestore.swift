@@ -58,6 +58,7 @@ extension Archive {
         into files: FileStore,
         beforeCommit: (() throws -> Void)? = nil
     ) throws -> [Project] {
+        guard !backups.isEmpty else { throw ArchiveError.emptyProjectArchive }
         var restored: [Project] = []
         let stagingRoot: URL
         do {
@@ -69,6 +70,9 @@ extension Archive {
         let stagedFiles = FileStore(root: stagingRoot)
 
         for backup in backups {
+            guard isSafeProjectID(backup.projectId) else {
+                throw ArchiveError.invalidProjectID(backup.projectId)
+            }
             var payload = backup.payload
             var project = backup.project
             if project.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -81,6 +85,10 @@ extension Archive {
             if let anchor = payload.continuationAnchor,
                anchor < 0 || anchor > payload.manuscript.utf16.count {
                 payload.continuationAnchor = nil
+            }
+            if let boundary = payload.sceneBoundaryOffset,
+               boundary < 0 || boundary > payload.manuscript.utf16.count {
+                payload.sceneBoundaryOffset = nil
             }
             if payload.chapters.isEmpty, !payload.manuscript.isEmpty {
                 payload.chapters = ChapterScanner.scan(payload.manuscript)

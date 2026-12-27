@@ -6,7 +6,7 @@ enum AppRuntimeIdentity {
     static let keychainPayloadService = "com.muse.app.payload"
     static let payloadCipherMagic = "MUSEENC1"
     static let thinkingCacheFileName = "muse_model_thinking_specs.json"
-    static let thinkingCacheQueueLabel = "muse.model-thinking-cache.io"
+    static let sessionKeyPrefix = "muse.session."
     static let writerDisplayName = "Muse"
     static let tokenTrendEmptyHint = "暂无按日明细；发起写作后显示每日趋势。"
     static let unsupportedArchiveMessage = "不支持的备份文件格式，仅支持 Muse 自身备份"

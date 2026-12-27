@@ -16,11 +16,35 @@ enum Keychain {
         return upsert(service: service, account: account, data: Data(value.utf8)) == errSecSuccess
     }
 
+    enum ReadStatus: Sendable {
+        case found(String)
+        case notFound
+        case failed(OSStatus)
+    }
+
+    static func read(_ account: String) -> ReadStatus {
+        switch readData(service: service, account: account) {
+        case .found(let data):
+            guard let text = String(data: data, encoding: .utf8) else {
+                #if os(Linux)
+                return .failed(-26275)
+                #else
+                return .failed(errSecDecode)
+                #endif
+            }
+            return .found(text)
+        case .notFound:
+            return .notFound
+        case .failed(let status):
+            return .failed(status)
+        }
+    }
+
     static func get(_ account: String) -> String? {
-        guard case .found(let data) = readData(service: service, account: account),
-              let text = String(data: data, encoding: .utf8)
-        else { return nil }
-        return text
+        if case .found(let text) = read(account) {
+            return text
+        }
+        return nil
     }
 
     static func delete(_ account: String) {
@@ -46,12 +70,20 @@ enum Keychain {
         case failed(OSStatus)
     }
 
+    /// 仅在不存在主密钥时写入新密钥；若并发线程已先写入则返回 `errSecDuplicateItem`，绝不覆盖既有主密钥。
     @discardableResult
-    static func setPayloadKey(_ value: Data) -> OSStatus {
+    static func addPayloadKey(_ value: Data) -> OSStatus {
         guard !value.isEmpty else {
             return delete(service: payloadService, account: payloadAccount)
         }
-        return upsert(service: payloadService, account: payloadAccount, data: value)
+        let add: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: payloadService,
+            kSecAttrAccount as String: payloadAccount,
+            kSecValueData as String: value,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+        ]
+        return SecItemAdd(add as CFDictionary, nil)
     }
 
     private static func upsert(service: String, account: String, data: Data) -> OSStatus {

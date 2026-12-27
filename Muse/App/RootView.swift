@@ -52,7 +52,6 @@ struct RootView: View {
             session = nil
             activeProjectID = store.activeProjects.first?.id
         }
-        .preferredColorScheme(store.settings.theme.colorScheme)
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 store.sessionRegistry.beginBackgroundFlush()

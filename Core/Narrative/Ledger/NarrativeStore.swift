@@ -421,10 +421,12 @@ struct NarrativeStore {
                 Self.logger.error(
                     "删除实体时读取 manifest 失败：密钥不可用 projectID=\(projectID, privacy: .private)"
                 )
+                return
             case .unreadable:
                 Self.logger.error(
                     "删除实体时读取 manifest 失败：密文损坏或不可读 projectID=\(projectID, privacy: .private)"
                 )
+                return
             case .missing:
                 break
             }

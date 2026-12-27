@@ -1,14 +1,19 @@
+import CoreLLMKit
 import CoreModelKit
 import Foundation
 import Observation
-import CoreLLMKit
 
 /// 服务商凭据与客户端协作者：集中维护 API Key 内存缓存、Keychain 读写与 LLM 客户端构造。
 @MainActor
 @Observable
 final class ProviderCredentialCenter {
     @ObservationIgnored private var apiKeyCache: [String: String] = [:]
+    let environment: LLMTransportEnvironment
     private(set) var revision = 0
+
+    init(environment: LLMTransportEnvironment = .inMemory()) {
+        self.environment = environment
+    }
 
     /// 返回服务商绑定的钥匙串账号：具名服务端点各自独立存储 Key。
     func keyAccount(for provider: ProviderSetting) -> String {
@@ -26,7 +31,17 @@ final class ProviderCredentialCenter {
 
     func apiKey(for providerID: String) -> String {
         if let cached = apiKeyCache[providerID] { return cached }
-        return Keychain.get(Keychain.account(for: providerID)) ?? ""
+        switch Keychain.read(Keychain.account(for: providerID)) {
+        case .found(let value):
+            apiKeyCache[providerID] = value
+            return value
+        case .notFound:
+            apiKeyCache[providerID] = ""
+            return ""
+        case .failed:
+            // 锁屏或受限状态下读失败不写入缓存，待设备解锁后重试恢复。
+            return ""
+        }
     }
 
     /// 写入 Keychain 并刷新缓存；失败时返回 false。
@@ -46,6 +61,19 @@ final class ProviderCredentialCenter {
         return true
     }
 
+    /// 删除指定服务商名下的全部钥匙串账号（主账号及所有具名预设子账号）。
+    func removeAllAPIKeys(for provider: ProviderSetting) {
+        var accounts = [provider.id]
+        for preset in OpenAICompatiblePreset.allCases where preset != .custom {
+            accounts.append("\(provider.id).\(preset.rawValue)")
+        }
+        for account in accounts {
+            Keychain.delete(Keychain.account(for: account))
+            apiKeyCache.removeValue(forKey: account)
+        }
+        revision += 1
+    }
+
     func hasAnyAPIKey(providers: [ProviderSetting]) -> Bool {
         _ = revision
         return providers.contains { !$0.requiresAPIKey || !apiKey(for: $0).isEmpty }
@@ -60,24 +88,28 @@ final class ProviderCredentialCenter {
         return !base.isEmpty && !model.isEmpty && (!provider.requiresAPIKey || !key.isEmpty)
     }
 
-    /// 供应方列表变化（新增/覆盖）后把缓存补齐。已有缓存不重复读钥匙串。
+    /// 供应方列表变化（新增/覆盖）后把缓存补齐。已有缓存不重复读钥匙串，读失败不写入缓存。
     func refresh(providers: [ProviderSetting]) {
         for provider in providers {
-            let account = keyAccount(for: provider)
-            if apiKeyCache[account] == nil {
-                apiKeyCache[account] = Keychain.get(Keychain.account(for: account)) ?? ""
-            }
+            cacheAccountIfNeeded(keyAccount(for: provider))
             if provider.kind == .openAICompatible {
-                if apiKeyCache[provider.id] == nil {
-                    apiKeyCache[provider.id] = Keychain.get(Keychain.account(for: provider.id)) ?? ""
-                }
+                cacheAccountIfNeeded(provider.id)
                 for preset in OpenAICompatiblePreset.allCases where preset != .custom {
-                    let presetAccount = "\(provider.id).\(preset.rawValue)"
-                    if apiKeyCache[presetAccount] == nil {
-                        apiKeyCache[presetAccount] = Keychain.get(Keychain.account(for: presetAccount)) ?? ""
-                    }
+                    cacheAccountIfNeeded("\(provider.id).\(preset.rawValue)")
                 }
             }
+        }
+    }
+
+    private func cacheAccountIfNeeded(_ account: String) {
+        guard apiKeyCache[account] == nil else { return }
+        switch Keychain.read(Keychain.account(for: account)) {
+        case .found(let value):
+            apiKeyCache[account] = value
+        case .notFound:
+            apiKeyCache[account] = ""
+        case .failed:
+            break
         }
     }
 
@@ -98,6 +130,7 @@ final class ProviderCredentialCenter {
         return try LLMClientFactory.makeClient(
             for: provider,
             apiKey: key,
+            environment: environment,
             onUsage: onUsage
         )
     }

@@ -186,7 +186,7 @@ struct WriterModelQuickSheet: View {
               let provider = activeProvider,
               provider.id == expectedID,
               store.credentials.isProviderConfigured(provider),
-              !ModelThinkingCache.shared.hasCachedSpecs(providerID: provider.id),
+              !store.credentials.environment.thinkingCache.hasCachedSpecs(providerID: provider.id),
               let client = try? store.makeClient(for: provider) else { return }
         _ = try? await client.listModels()
         guard !Task.isCancelled,

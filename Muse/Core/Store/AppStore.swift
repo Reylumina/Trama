@@ -22,12 +22,16 @@ final class AppStore {
     /// 服务商凭据缓存、Keychain 读写与 LLM 客户端构造。
     let credentials: ProviderCredentialCenter
 
-    init(fileStore: FileStore = FileStore(), installMockProvider: Bool = false) {
+    init(
+        fileStore: FileStore = FileStore(),
+        environment: LLMTransportEnvironment = .inMemory(),
+        installMockProvider: Bool = false
+    ) {
         self.fileStore = fileStore
         self.feedback = FeedbackCenter()
         self.tokenUsage = TokenUsageStore(fileStore: fileStore)
         self.sessionRegistry = SessionLifecycleRegistry<ProjectSession>()
-        self.credentials = ProviderCredentialCenter()
+        self.credentials = ProviderCredentialCenter(environment: environment)
         self.settings = fileStore.loadSettings()
         reload()
         credentials.refresh(providers: settings.providers)
@@ -432,7 +436,7 @@ final class AppStore {
     func deleteProvider(_ provider: ProviderSetting) {
         guard !isLockedProvider(provider) else { return }
         settings.providers.removeAll { $0.id == provider.id }
-        setAPIKey("", for: provider)
+        credentials.removeAllAPIKeys(for: provider)
         if settings.activeProviderID == provider.id {
             settings.activeProviderID = settings.providers.first?.id ?? ""
         }

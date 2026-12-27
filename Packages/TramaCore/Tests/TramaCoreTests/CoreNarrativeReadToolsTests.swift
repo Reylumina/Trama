@@ -72,7 +72,8 @@ struct CoreNarrativeReadToolsTests {
         )
         let body = try JSONDecoder().decode(
             JSONValue.self,
-            from: request.jsonBody(
+            from: OpenAICompatibleClient.requestBody(
+                for: request,
                 provider: ProviderSetting(kind: .deepseek, model: "deepseek-flash", thinkingLevel: .high)
             )
         )

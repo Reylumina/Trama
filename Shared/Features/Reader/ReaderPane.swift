@@ -270,18 +270,22 @@ struct ReaderPane: View {
         let title = session.project.title
         let files = store.fileStore
         Task { @MainActor in
-            let plain = await TextFileCodec.loadExport(
-                session: session,
-                files: files,
-                format: .plainText
-            )
-            guard !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                store.feedback.errorMessage = "当前作品暂无可导出的正文。"
-                return
+            do {
+                let plain = try await TextFileCodec.loadExport(
+                    session: session,
+                    files: files,
+                    format: .plainText
+                )
+                guard !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    store.feedback.errorMessage = "当前作品暂无可导出的正文。"
+                    return
+                }
+                bodyExportDocument = PlainTextFileDocument(text: plain)
+                bodyExportFilename = TextFileCodec.exportFilename(title: title)
+                isExportingBody = true
+            } catch {
+                store.feedback.errorMessage = error.localizedDescription
             }
-            bodyExportDocument = PlainTextFileDocument(text: plain)
-            bodyExportFilename = TextFileCodec.exportFilename(title: title)
-            isExportingBody = true
         }
     }
 

@@ -61,7 +61,6 @@ struct RootView: View {
             session = nil
             activeProjectID = store.activeProjects.first?.id
         }
-        .preferredColorScheme(store.settings.theme.colorScheme)
         .onChange(of: scenePhase) { _, phase in
             // 应用进入后台时立即同步向系统申请后台执行时间，再将挂起的编辑内容落盘。
             if phase == .background {

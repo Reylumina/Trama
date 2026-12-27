@@ -6,14 +6,7 @@ import UIKit
 
 @main
 struct MuseApp: App {
-    @State private var store: AppStore = {
-        #if DEBUG
-        let mockStream = LaunchArguments.mockStream
-        #else
-        let mockStream = false
-        #endif
-        return AppStore(installMockProvider: mockStream)
-    }()
+    @State private var store: AppStore?
 
     init() {
         StorageRuntime.configure(
@@ -26,14 +19,36 @@ struct MuseApp: App {
                 exportBackupDataLabel: AppRuntimeIdentity.exportBackupDataLabel
             )
         )
-        LLMHTTPTransport.register(URLSessionLLMHTTPExecutor.shared)
-        ProviderSession.register(UserDefaultsProviderSessionStore.shared)
-        ProviderSession.configure(keyBuilder: AppStorageKey.providerSessionID)
-        ModelThinkingCache.configure(
-            fileName: AppRuntimeIdentity.thinkingCacheFileName,
-            queueLabel: AppRuntimeIdentity.thinkingCacheQueueLabel
-        )
         BackgroundExecution.register(UIKitBackgroundExecutionProvider())
+
+        #if DEBUG
+        if SelfCheck.isRequested {
+            _store = State(initialValue: nil)
+            return
+        }
+        let mockStream = LaunchArguments.mockStream
+        #else
+        let mockStream = false
+        #endif
+
+        let cacheDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let thinkingCache = ModelThinkingCache(
+            fileURL: cacheDirectory.appendingPathComponent(AppRuntimeIdentity.thinkingCacheFileName)
+        )
+        let prefix = AppRuntimeIdentity.sessionKeyPrefix
+        let environment = LLMTransportEnvironment(
+            executor: URLSessionLLMHTTPExecutor.shared,
+            sessionStore: UserDefaultsProviderSessionStore.shared,
+            sessionKeyBuilder: { "\(prefix)\($0)" },
+            thinkingCache: thinkingCache
+        )
+        _store = State(
+            initialValue: AppStore(
+                environment: environment,
+                installMockProvider: mockStream
+            )
+        )
     }
 
     var body: some Scene {
@@ -46,17 +61,19 @@ struct MuseApp: App {
                         let code = SelfCheck.run()
                         exit(code)
                     }
-            } else {
-                mainContent
+            } else if let store {
+                mainContent(store: store)
             }
 #else
-            mainContent
+            if let store {
+                mainContent(store: store)
+            }
 #endif
         }
     }
 
     @ViewBuilder
-    private var mainContent: some View {
+    private func mainContent(store: AppStore) -> some View {
         let palette = EditorialPalette.palette(for: store.settings.lightPaperTheme)
         RootView()
             .environment(store)
@@ -72,4 +89,3 @@ struct MuseApp: App {
             }
     }
 }
-

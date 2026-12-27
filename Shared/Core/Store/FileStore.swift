@@ -98,7 +98,7 @@ struct FileStore {
             ".\(url.lastPathComponent).\(UUID().uuidString).tmp"
         )
         do {
-            try data.write(to: tmp, options: .atomic)
+            try data.write(to: tmp)
             if FileManager.default.fileExists(atPath: url.path) {
                 _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
             } else {
@@ -302,7 +302,18 @@ struct FileStore {
         case .keyUnavailable:
             throw BodyLoadError.payloadUnavailable("系统钥匙串加密密钥暂时不可用")
         }
-        guard let meta = loadBodyMeta(projectID), meta.pageCount > 0 else {
+        let meta: BodyMeta?
+        switch loadBodyMetaResult(projectID) {
+        case .loaded(let loadedMeta):
+            meta = loadedMeta
+        case .missing:
+            meta = nil
+        case .keyUnavailable:
+            throw BodyLoadError.payloadUnavailable("系统钥匙串加密密钥暂时不可用")
+        case .corrupted:
+            throw BodyLoadError.payloadUnavailable("\(StorageFileName.bodyMeta) 无法解密或解析")
+        }
+        guard let meta, meta.pageCount > 0 else {
             return payload
         }
         let count = meta.pageCount
@@ -466,7 +477,17 @@ struct FileStore {
     ) throws {
         let ns = text as NSString
         let ranges = Self.pageRanges(text)
-        let oldMeta = loadBodyMeta(projectID)
+        let oldMeta: BodyMeta?
+        switch loadBodyMetaResult(projectID) {
+        case .loaded(let loadedMeta):
+            oldMeta = loadedMeta
+        case .missing:
+            oldMeta = nil
+        case .keyUnavailable:
+            throw BodyLoadError.payloadUnavailable("系统钥匙串加密密钥暂时不可用")
+        case .corrupted:
+            throw BodyLoadError.payloadUnavailable("\(StorageFileName.bodyMeta) 无法解密或解析")
+        }
         var prefixBlocks = (oldMeta?.blocks ?? []).filter { $0.start < windowStart }
         for index in prefixBlocks.indices {
             let limit = windowStart - prefixBlocks[index].start
@@ -604,11 +625,34 @@ struct FileStore {
         }
     }
 
-    func loadBodyMeta(_ projectID: String) -> BodyMeta? {
-        guard case .loaded(let plain) = readEncryptedResult(file(StorageFileName.bodyMeta, in: projectID)) else {
-            return nil
+    enum BodyMetaLoadResult: Sendable {
+        case missing
+        case loaded(BodyMeta)
+        case keyUnavailable
+        case corrupted
+    }
+
+    func loadBodyMetaResult(_ projectID: String) -> BodyMetaLoadResult {
+        switch readEncryptedResult(file(StorageFileName.bodyMeta, in: projectID)) {
+        case .missing:
+            return .missing
+        case .keyUnavailable:
+            return .keyUnavailable
+        case .unreadable:
+            return .corrupted
+        case .loaded(let plain):
+            guard let meta = try? makeDecoder().decode(BodyMeta.self, from: plain) else {
+                return .corrupted
+            }
+            return .loaded(meta)
         }
-        return try? makeDecoder().decode(BodyMeta.self, from: plain)
+    }
+
+    func loadBodyMeta(_ projectID: String) -> BodyMeta? {
+        if case .loaded(let meta) = loadBodyMetaResult(projectID) {
+            return meta
+        }
+        return nil
     }
 
     // MARK: - 设置

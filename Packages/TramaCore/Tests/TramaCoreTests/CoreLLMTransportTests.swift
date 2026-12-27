@@ -110,7 +110,8 @@ struct CoreLLMTransportTests {
             apiKey: "sk-test",
             provider: provider
         )
-        let client = LLMTransportClient(codec: codec, executor: executor)
+        let env = LLMTransportEnvironment.inMemory(executor: executor)
+        let client = LLMTransportClient(codec: codec, environment: env)
         let request = LLMRequest(
             model: "test-model",
             messages: [.user("hello")],
@@ -133,6 +134,8 @@ struct CoreLLMTransportTests {
         #expect(text == "成功")
         let recorded = await executor.recordedRequests
         #expect(recorded.count == 4)
+        #expect(recorded.first?.timeoutInterval == 180)
+        #expect(recorded.first?.value(forHTTPHeaderField: "X-Session-Affinity") != nil)
     }
 
     @Test("仅返回思考内容且正文为空时抛出 emptyResponse")
@@ -154,7 +157,7 @@ struct CoreLLMTransportTests {
                 apiKey: "sk-test",
                 provider: provider
             ),
-            executor: executor
+            environment: .inMemory(executor: executor)
         )
         await #expect(throws: LLMError.self) {
             _ = try await client.complete(
@@ -186,20 +189,72 @@ struct CoreLLMTransportTests {
         #expect(!AnthropicClient.isUnsupportedThinking(status: 400, body: "invalid model"))
 
         let errorJSON = #"{"error":{"message":"rate limit exceeded","type":"rate_limit"}}"#
-        #expect(OpenAICompatibleClient.streamErrorDetail(from: Data(errorJSON.utf8)) == "rate_limit：rate limit exceeded")
-        let normalJSON = #"{"choices":[{"delta":{"content":"hi"}}]}"#
-        #expect(OpenAICompatibleClient.streamErrorDetail(from: Data(normalJSON.utf8)) == nil)
+        let codec = OpenAICompatibleClient(
+            baseURL: "https://mock.example/v1",
+            apiKey: "sk-test",
+            provider: ProviderSetting(kind: .openAICompatible, baseURL: "https://mock.example/v1", model: "m")
+        )
+        do {
+            _ = try codec.decodeCompletion(from: Data(errorJSON.utf8))
+            Issue.record("预期抛出 streamError")
+        } catch let LLMError.streamError(detail) {
+            #expect(detail == "rate_limit：rate limit exceeded")
+        }
         #expect(LLMError.streamError(detail: "x").localizedDescription == "生成中断：x")
     }
 
-    @Test("工具请求首次省略思考，400 降级重试时无条件附带 thinking.disabled")
-    func toolRequestOmitThinkingAndForceDisabledRetry() throws {
+    @Test("openBytes 将 URLError(.cancelled) 归一化为 LLMError.cancelled")
+    func openBytesNormalizesCancellation() async throws {
+        struct CancellingExecutor: LLMHTTPExecutor {
+            func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                throw URLError(.cancelled)
+            }
+            func bytes(for request: URLRequest) async throws -> (AsyncThrowingStream<Data, Error>, HTTPURLResponse) {
+                throw URLError(.cancelled)
+            }
+        }
+        let req = URLRequest(url: URL(string: "https://mock.example/v1/chat/completions")!)
+        do {
+            _ = try await LLMHTTPTransport.openBytes(req, executor: CancellingExecutor())
+            Issue.record("预期抛出 LLMError.cancelled")
+        } catch LLMError.cancelled {
+            // expected
+        }
+    }
+
+    @Test("listModels 将解析出的模型能力与上下文窗口写入注入的 thinkingCache")
+    func listModelsRecordsIntoInjectedCache() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("list-models-cache-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let cache = ModelThinkingCache(fileURL: dir.appendingPathComponent("specs.json"))
+        let body = """
+        {"data":[{"id":"m-1","context_length":262144,"thinking_levels":["low","high"]}]}
+        """.data(using: .utf8)!
+        let executor = MockLLMHTTPExecutor(responses: [.init(status: 200, body: body)])
+        let provider = ProviderSetting(id: "di-p", kind: .openAICompatible, baseURL: "https://mock.example/v1", model: "m-1")
+        let env = LLMTransportEnvironment.inMemory(executor: executor, thinkingCache: cache)
+        let client = LLMTransportClient(
+            codec: OpenAICompatibleClient(baseURL: provider.wireBaseURL, apiKey: "sk-test", provider: provider),
+            environment: env
+        )
+        let ids = try await client.listModels()
+        #expect(ids == ["m-1"])
+        #expect(cache.contextWindow(providerID: "di-p", model: "m-1") == 262_144)
+        #expect(cache.spec(providerID: "di-p", model: "m-1") == RemoteThinkingSpec(supportsReasoning: true, levels: [.low, .high]))
+        await cache.flush()
+    }
+
+    @Test("工具请求省略思考时保留 tools / parallel_tool_calls / max_tokens")
+    func toolRequestOmitThinking() throws {
         let sampleTool = LLMToolDefinition(
             name: "grep_manuscript",
             description: "测试工具",
             parametersJSON: #"{"type":"object","properties":{}}"#
         )
-        var req = LLMRequest(
+        let req = LLMRequest(
             model: "deepseek-flash",
             messages: [.user("林昭收剑入鞘")],
             stream: false,
@@ -212,7 +267,8 @@ struct CoreLLMTransportTests {
         )
         let first = try JSONDecoder().decode(
             JSONValue.self,
-            from: req.jsonBody(
+            from: OpenAICompatibleClient.requestBody(
+                for: req,
                 provider: ProviderSetting(kind: .deepseek, model: "deepseek-flash", thinkingLevel: .high)
             )
         )
@@ -220,16 +276,6 @@ struct CoreLLMTransportTests {
         #expect(first["parallel_tool_calls"]?.boolValue == false)
         #expect(first["max_tokens"]?.intValue == 8_192)
         #expect(first["tools"]?.arrayValue?.count == 1)
-
-        req.omitThinking = false
-        req.forceThinkingDisabledLiteral = true
-        let retry = try JSONDecoder().decode(
-            JSONValue.self,
-            from: req.jsonBody(
-                provider: ProviderSetting(kind: .openAICompatible, model: "m", thinkingLevel: .high)
-            )
-        )
-        #expect(retry["thinking"]?["type"]?.stringValue == "disabled")
     }
 
     @Test("LLM 取消错误三形状归一化，超时不被误判为取消")
@@ -250,7 +296,7 @@ struct CoreLLMTransportTests {
             maxTokens: 1024,
             thinkingIntent: .atLeast(.high)
         )
-        let reported = LLMTokenUsage.resolveTotal(
+        let reported = LLMTokenUsage.resolveRecord(
             reportedPrompt: 320,
             reportedCompletion: 180,
             reportedTotal: 500,
@@ -259,10 +305,10 @@ struct CoreLLMTransportTests {
             reasoningText: "先描写推门动作",
             toolCalls: [],
             emittedAnything: true
-        )
+        ).totalTokens
         #expect(reported == 500)
 
-        let partial = LLMTokenUsage.resolveTotal(
+        let partial = LLMTokenUsage.resolveRecord(
             reportedPrompt: 320,
             reportedCompletion: 0,
             reportedTotal: nil,
@@ -271,10 +317,10 @@ struct CoreLLMTransportTests {
             reasoningText: "先描写推门动作",
             toolCalls: [],
             emittedAnything: true
-        )
+        ).totalTokens
         #expect(partial == 320 + TokenEstimator.estimate("少年推开木门。\n先描写推门动作"))
 
-        let fallback = LLMTokenUsage.resolveTotal(
+        let fallback = LLMTokenUsage.resolveRecord(
             reportedPrompt: nil,
             reportedCompletion: nil,
             reportedTotal: nil,
@@ -283,10 +329,10 @@ struct CoreLLMTransportTests {
             reasoningText: "",
             toolCalls: [],
             emittedAnything: true
-        )
+        ).totalTokens
         #expect(fallback > 15)
 
-        let notEmitted = LLMTokenUsage.resolveTotal(
+        let notEmitted = LLMTokenUsage.resolveRecord(
             reportedPrompt: nil,
             reportedCompletion: nil,
             reportedTotal: nil,
@@ -295,7 +341,7 @@ struct CoreLLMTransportTests {
             reasoningText: "",
             toolCalls: [],
             emittedAnything: false
-        )
+        ).totalTokens
         #expect(notEmitted == 0)
     }
 }

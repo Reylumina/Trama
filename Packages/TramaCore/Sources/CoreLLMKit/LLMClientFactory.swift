@@ -7,6 +7,7 @@ public enum LLMClientFactory {
     public static func makeClient(
         for rawProvider: ProviderSetting?,
         apiKey: String,
+        environment: LLMTransportEnvironment,
         onUsage: (@Sendable (LLMUsageRecord) -> Void)? = nil
     ) throws -> any LLMClient {
         guard let provider = rawProvider else {
@@ -29,6 +30,7 @@ public enum LLMClientFactory {
                     apiKey: trimmedKey,
                     provider: provider
                 ),
+                environment: environment,
                 onUsage: onUsage
             )
         case .gemini:
@@ -38,6 +40,7 @@ public enum LLMClientFactory {
                     apiKey: trimmedKey,
                     provider: provider
                 ),
+                environment: environment,
                 onUsage: onUsage
             )
         case .openAICompatible:
@@ -49,6 +52,7 @@ public enum LLMClientFactory {
                         apiKey: trimmedKey,
                         provider: provider
                     ),
+                    environment: environment,
                     onUsage: onUsage
                 )
             case .responses:
@@ -58,6 +62,7 @@ public enum LLMClientFactory {
                         apiKey: trimmedKey,
                         provider: provider
                     ),
+                    environment: environment,
                     onUsage: onUsage
                 )
             case .anthropicMessages:
@@ -67,6 +72,7 @@ public enum LLMClientFactory {
                         apiKey: trimmedKey,
                         provider: provider
                     ),
+                    environment: environment,
                     onUsage: onUsage
                 )
             }
@@ -78,6 +84,7 @@ public enum LLMClientFactory {
                         apiKey: trimmedKey,
                         provider: provider
                     ),
+                    environment: environment,
                     onUsage: onUsage
                 )
             }
@@ -87,6 +94,7 @@ public enum LLMClientFactory {
                     apiKey: trimmedKey,
                     provider: provider
                 ),
+                environment: environment,
                 onUsage: onUsage
             )
         case .openRouter:
@@ -96,6 +104,7 @@ public enum LLMClientFactory {
                     apiKey: trimmedKey,
                     provider: provider
                 ),
+                environment: environment,
                 onUsage: onUsage
             )
         }

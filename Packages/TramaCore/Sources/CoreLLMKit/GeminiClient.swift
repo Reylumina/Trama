@@ -324,11 +324,8 @@ public struct GeminiClient: LLMWireCodec {
         )
     }
 
-    public func decodeModels(from data: Data) throws -> [String] {
-        try RemoteModelMetadataExtractor.parseGeminiModels(
-            from: data,
-            providerID: provider.id
-        )
+    public func decodeModels(from data: Data) throws -> ExtractedModelList {
+        try RemoteModelMetadataExtractor.parseGeminiModels(from: data)
     }
 
     private static func normalizedFinishReason(_ raw: String) -> String {

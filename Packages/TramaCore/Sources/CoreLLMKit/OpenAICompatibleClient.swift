@@ -201,11 +201,6 @@ public struct OpenAICompatibleClient: LLMWireCodec {
         request: LLMRequest,
         resolved: ResolvedThinking
     ) {
-        if resolved.forceThinkingDisabledLiteral {
-            body.thinking = ChatThinking(type: "disabled")
-            body.temperature = request.temperature
-            return
-        }
         if resolved.omitThinking {
             body.temperature = request.temperature
             return
@@ -428,22 +423,14 @@ public struct OpenAICompatibleClient: LLMWireCodec {
         )
     }
 
-    public func decodeModels(from data: Data) throws -> [String] {
-        try RemoteModelMetadataExtractor.parseOpenAIStyleModels(
-            from: data,
-            providerID: provider.id
-        )
+    public func decodeModels(from data: Data) throws -> ExtractedModelList {
+        try RemoteModelMetadataExtractor.parseOpenAIStyleModels(from: data)
     }
 
     // MARK: - 4xx 判定与辅助
 
     public func shouldRetryWithoutThinking(status: Int, body: String) -> Bool {
         LLMHTTPTransport.isUnsupportedReasoning(status: status, body: body)
-    }
-
-    /// 自检用：从一行 SSE JSON 里取错误详情，验证错误块不会被静默丢掉。
-    public static func streamErrorDetail(from data: Data) -> String? {
-        (try? JSONDecoder().decode(StreamChunk.self, from: data))?.error?.detail
     }
 
     private static func firstReasoning(

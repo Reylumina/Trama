@@ -14,19 +14,9 @@ public struct RemoteThinkingSpec: Codable, Equatable, Sendable {
     }
 }
 
-/// 运行时模型能力缓存：持久化 `/models` 接口返回的思考能力（线程安全）。
+/// 运行时模型能力缓存：持久化 `/models` 接口返回的思考能力与上下文窗口（线程安全）。
 public final class ModelThinkingCache: Sendable {
     public static let shared = ModelThinkingCache()
-
-    private static let configuredFileName = LockedState<String>(
-        initialState: "model_thinking_specs.json"
-    )
-
-    /// 配置持久化缓存文件名。
-    public static func configure(fileName: String, queueLabel: String) {
-        _ = queueLabel
-        configuredFileName.withLock { $0 = fileName }
-    }
 
     private struct PersistedSnapshot: Codable, Equatable, Sendable {
         var specs: [String: RemoteThinkingSpec]
@@ -36,16 +26,48 @@ public final class ModelThinkingCache: Sendable {
     private struct State: Sendable {
         var specs: [String: RemoteThinkingSpec]
         var contextWindows: [String: Int]
-        var pendingSnapshot: PersistedSnapshot?
-        var isPersisting = false
+    }
+
+    private actor PersistenceWriter {
+        private let fileURL: URL
+        private var pendingSnapshot: PersistedSnapshot?
+        private var activeTask: Task<Void, Never>?
+
+        init(fileURL: URL) {
+            self.fileURL = fileURL
+        }
+
+        func enqueue(_ snapshot: PersistedSnapshot) {
+            pendingSnapshot = snapshot
+            if activeTask == nil {
+                activeTask = Task(priority: .utility) { [weak self] in
+                    await self?.drainLoop()
+                }
+            }
+        }
+
+        func flush() async {
+            while let task = activeTask {
+                await task.value
+            }
+        }
+
+        private func drainLoop() async {
+            while let snapshot = pendingSnapshot {
+                pendingSnapshot = nil
+                ModelThinkingCache.write(snapshot, to: fileURL)
+            }
+            activeTask = nil
+        }
     }
 
     private let fileURL: URL
     private let state: LockedState<State>
+    private let writer: PersistenceWriter
+    private let pendingEnqueueTask = LockedState<Task<Void, Never>?>(initialState: nil)
 
     public init(fileURL: URL? = nil) {
-        let fileName = Self.configuredFileName.withLock { $0 }
-        let resolvedURL = fileURL ?? Self.defaultFileURL(fileName: fileName)
+        let resolvedURL = fileURL ?? Self.defaultFileURL(fileName: "model_thinking_specs.json")
         let loaded: PersistedSnapshot
         if let data = try? Data(contentsOf: resolvedURL),
            let saved = try? JSONDecoder().decode(PersistedSnapshot.self, from: data) {
@@ -57,6 +79,7 @@ public final class ModelThinkingCache: Sendable {
         self.state = LockedState(
             initialState: State(specs: loaded.specs, contextWindows: loaded.contextWindows)
         )
+        self.writer = PersistenceWriter(fileURL: resolvedURL)
     }
 
     public func record(providerID: String, model: String, spec: RemoteThinkingSpec) {
@@ -70,8 +93,7 @@ public final class ModelThinkingCache: Sendable {
         replaceProvider: Bool = true
     ) {
         let prefix = "\(providerID)|"
-        var shouldStartPersist = false
-        state.withLock { state in
+        let snapshotToWrite: PersistedSnapshot? = state.withLock { state in
             var changed = false
             if replaceProvider {
                 let previousSpecCount = state.specs.count
@@ -99,20 +121,30 @@ public final class ModelThinkingCache: Sendable {
                     changed = true
                 }
             }
-            if changed {
-                state.pendingSnapshot = PersistedSnapshot(
-                    specs: state.specs,
-                    contextWindows: state.contextWindows
-                )
-                if !state.isPersisting {
-                    state.isPersisting = true
-                    shouldStartPersist = true
+            guard changed else { return nil }
+            return PersistedSnapshot(
+                specs: state.specs,
+                contextWindows: state.contextWindows
+            )
+        }
+        if let snapshotToWrite {
+            let writer = self.writer
+            pendingEnqueueTask.withLock { previous in
+                let prior = previous
+                let next = Task(priority: .utility) {
+                    if let prior { await prior.value }
+                    await writer.enqueue(snapshotToWrite)
                 }
+                previous = next
             }
         }
-        if shouldStartPersist {
-            drainPendingSnapshots()
-        }
+    }
+
+    /// 等待所有挂起的缓存写盘完成，供测试与生命周期收尾使用。
+    public func flush() async {
+        let enqueue = pendingEnqueueTask.withLock { $0 }
+        await enqueue?.value
+        await writer.flush()
     }
 
     public func hasCachedSpecs(providerID: String) -> Bool {
@@ -142,26 +174,6 @@ public final class ModelThinkingCache: Sendable {
         return directory.appendingPathComponent(fileName)
     }
 
-    /// 后台任务串行排空最新快照；同一时刻仅存在一个排空循环，写盘期间不持有状态锁。
-    private func drainPendingSnapshots() {
-        Task.detached(priority: .utility) { [self] in
-            while let snapshot = takePendingSnapshot() {
-                Self.write(snapshot, to: fileURL)
-            }
-        }
-    }
-
-    private func takePendingSnapshot() -> PersistedSnapshot? {
-        state.withLock { state in
-            guard let snapshot = state.pendingSnapshot else {
-                state.isPersisting = false
-                return nil
-            }
-            state.pendingSnapshot = nil
-            return snapshot
-        }
-    }
-
     private static func write(_ snapshot: PersistedSnapshot, to url: URL) {
         guard let encoded = try? JSONEncoder().encode(snapshot) else { return }
         let directory = url.deletingLastPathComponent()
@@ -174,7 +186,24 @@ public final class ModelThinkingCache: Sendable {
     }
 }
 
-/// 从 `/models` 响应提取模型列表并同步匹配思考能力。
+/// `/models` 响应纯解析结果，不含任何全局缓存写入副作用。
+public struct ExtractedModelList: Sendable, Equatable {
+    public var ids: [String]
+    public var specs: [String: RemoteThinkingSpec]
+    public var contextWindows: [String: Int]
+
+    public init(
+        ids: [String],
+        specs: [String: RemoteThinkingSpec] = [:],
+        contextWindows: [String: Int] = [:]
+    ) {
+        self.ids = ids
+        self.specs = specs
+        self.contextWindows = contextWindows
+    }
+}
+
+/// 从 `/models` 响应纯解码模型列表、思考能力与上下文窗口。
 public enum RemoteModelMetadataExtractor {
     private static let reasoningParamTokens: Set<String> = [
         "reasoning", "include_reasoning", "thinking", "reasoning_effort",
@@ -186,49 +215,227 @@ public enum RemoteModelMetadataExtractor {
         var levels: Set<ThinkingLevel> = []
     }
 
-    public static func parseOpenAIStyleModels(
-        from data: Data,
-        providerID: String,
-        cache: ModelThinkingCache = .shared
-    ) throws -> [String] {
-        guard let root = try? JSONDecoder().decode(JSONValue.self, from: data),
-              let list = root["data"]?.arrayValue else {
-            throw LLMError.decoding("模型列表结构不符合预期")
-        }
-        return extractList(
-            list,
-            idTransform: { $0["id"]?.stringValue },
-            providerID: providerID,
-            cache: cache
-        )
+    // MARK: - 轻量 Decodable 线格式（避免 JSONValue 多分支试错解码抛错）
+
+    private struct OpenAIModelsEnvelope: Decodable {
+        let data: [ModelRecord]
     }
 
-    public static func parseGeminiModels(
-        from data: Data,
-        providerID: String,
-        cache: ModelThinkingCache = .shared
-    ) throws -> [String] {
-        guard let root = try? JSONDecoder().decode(JSONValue.self, from: data),
-              let list = root["models"]?.arrayValue else {
+    private struct GeminiModelsEnvelope: Decodable {
+        let models: [ModelRecord]
+    }
+
+    private struct TopProviderRecord: Decodable {
+        let context_length: Int?
+    }
+
+    private struct EffortSupportValue: Decodable {
+        let boolValue: Bool?
+        let supported: Bool?
+
+        private enum CodingKeys: String, CodingKey {
+            case supported
+        }
+
+        init(from decoder: Decoder) throws {
+            if let container = try? decoder.singleValueContainer(),
+               let flag = try? container.decode(Bool.self) {
+                self.boolValue = flag
+                self.supported = nil
+                return
+            }
+            if let keyed = try? decoder.container(keyedBy: CodingKeys.self) {
+                self.boolValue = nil
+                self.supported = try? keyed.decodeIfPresent(Bool.self, forKey: .supported)
+                return
+            }
+            self.boolValue = nil
+            self.supported = nil
+        }
+
+        var isSupported: Bool {
+            boolValue == true || supported == true
+        }
+    }
+
+    private struct CapThinkingDisabledRecord: Decodable {
+        let supported: Bool?
+    }
+
+    private struct CapThinkingTypesRecord: Decodable {
+        let disabled: CapThinkingDisabledRecord?
+    }
+
+    private struct CapThinkingRecord: Decodable {
+        let supported: Bool?
+        let types: CapThinkingTypesRecord?
+    }
+
+    private struct CapabilitiesRecord: Decodable {
+        let context_window: Int?
+        let thinking: CapThinkingRecord?
+        let effort: [String: EffortSupportValue]?
+        let supported_efforts: [String]?
+        let thinking_levels: [String]?
+        let reasoning_efforts: [String]?
+        let supported_reasoning_efforts: [String]?
+        let levels: [String]?
+        let efforts: [String]?
+    }
+
+    private struct ReasoningFlagOrObject: Decodable {
+        let boolValue: Bool?
+        let supported: Bool?
+        let enabled: Bool?
+        let mandatory: Bool?
+        let default_effort: String?
+        let default_enabled: Bool?
+        let supports_max_tokens: Bool?
+        let supported_efforts: [String]?
+        let thinking_levels: [String]?
+        let reasoning_efforts: [String]?
+        let supported_reasoning_efforts: [String]?
+        let levels: [String]?
+        let efforts: [String]?
+
+        private enum CodingKeys: String, CodingKey {
+            case supported, enabled, mandatory, default_effort, default_enabled, supports_max_tokens
+            case supported_efforts, thinking_levels, reasoning_efforts, supported_reasoning_efforts
+            case levels, efforts
+        }
+
+        init(from decoder: Decoder) throws {
+            if let single = try? decoder.singleValueContainer(),
+               let flag = try? single.decode(Bool.self) {
+                self.boolValue = flag
+                self.supported = nil
+                self.enabled = nil
+                self.mandatory = nil
+                self.default_effort = nil
+                self.default_enabled = nil
+                self.supports_max_tokens = nil
+                self.supported_efforts = nil
+                self.thinking_levels = nil
+                self.reasoning_efforts = nil
+                self.supported_reasoning_efforts = nil
+                self.levels = nil
+                self.efforts = nil
+                return
+            }
+            if let keyed = try? decoder.container(keyedBy: CodingKeys.self) {
+                self.boolValue = nil
+                self.supported = try? keyed.decodeIfPresent(Bool.self, forKey: .supported)
+                self.enabled = try? keyed.decodeIfPresent(Bool.self, forKey: .enabled)
+                self.mandatory = try? keyed.decodeIfPresent(Bool.self, forKey: .mandatory)
+                self.default_effort = try? keyed.decodeIfPresent(String.self, forKey: .default_effort)
+                self.default_enabled = try? keyed.decodeIfPresent(Bool.self, forKey: .default_enabled)
+                self.supports_max_tokens = try? keyed.decodeIfPresent(Bool.self, forKey: .supports_max_tokens)
+                self.supported_efforts = try? keyed.decodeIfPresent([String].self, forKey: .supported_efforts)
+                self.thinking_levels = try? keyed.decodeIfPresent([String].self, forKey: .thinking_levels)
+                self.reasoning_efforts = try? keyed.decodeIfPresent([String].self, forKey: .reasoning_efforts)
+                self.supported_reasoning_efforts = try? keyed.decodeIfPresent([String].self, forKey: .supported_reasoning_efforts)
+                self.levels = try? keyed.decodeIfPresent([String].self, forKey: .levels)
+                self.efforts = try? keyed.decodeIfPresent([String].self, forKey: .efforts)
+                return
+            }
+            self.boolValue = nil
+            self.supported = nil
+            self.enabled = nil
+            self.mandatory = nil
+            self.default_effort = nil
+            self.default_enabled = nil
+            self.supports_max_tokens = nil
+            self.supported_efforts = nil
+            self.thinking_levels = nil
+            self.reasoning_efforts = nil
+            self.supported_reasoning_efforts = nil
+            self.levels = nil
+            self.efforts = nil
+        }
+
+        var isObjectPresent: Bool { boolValue == nil }
+
+        var hasRichReasoningKeys: Bool {
+            supported_efforts != nil
+                || default_effort != nil
+                || default_enabled != nil
+                || mandatory != nil
+                || supports_max_tokens != nil
+        }
+
+        var firstEffortList: [String]? {
+            supported_efforts ?? thinking_levels ?? reasoning_efforts
+                ?? supported_reasoning_efforts ?? levels ?? efforts
+        }
+    }
+
+    private struct ModelRecord: Decodable {
+        let id: String?
+        let name: String?
+        let context_length: Int?
+        let context_window: Int?
+        let max_context_length: Int?
+        let max_input_tokens: Int?
+        let inputTokenLimit: Int?
+        let input_token_limit: Int?
+        let top_provider: TopProviderRecord?
+        let capabilities: CapabilitiesRecord?
+        let thinking: ReasoningFlagOrObject?
+        let reasoning: ReasoningFlagOrObject?
+        let supports_thinking: Bool?
+        let supports_reasoning: Bool?
+        let supported_parameters: [String]?
+        let mandatory: Bool?
+        let supported_efforts: [String]?
+        let thinking_levels: [String]?
+        let reasoning_efforts: [String]?
+        let supported_reasoning_efforts: [String]?
+        let levels: [String]?
+        let efforts: [String]?
+
+        var firstEffortList: [String]? {
+            supported_efforts ?? thinking_levels ?? reasoning_efforts
+                ?? supported_reasoning_efforts ?? levels ?? efforts
+        }
+
+        var extractedContextWindow: Int? {
+            let candidates: [Int?] = [
+                context_length,
+                context_window,
+                max_context_length,
+                max_input_tokens,
+                inputTokenLimit,
+                input_token_limit,
+                top_provider?.context_length,
+                capabilities?.context_window,
+            ]
+            return candidates.compactMap { $0 }.first { $0 >= 1024 }
+        }
+    }
+
+    // MARK: - 公开纯解析接口
+
+    public static func parseOpenAIStyleModels(from data: Data) throws -> ExtractedModelList {
+        guard let envelope = try? JSONDecoder().decode(OpenAIModelsEnvelope.self, from: data) else {
             throw LLMError.decoding("模型列表结构不符合预期")
         }
-        return extractList(
-            list,
-            idTransform: { item in
-                guard let name = item["name"]?.stringValue else { return nil }
-                return name.hasPrefix("models/") ? String(name.dropFirst("models/".count)) : name
-            },
-            providerID: providerID,
-            cache: cache
-        )
+        return extractList(envelope.data, idTransform: { $0.id })
+    }
+
+    public static func parseGeminiModels(from data: Data) throws -> ExtractedModelList {
+        guard let envelope = try? JSONDecoder().decode(GeminiModelsEnvelope.self, from: data) else {
+            throw LLMError.decoding("模型列表结构不符合预期")
+        }
+        return extractList(envelope.models) { item in
+            guard let name = item.name else { return nil }
+            return name.hasPrefix("models/") ? String(name.dropFirst("models/".count)) : name
+        }
     }
 
     private static func extractList(
-        _ items: [JSONValue],
-        idTransform: (JSONValue) -> String?,
-        providerID: String,
-        cache: ModelThinkingCache
-    ) -> [String] {
+        _ items: [ModelRecord],
+        idTransform: (ModelRecord) -> String?
+    ) -> ExtractedModelList {
         var seen = Set<String>()
         var ids: [String] = []
         var specs: [String: RemoteThinkingSpec] = [:]
@@ -239,84 +446,62 @@ public enum RemoteModelMetadataExtractor {
             if let spec = extractSpec(from: item) {
                 specs[raw] = spec
             }
-            if let window = extractContextWindow(from: item) {
+            if let window = item.extractedContextWindow {
                 contextWindows[raw] = window
             }
             if seen.insert(raw).inserted {
                 ids.append(raw)
             }
         }
-        cache.recordBatch(
-            providerID: providerID,
-            specs: specs,
-            contextWindows: contextWindows
-        )
-        return ids.sorted()
+        return ExtractedModelList(ids: ids.sorted(), specs: specs, contextWindows: contextWindows)
     }
 
-    /// 从上游 `/models` 单条模型记录中提取上下文窗口长度（token）。
-    public static func extractContextWindow(from item: JSONValue) -> Int? {
-        let candidates: [Int?] = [
-            item["context_length"]?.intValue,
-            item["context_window"]?.intValue,
-            item["max_context_length"]?.intValue,
-            item["max_input_tokens"]?.intValue,
-            item["inputTokenLimit"]?.intValue,
-            item["input_token_limit"]?.intValue,
-            item["top_provider"]?["context_length"]?.intValue,
-            item["capabilities"]?["context_window"]?.intValue,
-        ]
-        return candidates.compactMap { $0 }.first { $0 >= 1024 }
-    }
-
-    public static func extractSpec(from item: JSONValue) -> RemoteThinkingSpec? {
-        let capabilities = item["capabilities"]?.objectValue
-        let thinkingObj = item["thinking"]?.objectValue
-        let reasoningObj = item["reasoning"]?.objectValue
-        let capThinking = capabilities?["thinking"]?.objectValue
-        let capEffort = capabilities?["effort"]?.objectValue
-
-        let supportedParams = stringArray(from: item["supported_parameters"])
+    private static func extractSpec(from item: ModelRecord) -> RemoteThinkingSpec? {
+        let supportedParams = item.supported_parameters
         let loweredParams = Set((supportedParams ?? []).map {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         })
         let paramsMentionReasoning = !loweredParams.isDisjoint(with: reasoningParamTokens)
-        let mandatory = firstBool(
-            in: [reasoningObj, thinkingObj, item.objectValue],
-            keys: ["mandatory"]
-        )
-        let rawEfforts = firstStringArray(
-            in: [item.objectValue, capabilities, thinkingObj, reasoningObj],
-            keys: [
-                "supported_efforts", "thinking_levels", "reasoning_efforts",
-                "supported_reasoning_efforts", "levels", "efforts",
-            ]
-        )
+        let mandatory = item.reasoning?.mandatory ?? item.thinking?.mandatory ?? item.mandatory
+        let rawEfforts = item.firstEffortList
+            ?? item.capabilities.flatMap {
+                $0.supported_efforts ?? $0.thinking_levels ?? $0.reasoning_efforts
+                    ?? $0.supported_reasoning_efforts ?? $0.levels ?? $0.efforts
+            }
+            ?? item.thinking?.firstEffortList
+            ?? item.reasoning?.firstEffortList
 
-        let hasRichMetadata = reasoningObj != nil
-            || capThinking != nil
-            || capEffort != nil
+        let hasRichMetadata = (item.reasoning?.isObjectPresent == true)
+            || item.capabilities?.thinking != nil
+            || item.capabilities?.effort != nil
             || rawEfforts != nil
 
         var resolution = ReasoningResolution(
             supportsReasoning: paramsMentionReasoning ? true : nil,
             canDisable: nil
         )
-        applyFallbackReasoningFlag(
-            &resolution,
-            dicts: [item.objectValue, capabilities, thinkingObj, reasoningObj]
-        )
+        // 仅在专用 thinking/reasoning 子对象内检查 supported/enabled，避免误读模型顶层状态字段。
+        if resolution.supportsReasoning == nil {
+            resolution.supportsReasoning = item.thinking?.boolValue
+                ?? item.reasoning?.boolValue
+                ?? item.supports_thinking
+                ?? item.supports_reasoning
+                ?? item.thinking?.supported
+                ?? item.thinking?.enabled
+                ?? item.reasoning?.supported
+                ?? item.reasoning?.enabled
+        }
         applyMandatory(mandatory, to: &resolution)
-        applyReasoningObjectSignal(reasoningObj, to: &resolution)
-        applyCapabilitySignals(capThinking, to: &resolution)
-        applyCapEffort(capEffort, to: &resolution)
+        if let reasoning = item.reasoning, reasoning.isObjectPresent,
+           resolution.supportsReasoning == nil, reasoning.hasRichReasoningKeys {
+            resolution.supportsReasoning = true
+        }
+        applyCapabilitySignals(item.capabilities?.thinking, to: &resolution)
+        applyCapEffort(item.capabilities?.effort, to: &resolution)
         applyRawEfforts(rawEfforts, mandatory: mandatory, to: &resolution)
-        gateOnSupportedParameters(
-            supportedParams: supportedParams,
-            paramsMentionReasoning: paramsMentionReasoning,
-            hasRichMetadata: hasRichMetadata,
-            to: &resolution
-        )
+        if supportedParams != nil, !paramsMentionReasoning, !hasRichMetadata {
+            resolution.supportsReasoning = false
+        }
 
         guard let supportsReasoning = resolution.supportsReasoning else { return nil }
         let parsedLevels = resolution.levels.isEmpty
@@ -326,17 +511,6 @@ public enum RemoteModelMetadataExtractor {
             supportsReasoning: supportsReasoning,
             levels: parsedLevels,
             canDisable: resolution.canDisable
-        )
-    }
-
-    private static func applyFallbackReasoningFlag(
-        _ resolution: inout ReasoningResolution,
-        dicts: [[String: JSONValue]?]
-    ) {
-        guard resolution.supportsReasoning == nil else { return }
-        resolution.supportsReasoning = firstBool(
-            in: dicts,
-            keys: ["thinking", "reasoning", "supports_thinking", "supports_reasoning", "supported", "enabled"]
         )
     }
 
@@ -353,42 +527,27 @@ public enum RemoteModelMetadataExtractor {
         }
     }
 
-    private static func applyReasoningObjectSignal(
-        _ reasoningObj: [String: JSONValue]?,
-        to resolution: inout ReasoningResolution
-    ) {
-        guard let reasoningObj, resolution.supportsReasoning == nil else { return }
-        let richKeys = [
-            "supported_efforts", "default_effort", "default_enabled", "mandatory", "supports_max_tokens",
-        ]
-        if richKeys.contains(where: { reasoningObj[$0] != nil }) {
-            resolution.supportsReasoning = true
-        }
-    }
-
     private static func applyCapabilitySignals(
-        _ capThinking: [String: JSONValue]?,
+        _ capThinking: CapThinkingRecord?,
         to resolution: inout ReasoningResolution
     ) {
         guard let capThinking else { return }
-        if let capSupported = capThinking["supported"]?.boolValue {
+        if let capSupported = capThinking.supported {
             resolution.supportsReasoning = capSupported
         }
-        if let disabledSupported = capThinking["types"]?["disabled"]?["supported"]?.boolValue {
+        if let disabledSupported = capThinking.types?.disabled?.supported {
             resolution.canDisable = disabledSupported
         }
     }
 
     private static func applyCapEffort(
-        _ capEffort: [String: JSONValue]?,
+        _ capEffort: [String: EffortSupportValue]?,
         to resolution: inout ReasoningResolution
     ) {
         guard let capEffort else { return }
         for (key, value) in capEffort {
             guard let level = ThinkingLevel.parse(key), level != .off else { continue }
-            let isSupported = value.boolValue == true
-                || value["supported"]?.boolValue == true
-            if isSupported {
+            if value.isSupported {
                 resolution.levels.insert(level)
             }
         }
@@ -416,33 +575,5 @@ public enum RemoteModelMetadataExtractor {
         if !resolution.levels.isEmpty {
             resolution.supportsReasoning = true
         }
-    }
-
-    private static func gateOnSupportedParameters(
-        supportedParams: [String]?,
-        paramsMentionReasoning: Bool,
-        hasRichMetadata: Bool,
-        to resolution: inout ReasoningResolution
-    ) {
-        guard supportedParams != nil, !paramsMentionReasoning, !hasRichMetadata else { return }
-        resolution.supportsReasoning = false
-    }
-
-    private static func firstBool(in dicts: [[String: JSONValue]?], keys: [String]) -> Bool? {
-        dicts.lazy.compactMap { $0 }.compactMap { dict in
-            keys.lazy.compactMap { dict[$0]?.boolValue }.first
-        }.first
-    }
-
-    private static func firstStringArray(in dicts: [[String: JSONValue]?], keys: [String]) -> [String]? {
-        dicts.lazy.compactMap { $0 }.compactMap { dict in
-            keys.lazy.compactMap { stringArray(from: dict[$0]) }.first
-        }.first
-    }
-
-    private static func stringArray(from value: JSONValue?) -> [String]? {
-        guard let array = value?.arrayValue else { return nil }
-        let strings = array.compactMap(\.stringValue)
-        return strings.count == array.count ? strings : nil
     }
 }

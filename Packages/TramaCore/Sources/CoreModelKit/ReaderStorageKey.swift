@@ -18,10 +18,6 @@ public enum ReaderStorageKey {
 public enum AppStorageKey {
     public static let activeProjectID = "root.activeProjectID"
 
-    public static func providerSessionID(_ providerID: String) -> String {
-        "trama.session.\(providerID)"
-    }
-
     public static func dismissedAuditFindings(_ projectID: String) -> String {
         "narrative.auditDismissed.\(projectID)"
     }

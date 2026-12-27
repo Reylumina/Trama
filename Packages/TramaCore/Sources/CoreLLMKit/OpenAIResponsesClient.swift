@@ -456,11 +456,8 @@ public struct OpenAIResponsesClient: LLMWireCodec {
         return (textParts, reasoningParts, toolCalls)
     }
 
-    public func decodeModels(from data: Data) throws -> [String] {
-        try RemoteModelMetadataExtractor.parseOpenAIStyleModels(
-            from: data,
-            providerID: provider.id
-        )
+    public func decodeModels(from data: Data) throws -> ExtractedModelList {
+        try RemoteModelMetadataExtractor.parseOpenAIStyleModels(from: data)
     }
 
     // MARK: - 线格式

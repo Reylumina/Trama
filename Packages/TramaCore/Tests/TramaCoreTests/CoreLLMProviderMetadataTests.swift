@@ -109,8 +109,7 @@ struct CoreLLMProviderMetadataTests {
             level: .minimal,
             wireFormat: .geminiThinkingConfig,
             constraints: ThinkingConstraints(),
-            omitThinking: false,
-            forceThinkingDisabledLiteral: false
+            omitThinking: false
         )
         #expect(minimal.geminiWireLevel == "MINIMAL")
     }
@@ -119,7 +118,10 @@ struct CoreLLMProviderMetadataTests {
     func thinkingCapabilityMatrixAcrossProviders() throws {
         let base = LLMRequest(model: "m", messages: [.user("hi")], stream: false)
         func body(_ request: LLMRequest, provider: ProviderSetting) throws -> JSONValue {
-            try JSONDecoder().decode(JSONValue.self, from: request.jsonBody(provider: provider))
+            try JSONDecoder().decode(
+                JSONValue.self,
+                from: OpenAICompatibleClient.requestBody(for: request, provider: provider)
+            )
         }
 
         let dsOff = try body(base, provider: ProviderSetting(kind: .deepseek, model: "m", thinkingLevel: .off))
@@ -191,28 +193,25 @@ struct CoreLLMProviderMetadataTests {
         {
           "data": [
             { "id": "dyn-reasoning", "thinking_levels": ["low", "high"] },
-            { "id": "dyn-plain", "supported_parameters": ["temperature", "max_tokens"] }
+            { "id": "dyn-plain", "supported_parameters": ["temperature", "max_tokens"] },
+            { "id": "gpt-4o-mini", "enabled": true, "supported": true }
           ]
         }
         """.data(using: .utf8)!
-        let parsedIDs = try RemoteModelMetadataExtractor.parseOpenAIStyleModels(
-            from: dynamicJSON,
-            providerID: "dyn-p",
-            cache: cache
-        )
-        #expect(parsedIDs == ["dyn-plain", "dyn-reasoning"])
+        let parsed = try RemoteModelMetadataExtractor.parseOpenAIStyleModels(from: dynamicJSON)
+        #expect(parsed.ids == ["dyn-plain", "dyn-reasoning", "gpt-4o-mini"])
+        #expect(parsed.specs["gpt-4o-mini"] == nil)
+        #expect(!cache.hasCachedSpecs(providerID: "dyn-p"))
+        cache.recordBatch(providerID: "dyn-p", specs: parsed.specs, contextWindows: parsed.contextWindows)
         let dynReasoning = ProviderSetting(id: "dyn-p", kind: .openAICompatible, model: "dyn-reasoning", thinkingLevel: .medium)
         #expect(dynReasoning.thinkingCapability(for: "dyn-reasoning", cache: cache).selectableLevels == [.off, .low, .high])
         let dynPlain = ProviderSetting(id: "dyn-p", kind: .openAICompatible, model: "dyn-plain", thinkingLevel: .high)
         #expect(!dynPlain.thinkingCapability(for: "dyn-plain", cache: cache).isSupported)
 
         let routerJSON = #"{"data":[{"id":"or-mandatory","reasoning":{"mandatory":true,"supported_efforts":["max","high","low"]}},{"id":"or-minimal","reasoning":{"supported_efforts":["minimal","high"]}},{"id":"or-bare-mandatory","mandatory":true}]}"#.data(using: .utf8)!
-        let routerIDs = try RemoteModelMetadataExtractor.parseOpenAIStyleModels(
-            from: routerJSON,
-            providerID: "or-p",
-            cache: cache
-        )
-        #expect(routerIDs == ["or-bare-mandatory", "or-mandatory", "or-minimal"])
+        let routerParsed = try RemoteModelMetadataExtractor.parseOpenAIStyleModels(from: routerJSON)
+        cache.recordBatch(providerID: "or-p", specs: routerParsed.specs, contextWindows: routerParsed.contextWindows)
+        #expect(routerParsed.ids == ["or-bare-mandatory", "or-mandatory", "or-minimal"])
         #expect(cache.hasCachedSpecs(providerID: "or-p"))
         #expect(!cache.hasCachedSpecs(providerID: "missing-p"))
 
@@ -224,11 +223,8 @@ struct CoreLLMProviderMetadataTests {
         #expect(bare.thinkingCapability(for: "or-bare-mandatory", cache: cache).selectableLevels == ThinkingLevel.fullOnLadder)
 
         let anthropicJSON = #"{"data":[{"id":"claude-opus-5-6","capabilities":{"thinking":{"supported":true,"types":{"disabled":{"supported":false}}},"effort":{"low":{"supported":true},"high":{"supported":true},"xhigh":{"supported":false}}}}]}"#.data(using: .utf8)!
-        _ = try RemoteModelMetadataExtractor.parseOpenAIStyleModels(
-            from: anthropicJSON,
-            providerID: "anth-p",
-            cache: cache
-        )
+        let anthropicParsed = try RemoteModelMetadataExtractor.parseOpenAIStyleModels(from: anthropicJSON)
+        cache.recordBatch(providerID: "anth-p", specs: anthropicParsed.specs, contextWindows: anthropicParsed.contextWindows)
         let claude = ProviderSetting(id: "anth-p", kind: .anthropic, model: "claude-opus-5-6", thinkingLevel: .off)
         #expect(claude.thinkingCapability(for: "claude-opus-5-6", cache: cache).selectableLevels == [.low, .high])
     }
@@ -279,7 +275,10 @@ struct CoreLLMProviderMetadataTests {
         #expect(routerOff.thinkingCapability.selectableLevels == [.off] + ThinkingLevel.fullOnLadder)
         let routerBody = try JSONDecoder().decode(
             JSONValue.self,
-            from: LLMRequest(model: "openrouter-model", messages: [.user("hi")], stream: false).jsonBody(provider: routerOff)
+            from: OpenAICompatibleClient.requestBody(
+                for: LLMRequest(model: "openrouter-model", messages: [.user("hi")], stream: false),
+                provider: routerOff
+            )
         )
         #expect(routerBody["reasoning"]?["enabled"]?.boolValue == false)
         #expect(routerBody["reasoning"]?["effort"] == nil)
@@ -314,21 +313,7 @@ struct CoreLLMProviderMetadataTests {
         #expect(cache.spec(providerID: "provider-b", model: "other-model") == other)
         #expect(cache.hasCachedSpecs(providerID: "provider-b"))
 
-        let deadline = ContinuousClock.now + .seconds(3)
-        var persisted = false
-        while ContinuousClock.now < deadline {
-            let probe = ModelThinkingCache(fileURL: cacheURL)
-            if probe.spec(providerID: "provider-a", model: "new-model") == current,
-               probe.contextWindow(providerID: "provider-a", model: "new-model") == 500_000,
-               probe.spec(providerID: "provider-b", model: "other-model") == other,
-               probe.spec(providerID: "provider-a", model: "old-model") == nil {
-                persisted = true
-                break
-            }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(persisted)
-
+        await cache.flush()
         let reloaded = ModelThinkingCache(fileURL: cacheURL)
         #expect(reloaded.spec(providerID: "provider-a", model: "new-model") == current)
         #expect(reloaded.contextWindow(providerID: "provider-a", model: "new-model") == 500_000)
@@ -349,10 +334,11 @@ struct CoreLLMProviderMetadataTests {
           ]
         }
         """.data(using: .utf8)!
-        _ = try RemoteModelMetadataExtractor.parseOpenAIStyleModels(
-            from: openAIJSON,
+        let openAIParsed = try RemoteModelMetadataExtractor.parseOpenAIStyleModels(from: openAIJSON)
+        cache.recordBatch(
             providerID: "ctx-openai",
-            cache: cache
+            specs: openAIParsed.specs,
+            contextWindows: openAIParsed.contextWindows
         )
         let customProvider = ProviderSetting(id: "ctx-openai", kind: .openRouter, model: "custom/long-model")
         #expect(customProvider.resolvedContextWindow(cache: cache) == 524_288)
@@ -366,10 +352,11 @@ struct CoreLLMProviderMetadataTests {
           ]
         }
         """.data(using: .utf8)!
-        _ = try RemoteModelMetadataExtractor.parseGeminiModels(
-            from: geminiJSON,
+        let geminiParsed = try RemoteModelMetadataExtractor.parseGeminiModels(from: geminiJSON)
+        cache.recordBatch(
             providerID: "ctx-gemini",
-            cache: cache
+            specs: geminiParsed.specs,
+            contextWindows: geminiParsed.contextWindows
         )
         let geminiProvider = ProviderSetting(id: "ctx-gemini", kind: .gemini, model: "gemini-custom")
         #expect(geminiProvider.resolvedContextWindow(cache: cache) == 2_097_152)

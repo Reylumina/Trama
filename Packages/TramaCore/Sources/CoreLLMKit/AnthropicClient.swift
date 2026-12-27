@@ -368,11 +368,8 @@ public struct AnthropicClient: LLMWireCodec {
         )
     }
 
-    public func decodeModels(from data: Data) throws -> [String] {
-        try RemoteModelMetadataExtractor.parseOpenAIStyleModels(
-            from: data,
-            providerID: provider.id
-        )
+    public func decodeModels(from data: Data) throws -> ExtractedModelList {
+        try RemoteModelMetadataExtractor.parseOpenAIStyleModels(from: data)
     }
 
     public func shouldRetryWithoutThinking(status: Int, body: String) -> Bool {

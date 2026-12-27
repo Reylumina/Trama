@@ -226,10 +226,10 @@ enum TextFileCodec {
         session: S,
         files: FileStore,
         format: BodyExportFormat
-    ) async -> String {
+    ) async throws -> String {
         let projectID = session.project.id
         let loadedText = session.canReadByPage ? nil : session.manuscript
-        return await Task.detached(priority: .userInitiated) {
+        return try await Task.detached(priority: .userInitiated) {
             let raw: String
             if let loadedText {
                 raw = loadedText
@@ -237,8 +237,12 @@ enum TextFileCodec {
                 switch files.loadBodyResult(projectID) {
                 case .loaded(let body):
                     raw = body.text
-                case .missing, .corrupted, .keyUnavailable:
+                case .missing:
                     raw = ""
+                case .keyUnavailable:
+                    throw FileStore.BodyLoadError.payloadUnavailable("系统钥匙串加密密钥暂时不可用")
+                case .corrupted:
+                    throw FileStore.BodyLoadError.payloadUnavailable("正文分页数据损坏或无法解密")
                 }
             }
             return switch format {

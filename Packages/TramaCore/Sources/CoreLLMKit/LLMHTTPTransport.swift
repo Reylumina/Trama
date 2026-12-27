@@ -109,7 +109,7 @@ public protocol LLMWireCodec: Sendable {
     func finalizedToolCalls(state: StreamState) -> [LLMToolCall]
 
     func decodeCompletion(from data: Data) throws -> LLMCompletionPayload
-    func decodeModels(from data: Data) throws -> [String]
+    func decodeModels(from data: Data) throws -> ExtractedModelList
     func shouldRetryWithoutThinking(status: Int, body: String) -> Bool
 }
 
@@ -126,12 +126,55 @@ public extension LLMWireCodec {
     }
 }
 
-private struct UnconfiguredLLMHTTPExecutor: LLMHTTPExecutor {
-    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+/// 显式注入的 LLM 传输层依赖环境：消除全局可变服务定位器。
+public struct LLMTransportEnvironment: Sendable {
+    public var executor: any LLMHTTPExecutor
+    public var sessionStore: any ProviderSessionStore
+    public var sessionKeyBuilder: @Sendable (String) -> String
+    public var thinkingCache: ModelThinkingCache
+
+    public init(
+        executor: any LLMHTTPExecutor,
+        sessionStore: any ProviderSessionStore,
+        sessionKeyBuilder: @escaping @Sendable (String) -> String,
+        thinkingCache: ModelThinkingCache
+    ) {
+        self.executor = executor
+        self.sessionStore = sessionStore
+        self.sessionKeyBuilder = sessionKeyBuilder
+        self.thinkingCache = thinkingCache
+    }
+
+    public func sessionIdentifier(for providerID: String) -> String {
+        ProviderSession.identifier(
+            for: providerID,
+            store: sessionStore,
+            keyBuilder: sessionKeyBuilder
+        )
+    }
+
+    public static func inMemory(
+        executor: any LLMHTTPExecutor = UnconfiguredLLMHTTPExecutor(),
+        sessionKeyBuilder: @escaping @Sendable (String) -> String = { "provider.session.\($0)" },
+        thinkingCache: ModelThinkingCache = .shared
+    ) -> LLMTransportEnvironment {
+        LLMTransportEnvironment(
+            executor: executor,
+            sessionStore: InMemoryProviderSessionStore(),
+            sessionKeyBuilder: sessionKeyBuilder,
+            thinkingCache: thinkingCache
+        )
+    }
+}
+
+public struct UnconfiguredLLMHTTPExecutor: LLMHTTPExecutor {
+    public init() {}
+
+    public func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         throw LLMError.decoding("未注册 LLMHTTPExecutor")
     }
 
-    func bytes(
+    public func bytes(
         for request: URLRequest
     ) async throws -> (AsyncThrowingStream<Data, Error>, HTTPURLResponse) {
         throw LLMError.decoding("未注册 LLMHTTPExecutor")
@@ -139,18 +182,6 @@ private struct UnconfiguredLLMHTTPExecutor: LLMHTTPExecutor {
 }
 
 public enum LLMHTTPTransport {
-    private static let executorState = LockedState<any LLMHTTPExecutor>(
-        initialState: UnconfiguredLLMHTTPExecutor()
-    )
-
-    public static func register(_ executor: any LLMHTTPExecutor) {
-        executorState.withLock { $0 = executor }
-    }
-
-    public static var currentExecutor: any LLMHTTPExecutor {
-        executorState.withLock { $0 }
-    }
-
     /// 规范化基础地址并拼接子路径；若传入 `versionPrefix`（如 `/v1`、`/v1beta`），避免重复拼接。
     public static func endpointURL(
         base: String,
@@ -173,7 +204,7 @@ public enum LLMHTTPTransport {
         return url
     }
 
-    /// 构造统一的 JSON/SSE 请求，收口缓存策略、标准头、幂等键与会话亲和头。
+    /// 构造统一的 JSON/SSE 请求，收口缓存策略、默认超时、标准头与幂等键。
     static func makeRequest(
         url: URL,
         method: String? = nil,
@@ -188,9 +219,7 @@ public enum LLMHTTPTransport {
         var request = URLRequest(url: url)
         request.httpMethod = method ?? (body == nil ? "GET" : "POST")
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        if let timeoutInterval {
-            request.timeoutInterval = timeoutInterval
-        }
+        request.timeoutInterval = timeoutInterval ?? 180
         if let authHeader, !authHeader.value.isEmpty {
             request.setValue(authHeader.value, forHTTPHeaderField: authHeader.field)
         }
@@ -199,25 +228,31 @@ public enum LLMHTTPTransport {
         for (field, value) in extraHeaders {
             request.setValue(value, forHTTPHeaderField: field)
         }
-        if let provider {
-            let style = provider.requestStyle
-            if let header = style.sessionHeader {
-                request.setValue(
-                    ProviderSession.identifier(for: provider.id),
-                    forHTTPHeaderField: header
-                )
-            } else if style.sendsSessionAffinity {
-                request.setValue(
-                    ProviderSession.identifier(for: provider.id),
-                    forHTTPHeaderField: "X-Session-Affinity"
-                )
-            }
-        }
         if let attemptId, !attemptId.trimmingCharacters(in: .whitespaces).isEmpty {
             request.setValue(attemptId, forHTTPHeaderField: "Idempotency-Key")
         }
         request.httpBody = body
         return request
+    }
+
+    /// 为请求补齐服务商会话亲和头。
+    static func applySessionHeader(
+        to request: inout URLRequest,
+        provider: ProviderSetting,
+        environment: LLMTransportEnvironment
+    ) {
+        let style = provider.requestStyle
+        if let header = style.sessionHeader {
+            request.setValue(
+                environment.sessionIdentifier(for: provider.id),
+                forHTTPHeaderField: header
+            )
+        } else if style.sendsSessionAffinity {
+            request.setValue(
+                environment.sessionIdentifier(for: provider.id),
+                forHTTPHeaderField: "X-Session-Affinity"
+            )
+        }
     }
 
     /// 包装异步流式任务，统一处理取消传递。
@@ -237,13 +272,12 @@ public enum LLMHTTPTransport {
     /// 执行单次 HTTP 请求并校验 2xx 状态码，将 URLSession/Task 取消统一映射为 `LLMError.cancelled`。
     public static func performData(
         _ urlRequest: URLRequest,
-        executor: (any LLMHTTPExecutor)? = nil
+        executor: any LLMHTTPExecutor
     ) async throws -> (Data, HTTPURLResponse) {
-        let activeExecutor = executor ?? currentExecutor
         let data: Data
         let http: HTTPURLResponse
         do {
-            (data, http) = try await activeExecutor.data(for: urlRequest)
+            (data, http) = try await executor.data(for: urlRequest)
         } catch {
             if error.isLLMCancellation { throw LLMError.cancelled }
             throw error
@@ -260,10 +294,16 @@ public enum LLMHTTPTransport {
     /// 打开 SSE 字节流并校验 2xx 状态码；非 2xx 时按 UTF-8 字节上限排空错误响应体并抛出 `LLMError.http`。
     public static func openBytes(
         _ urlRequest: URLRequest,
-        executor: (any LLMHTTPExecutor)? = nil
+        executor: any LLMHTTPExecutor
     ) async throws -> AsyncThrowingStream<Data, Error> {
-        let activeExecutor = executor ?? currentExecutor
-        let (bytes, http) = try await activeExecutor.bytes(for: urlRequest)
+        let bytes: AsyncThrowingStream<Data, Error>
+        let http: HTTPURLResponse
+        do {
+            (bytes, http) = try await executor.bytes(for: urlRequest)
+        } catch {
+            if error.isLLMCancellation { throw LLMError.cancelled }
+            throw error
+        }
         guard (200..<300).contains(http.statusCode) else {
             let body = try await drain(bytes)
             throw LLMError.http(status: http.statusCode, body: body)
@@ -458,16 +498,16 @@ public enum LLMHTTPTransport {
 /// 唯一通用客户端执行器：把协议编解码器接到统一传输、重试与收尾流程上。
 public struct LLMTransportClient<Codec: LLMWireCodec>: LLMClient {
     private let codec: Codec
-    private let executor: (any LLMHTTPExecutor)?
+    private let environment: LLMTransportEnvironment
     private let onUsage: (@Sendable (LLMUsageRecord) -> Void)?
 
     public init(
         codec: Codec,
-        executor: (any LLMHTTPExecutor)? = nil,
+        environment: LLMTransportEnvironment,
         onUsage: (@Sendable (LLMUsageRecord) -> Void)? = nil
     ) {
         self.codec = codec
-        self.executor = executor
+        self.environment = environment
         self.onUsage = onUsage
     }
 
@@ -487,10 +527,15 @@ public struct LLMTransportClient<Codec: LLMWireCodec>: LLMClient {
             var streamRequest = request
             streamRequest.stream = true
             _ = try await self.withFallback(streamRequest, allowsStreamOptions: true) { req in
-                let urlRequest = try self.codec.makeStreamRequest(for: req)
+                var urlRequest = try self.codec.makeStreamRequest(for: req)
+                LLMHTTPTransport.applySessionHeader(
+                    to: &urlRequest,
+                    provider: self.codec.provider,
+                    environment: self.environment
+                )
                 let bytes = try await LLMHTTPTransport.openBytes(
                     urlRequest,
-                    executor: self.executor
+                    executor: self.environment.executor
                 )
                 try await self.consumeStream(bytes, request: req, continuation: continuation)
             }
@@ -607,10 +652,15 @@ public struct LLMTransportClient<Codec: LLMWireCodec>: LLMClient {
         var req = request
         req.stream = false
         let payload = try await withFallback(req, allowsStreamOptions: false) { current in
-            let urlRequest = try self.codec.makeCompleteRequest(for: current)
+            var urlRequest = try self.codec.makeCompleteRequest(for: current)
+            LLMHTTPTransport.applySessionHeader(
+                to: &urlRequest,
+                provider: self.codec.provider,
+                environment: self.environment
+            )
             let (data, _) = try await LLMHTTPTransport.performData(
                 urlRequest,
-                executor: self.executor
+                executor: self.environment.executor
             )
             return try self.codec.decodeCompletion(from: data)
         }
@@ -659,12 +709,23 @@ public struct LLMTransportClient<Codec: LLMWireCodec>: LLMClient {
     // MARK: - 模型列表与连通性
 
     public func listModels() async throws -> [String] {
-        let urlRequest = try codec.makeModelsRequest()
+        var urlRequest = try codec.makeModelsRequest()
+        LLMHTTPTransport.applySessionHeader(
+            to: &urlRequest,
+            provider: codec.provider,
+            environment: environment
+        )
         let (data, _) = try await LLMHTTPTransport.performData(
             urlRequest,
-            executor: self.executor
+            executor: environment.executor
         )
-        return try codec.decodeModels(from: data)
+        let extracted = try codec.decodeModels(from: data)
+        environment.thinkingCache.recordBatch(
+            providerID: codec.provider.id,
+            specs: extracted.specs,
+            contextWindows: extracted.contextWindows
+        )
+        return extracted.ids
     }
 
     public func testConnection() async throws {
@@ -691,6 +752,7 @@ public struct LLMTransportClient<Codec: LLMWireCodec>: LLMClient {
             do {
                 return try await operation(current)
             } catch let LLMError.http(status, body) {
+                if Task.isCancelled { throw LLMError.cancelled }
                 if allowsStreamOptions,
                    !retriedStreamOptions,
                    codec.supportsStreamOptionsFallback,
@@ -716,7 +778,6 @@ public struct LLMTransportClient<Codec: LLMWireCodec>: LLMClient {
                 }
                 if !retriedThinking,
                    !current.omitThinking,
-                   !current.forceThinkingDisabledLiteral,
                    codec.shouldRetryWithoutThinking(status: status, body: body) {
                     retriedThinking = true
                     current.omitThinking = true

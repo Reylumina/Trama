@@ -11,6 +11,12 @@ final class NarrativeCoordinator {
     var revision = 0
     /// 磁盘叙事目录损坏时阻止自动覆盖，需显式重置或覆盖导入后恢复写入。
     var isCorrupted = false
+    /// 系统钥匙串暂时不可用（例如设备锁屏），阻止以空白状态覆盖现有密文文件。
+    var isKeyUnavailable = false
+
+    private var isWriteBlocked: Bool {
+        isCorrupted || isKeyUnavailable
+    }
 
     @ObservationIgnored let saveChannel = DebouncedSaveChannel<Void>(debounceInterval: .milliseconds(600))
     @ObservationIgnored var lastSavedState: NarrativeState?
@@ -70,7 +76,7 @@ final class NarrativeCoordinator {
     @discardableResult
     func ensureState() -> NarrativeState {
         if let state { return state }
-        if isCorrupted { return NarrativeState() }
+        if isWriteBlocked { return NarrativeState() }
         let workspace = makeFreshState()
         self.state = workspace
         self.revision &+= 1
@@ -81,7 +87,7 @@ final class NarrativeCoordinator {
         _ workspace: NarrativeState,
         persistSynchronously: Bool = false
     ) {
-        guard !isCorrupted else { return }
+        guard !isWriteBlocked else { return }
         self.state = workspace
         revision &+= 1
         if persistSynchronously {
@@ -97,7 +103,7 @@ final class NarrativeCoordinator {
         _ delta: PlotNodeDelta,
         summary: String
     ) throws -> NarrativeSnapshot {
-        guard !isCorrupted else {
+        guard !isWriteBlocked else {
             return NarrativeState().currentState()
         }
         var workspace = ensureState()
@@ -241,6 +247,7 @@ final class NarrativeCoordinator {
 
         try? fileStore.narrative.resetWorkspace(projectID: projectID)
         isCorrupted = false
+        isKeyUnavailable = false
         lastSavedState = nil
         incrementalBM25 = ManuscriptIndex.IncrementalBM25Index()
 
@@ -269,6 +276,7 @@ final class NarrativeCoordinator {
         incrementalBM25 = ManuscriptIndex.IncrementalBM25Index()
         try? fileStore.narrative.resetWorkspace(projectID: projectID)
         isCorrupted = false
+        isKeyUnavailable = false
         lastSavedState = nil
         state = NarrativeState(storyGraph: StoryGraph.makeInitial(now: now))
         revision &+= 1
@@ -279,6 +287,7 @@ final class NarrativeCoordinator {
         saveChannel.invalidateAndReset()
         NarrativeStore.advanceWriteToken(for: projectID)
         isCorrupted = false
+        isKeyUnavailable = false
         incrementalBM25 = ManuscriptIndex.IncrementalBM25Index()
         loadFromDisk(using: store)
         revision &+= 1
@@ -287,14 +296,14 @@ final class NarrativeCoordinator {
     // MARK: - 持久化
 
     func scheduleSave() {
-        guard !isReadOnlyProvider(), !isCorrupted, !isSavesQuiescedProvider(), state != nil else { return }
+        guard !isReadOnlyProvider(), !isWriteBlocked, !isSavesQuiescedProvider(), state != nil else { return }
         saveChannel.schedule { [weak self] in
             self?.flushSave()
         }
     }
 
     func saveNow() throws {
-        guard !isReadOnlyProvider(), !isCorrupted, !isSavesQuiescedProvider(), let state else { return }
+        guard !isReadOnlyProvider(), !isWriteBlocked, !isSavesQuiescedProvider(), let state else { return }
         let hadInFlight = saveChannel.isInFlight
         NarrativeStore.advanceWriteToken(for: projectID)
         saveChannel.invalidateAndReset()
@@ -314,7 +323,7 @@ final class NarrativeCoordinator {
     }
 
     func saveNowAndWait() async {
-        guard !isReadOnlyProvider(), !isCorrupted, !isSavesQuiescedProvider(), state != nil else { return }
+        guard !isReadOnlyProvider(), !isWriteBlocked, !isSavesQuiescedProvider(), state != nil else { return }
         flushSave()
         for _ in 0..<3 {
             if !saveChannel.isInFlight { break }
@@ -323,7 +332,7 @@ final class NarrativeCoordinator {
     }
 
     func flushSave(bypassQuiesce: Bool = false) {
-        guard !isReadOnlyProvider(), !isCorrupted, (!isSavesQuiescedProvider() || bypassQuiesce), let snapshot = state else {
+        guard !isReadOnlyProvider(), !isWriteBlocked, (!isSavesQuiescedProvider() || bypassQuiesce), let snapshot = state else {
             return
         }
         saveChannel.cancelDebounce()
@@ -375,14 +384,22 @@ final class NarrativeCoordinator {
             state = workspace
             lastSavedState = workspace
             isCorrupted = false
+            isKeyUnavailable = false
         case .corrupted:
             state = nil
             lastSavedState = nil
             isCorrupted = true
-        case .keyUnavailable, .missing:
+            isKeyUnavailable = false
+        case .keyUnavailable:
             state = nil
             lastSavedState = nil
             isCorrupted = false
+            isKeyUnavailable = true
+        case .missing:
+            state = nil
+            lastSavedState = nil
+            isCorrupted = false
+            isKeyUnavailable = false
         }
     }
 

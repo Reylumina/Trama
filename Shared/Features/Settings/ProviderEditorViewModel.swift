@@ -124,7 +124,7 @@ final class ProviderEditorViewModel {
 
     func prefetchModelMetadata() async {
         guard !draft.requiresAPIKey || hasStoredKey else { return }
-        guard !ModelThinkingCache.shared.hasCachedSpecs(providerID: draft.id) else {
+        guard !store.credentials.environment.thinkingCache.hasCachedSpecs(providerID: draft.id) else {
             refreshModelMetadata()
             return
         }
@@ -219,7 +219,7 @@ final class ProviderEditorViewModel {
             providerID: draft.id,
             model: model,
             modelCount: modelCount ?? modelMetadataSummary.modelCount,
-            remoteSpec: ModelThinkingCache.shared.spec(providerID: draft.id, model: model)
+            remoteSpec: store.credentials.environment.thinkingCache.spec(providerID: draft.id, model: model)
         )
         refreshThinkingCapability()
     }

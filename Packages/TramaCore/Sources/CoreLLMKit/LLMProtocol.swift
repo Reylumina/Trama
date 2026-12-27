@@ -35,8 +35,6 @@ public struct LLMRequest: Sendable {
     public var parallelToolCalls: Bool?
     /// 本次请求不发送任何 `thinking`/`reasoning` 字段（用于 400 后剥离不支持参数的降级重试）。
     public var omitThinking: Bool
-    /// 400 重试时无条件附带 `"thinking": {"type": "disabled"}`。
-    public var forceThinkingDisabledLiteral: Bool
     /// Responses API 顶层 `instructions` 承载的本轮尾部预设锚定，不进入 `input` 消息流。
     public var ephemeralTailInstruction: String?
     /// Responses API 稳定路由缓存键，随书稿冻结前缀保持稳定。
@@ -62,7 +60,6 @@ public struct LLMRequest: Sendable {
         toolChoiceName: String? = nil,
         parallelToolCalls: Bool? = nil,
         omitThinking: Bool = false,
-        forceThinkingDisabledLiteral: Bool = false,
         ephemeralTailInstruction: String? = nil,
         promptCacheKey: String? = nil,
         extendedCacheTTL: Bool = false,
@@ -82,7 +79,6 @@ public struct LLMRequest: Sendable {
         self.toolChoiceName = toolChoiceName
         self.parallelToolCalls = parallelToolCalls
         self.omitThinking = omitThinking
-        self.forceThinkingDisabledLiteral = forceThinkingDisabledLiteral
         self.ephemeralTailInstruction = ephemeralTailInstruction
         self.promptCacheKey = promptCacheKey
         self.extendedCacheTTL = extendedCacheTTL
@@ -101,14 +97,8 @@ public struct LLMRequest: Sendable {
             provider: provider,
             model: model,
             forcesTool: hasForcedToolChoice,
-            omitThinking: omitThinking,
-            forceThinkingDisabledLiteral: forceThinkingDisabledLiteral
+            omitThinking: omitThinking
         )
-    }
-
-    /// 序列化请求体；思考档位与推理字段按服务商能力档案决定。
-    public func jsonBody(provider: ProviderSetting) -> Data {
-        OpenAICompatibleClient.requestBody(for: self, provider: provider)
     }
 }
 
@@ -260,30 +250,6 @@ public enum LLMTokenUsage {
             completionTokens: safeCompletion,
             cachedTokens: safeCached
         )
-    }
-
-    /// 优先采用服务端返回的 `usage` 总量；若仅返回一侧或未返回（如部分流式网关或中途停止），
-    /// 则在已产生有效输出时按 `TokenEstimator` 补齐缺失侧或估算完整输入+输出消耗。
-    public static func resolveTotal(
-        reportedPrompt: Int? = nil,
-        reportedCompletion: Int? = nil,
-        reportedTotal: Int? = nil,
-        request: LLMRequest,
-        outputText: String = "",
-        reasoningText: String = "",
-        toolCalls: [LLMToolCall] = [],
-        emittedAnything: Bool = true
-    ) -> Int {
-        resolveRecord(
-            reportedPrompt: reportedPrompt,
-            reportedCompletion: reportedCompletion,
-            reportedTotal: reportedTotal,
-            request: request,
-            outputText: outputText,
-            reasoningText: reasoningText,
-            toolCalls: toolCalls,
-            emittedAnything: emittedAnything
-        ).totalTokens
     }
 
     public static func estimatePromptTokens(for request: LLMRequest) -> Int {

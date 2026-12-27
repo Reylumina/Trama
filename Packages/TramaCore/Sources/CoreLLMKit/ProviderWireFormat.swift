@@ -127,20 +127,17 @@ public struct ResolvedThinking: Equatable, Sendable {
     public var wireFormat: ThinkingWireFormat
     public var constraints: ThinkingConstraints
     public var omitThinking: Bool
-    public var forceThinkingDisabledLiteral: Bool
 
     public init(
         level: ThinkingLevel,
         wireFormat: ThinkingWireFormat,
         constraints: ThinkingConstraints,
-        omitThinking: Bool,
-        forceThinkingDisabledLiteral: Bool
+        omitThinking: Bool
     ) {
         self.level = level
         self.wireFormat = wireFormat
         self.constraints = constraints
         self.omitThinking = omitThinking
-        self.forceThinkingDisabledLiteral = forceThinkingDisabledLiteral
     }
 
     public var isEnabled: Bool { level != .off }
@@ -181,20 +178,18 @@ public enum ThinkingResolver {
         provider: ProviderSetting,
         model: String? = nil,
         forcesTool: Bool = false,
-        omitThinking: Bool = false,
-        forceThinkingDisabledLiteral: Bool = false
+        omitThinking: Bool = false
     ) -> ResolvedThinking {
         let effectiveModel = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let capability = effectiveModel.isEmpty
             ? provider.thinkingCapability
             : provider.thinkingCapability(for: effectiveModel)
-        if forceThinkingDisabledLiteral || omitThinking {
+        if omitThinking {
             return ResolvedThinking(
                 level: .off,
                 wireFormat: capability.wireFormat,
                 constraints: capability.constraints,
-                omitThinking: omitThinking,
-                forceThinkingDisabledLiteral: forceThinkingDisabledLiteral
+                omitThinking: true
             )
         }
 
@@ -203,8 +198,7 @@ public enum ThinkingResolver {
                 level: .off,
                 wireFormat: capability.wireFormat,
                 constraints: capability.constraints,
-                omitThinking: false,
-                forceThinkingDisabledLiteral: false
+                omitThinking: false
             )
         }
 
@@ -224,8 +218,7 @@ public enum ThinkingResolver {
             level: resolvedLevel,
             wireFormat: capability.wireFormat,
             constraints: capability.constraints,
-            omitThinking: false,
-            forceThinkingDisabledLiteral: false
+            omitThinking: false
         )
     }
 }
@@ -258,7 +251,7 @@ public protocol ProviderSessionStore: Sendable {
 }
 
 /// 默认内存会话存储，确保无 UserDefaults 的环境与单元测试可直接运行。
-public final class InMemoryProviderSessionStore: ProviderSessionStore, @unchecked Sendable {
+public final class InMemoryProviderSessionStore: ProviderSessionStore {
     private let values = LockedState(initialState: [String: String]())
 
     public init() {}
@@ -272,33 +265,13 @@ public final class InMemoryProviderSessionStore: ProviderSessionStore, @unchecke
     }
 }
 
-/// 路由会话标识：优先复用存储中的值，否则生成并写回。
+/// 路由会话标识解析器：优先复用存储中的值，否则生成并写回。
 public enum ProviderSession {
-    private struct Config: @unchecked Sendable {
-        var store: any ProviderSessionStore = InMemoryProviderSessionStore()
-        var keyBuilder: @Sendable (String) -> String = { "provider.session.\($0)" }
-    }
-
-    private static let config = LockedState(initialState: Config())
-
-    public static func register(_ store: any ProviderSessionStore) {
-        config.withLock { $0.store = store }
-    }
-
-    public static func configure(keyBuilder: @escaping @Sendable (String) -> String) {
-        config.withLock { $0.keyBuilder = keyBuilder }
-    }
-
-    public static func identifier(for providerID: String) -> String {
-        let store = config.withLock { $0.store }
-        return identifier(for: providerID, store: store)
-    }
-
     public static func identifier(
         for providerID: String,
-        store: any ProviderSessionStore
+        store: any ProviderSessionStore,
+        keyBuilder: @Sendable (String) -> String = { "provider.session.\($0)" }
     ) -> String {
-        let keyBuilder = config.withLock { $0.keyBuilder }
         let key = keyBuilder(providerID)
         if let saved = store.sessionIdentifier(forKey: key), !saved.isEmpty {
             return saved
