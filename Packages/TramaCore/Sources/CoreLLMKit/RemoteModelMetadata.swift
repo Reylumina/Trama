@@ -271,7 +271,7 @@ public enum RemoteModelMetadataExtractor {
         let types: CapThinkingTypesRecord?
     }
 
-    private struct CapabilitiesRecord: Decodable {
+    private struct CapabilitiesRecord: Decodable, EffortListProviding {
         let context_window: Int?
         let thinking: CapThinkingRecord?
         let effort: [String: EffortSupportValue]?
@@ -283,7 +283,7 @@ public enum RemoteModelMetadataExtractor {
         let efforts: [String]?
     }
 
-    private struct ReasoningFlagOrObject: Decodable {
+    private struct ReasoningFlagOrObject: Decodable, EffortListProviding {
         let boolValue: Bool?
         let supported: Bool?
         let enabled: Bool?
@@ -363,13 +363,9 @@ public enum RemoteModelMetadataExtractor {
                 || supports_max_tokens != nil
         }
 
-        var firstEffortList: [String]? {
-            supported_efforts ?? thinking_levels ?? reasoning_efforts
-                ?? supported_reasoning_efforts ?? levels ?? efforts
-        }
     }
 
-    private struct ModelRecord: Decodable {
+    private struct ModelRecord: Decodable, EffortListProviding {
         let id: String?
         let name: String?
         let context_length: Int?
@@ -392,11 +388,6 @@ public enum RemoteModelMetadataExtractor {
         let supported_reasoning_efforts: [String]?
         let levels: [String]?
         let efforts: [String]?
-
-        var firstEffortList: [String]? {
-            supported_efforts ?? thinking_levels ?? reasoning_efforts
-                ?? supported_reasoning_efforts ?? levels ?? efforts
-        }
 
         var extractedContextWindow: Int? {
             let candidates: [Int?] = [
@@ -462,14 +453,17 @@ public enum RemoteModelMetadataExtractor {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         })
         let paramsMentionReasoning = !loweredParams.isDisjoint(with: reasoningParamTokens)
-        let mandatory = item.reasoning?.mandatory ?? item.thinking?.mandatory ?? item.mandatory
-        let rawEfforts = item.firstEffortList
-            ?? item.capabilities.flatMap {
-                $0.supported_efforts ?? $0.thinking_levels ?? $0.reasoning_efforts
-                    ?? $0.supported_reasoning_efforts ?? $0.levels ?? $0.efforts
-            }
-            ?? item.thinking?.firstEffortList
-            ?? item.reasoning?.firstEffortList
+        let mandatory = firstNonNil([
+            item.reasoning?.mandatory,
+            item.thinking?.mandatory,
+            item.mandatory,
+        ])
+        let rawEfforts = firstNonNil([
+            item.firstEffortList,
+            item.capabilities?.firstEffortList,
+            item.thinking?.firstEffortList,
+            item.reasoning?.firstEffortList,
+        ])
 
         let hasRichMetadata = (item.reasoning?.isObjectPresent == true)
             || item.capabilities?.thinking != nil
@@ -482,14 +476,16 @@ public enum RemoteModelMetadataExtractor {
         )
         // 仅在专用 thinking/reasoning 子对象内检查 supported/enabled，避免误读模型顶层状态字段。
         if resolution.supportsReasoning == nil {
-            resolution.supportsReasoning = item.thinking?.boolValue
-                ?? item.reasoning?.boolValue
-                ?? item.supports_thinking
-                ?? item.supports_reasoning
-                ?? item.thinking?.supported
-                ?? item.thinking?.enabled
-                ?? item.reasoning?.supported
-                ?? item.reasoning?.enabled
+            resolution.supportsReasoning = firstNonNil([
+                item.thinking?.boolValue,
+                item.reasoning?.boolValue,
+                item.supports_thinking,
+                item.supports_reasoning,
+                item.thinking?.supported,
+                item.thinking?.enabled,
+                item.reasoning?.supported,
+                item.reasoning?.enabled,
+            ])
         }
         applyMandatory(mandatory, to: &resolution)
         if let reasoning = item.reasoning, reasoning.isObjectPresent,
@@ -575,5 +571,31 @@ public enum RemoteModelMetadataExtractor {
         if !resolution.levels.isEmpty {
             resolution.supportsReasoning = true
         }
+    }
+
+    private static func firstNonNil<T>(_ candidates: [T?]) -> T? {
+        candidates.compactMap { $0 }.first
+    }
+}
+
+private protocol EffortListProviding {
+    var supported_efforts: [String]? { get }
+    var thinking_levels: [String]? { get }
+    var reasoning_efforts: [String]? { get }
+    var supported_reasoning_efforts: [String]? { get }
+    var levels: [String]? { get }
+    var efforts: [String]? { get }
+}
+
+private extension EffortListProviding {
+    var firstEffortList: [String]? {
+        [
+            supported_efforts,
+            thinking_levels,
+            reasoning_efforts,
+            supported_reasoning_efforts,
+            levels,
+            efforts,
+        ].compactMap { $0 }.first
     }
 }

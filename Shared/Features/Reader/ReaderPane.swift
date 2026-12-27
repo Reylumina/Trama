@@ -4,6 +4,7 @@ import CoreModelKit
 import CoreTextKit
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 正文按空行切分为段落并通过 `LazyVStack` 惰性渲染，避免一次性渲染全量文本造成卡顿。
 /// 章节、搜索命中与书签跳转均换算为段落起始偏移，通过 `scrollPosition` 实现精确定位。

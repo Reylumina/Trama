@@ -1,3 +1,4 @@
+import CoreLLMKit
 import CoreModelKit
 import CoreNarrativeKit
 import CoreTextKit

@@ -1,9 +1,10 @@
 // 档案列表页：按人物、地点、物件、世界观分组展示，支持搜索、筛选、手动增删改与正文提取。
 
+import CoreLLMKit
 import CoreModelKit
+import CoreNarrativeKit
 import Foundation
 import SwiftUI
-import CoreNarrativeKit
 
 private final class EntityExtractTaskToken {
     var value: UUID?
