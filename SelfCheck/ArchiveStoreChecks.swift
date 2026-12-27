@@ -135,114 +135,112 @@ extension SelfCheck {
 
         // 书稿落盘加密：密文、读回、拒绝旧明文、篡改拒绝
         check("store.encryption") {
-            let root = FileManager.default.temporaryDirectory
-                .appendingPathComponent("enc-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            let files = FileStore(root: root)
-            let projectID = "enc-fixture"
-            var payload = ProjectPayload()
-            payload.manuscript = "ENCRYPTION_MARKER 正文"
-            try files.savePayload(payload, projectID: projectID)
+            try SelfCheckRunner.withTempDirectory("enc") { root in
+                let files = FileStore(root: root)
+                let projectID = "enc-fixture"
+                var payload = ProjectPayload()
+                payload.manuscript = "ENCRYPTION_MARKER 正文"
+                try files.savePayload(payload, projectID: projectID)
 
-            let url = files.projectDirectory(projectID)
-                .appendingPathComponent("payload.json")
-            let sealed = try Data(contentsOf: url)
-            try expect(PayloadCipher.isEncrypted(sealed), "payload.json 应带加密魔数")
-            try expect(sealed.range(of: Data("ENCRYPTION_MARKER".utf8)) == nil,
-                       "密文里不应出现正文标记")
-            switch files.loadPayloadResult(projectID) {
-            case .loaded(let loaded):
-                try expect(loaded.manuscript == payload.manuscript, "解密读回不一致")
-            case .missing, .corrupted, .keyUnavailable:
-                throw Failure(message: "解密读回应成功")
+                let url = files.projectDirectory(projectID)
+                    .appendingPathComponent("payload.json")
+                let sealed = try Data(contentsOf: url)
+                try expect(PayloadCipher.isEncrypted(sealed), "payload.json 应带加密魔数")
+                try expect(sealed.range(of: Data("ENCRYPTION_MARKER".utf8)) == nil,
+                           "密文里不应出现正文标记")
+                switch files.loadPayloadResult(projectID) {
+                case .loaded(let loaded):
+                    try expect(loaded.manuscript == payload.manuscript, "解密读回不一致")
+                case .missing, .corrupted, .keyUnavailable:
+                    throw Failure(message: "解密读回应成功")
+                }
+
+                // 未加密明文按损坏处理且不改写原文件。
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .iso8601
+                let plainPayload = try encoder.encode(payload)
+                try plainPayload.write(to: url, options: .atomic)
+                if case .corrupted = files.loadPayloadResult(projectID) {
+                    // 预期：无魔数的明文按损坏处理
+                } else {
+                    throw Failure(message: "旧明文 payload 应被判定为损坏")
+                }
+                try expect(try Data(contentsOf: url) == plainPayload, "读取失败不应改写明文文件")
+                try sealed.write(to: url, options: .atomic)
+
+                // 认证标签被篡改后必须解密失败，禁止静默返回错误数据。
+                var tampered = sealed
+                tampered[tampered.count - 1] ^= 0xFF
+                var rejected = false
+                do { _ = try PayloadCipher.open(tampered) } catch { rejected = true }
+                try expect(rejected, "被篡改的密文不应解密成功")
+
+                // 正文独立文件：优先于 payload.json 里的旧 manuscript。
+                try files.saveBody(
+                    "BODY_MARKER 正文",
+                    chapters: [Chapter(title: "第一章", location: 0)],
+                    projectID: projectID
+                )
+                let pagesURL = files.projectDirectory(projectID)
+                    .appendingPathComponent("body.pages", isDirectory: true)
+                let pageURL = pagesURL.appendingPathComponent("0000.bin")
+                let metaURL = files.projectDirectory(projectID)
+                    .appendingPathComponent("body.meta.json")
+                let sealedPage = try Data(contentsOf: pageURL)
+                try expect(PayloadCipher.isEncrypted(sealedPage), "正文页应带加密魔数")
+                try expect(
+                    sealedPage.range(of: Data("BODY_MARKER".utf8)) == nil,
+                    "正文页密文里不应出现正文标记"
+                )
+                let sealedMeta = try Data(contentsOf: metaURL)
+                try expect(PayloadCipher.isEncrypted(sealedMeta), "body.meta.json 应加密")
+                try expect(files.loadBodyMeta(projectID)?.pageCount == 1, "页数元数据不对")
+                try expect(
+                    files.loadBodyPage(projectID, index: 0) == "BODY_MARKER 正文",
+                    "单页解密不一致"
+                )
+                let bodyLoaded = try files.loadVerifiedFullPayload(projectID)
+                try expect(bodyLoaded.manuscript == "BODY_MARKER 正文", "正文文件读回不一致")
+                try expect(bodyLoaded.chapters.first?.title == "第一章", "章节索引读回不一致")
+
+                // 缺正文文件时按正文缺失处理，不再从 payload.json 回退旧正文。
+                try FileManager.default.removeItem(at: pagesURL)
+                try FileManager.default.removeItem(at: metaURL)
+                if case .missing = files.loadBodyResult(projectID) {
+                    // 预期：正文元数据与页文件均缺失
+                } else {
+                    throw Failure(message: "缺正文页时应报告 missing")
+                }
+
+                return "落盘密文 / 读回 / 拒绝旧明文 / 篡改拒绝 / 正文独立文件 均通过"
             }
-
-            // 未加密明文按损坏处理且不改写原文件。
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            let plainPayload = try encoder.encode(payload)
-            try plainPayload.write(to: url, options: .atomic)
-            if case .corrupted = files.loadPayloadResult(projectID) {
-                // 预期：无魔数的明文按损坏处理
-            } else {
-                throw Failure(message: "旧明文 payload 应被判定为损坏")
-            }
-            try expect(try Data(contentsOf: url) == plainPayload, "读取失败不应改写明文文件")
-            try sealed.write(to: url, options: .atomic)
-
-            // 认证标签被篡改后必须解密失败，禁止静默返回错误数据。
-            var tampered = sealed
-            tampered[tampered.count - 1] ^= 0xFF
-            var rejected = false
-            do { _ = try PayloadCipher.open(tampered) } catch { rejected = true }
-            try expect(rejected, "被篡改的密文不应解密成功")
-
-            // 正文独立文件：优先于 payload.json 里的旧 manuscript。
-            try files.saveBody(
-                "BODY_MARKER 正文",
-                chapters: [Chapter(title: "第一章", location: 0)],
-                projectID: projectID
-            )
-            let pagesURL = files.projectDirectory(projectID)
-                .appendingPathComponent("body.pages", isDirectory: true)
-            let pageURL = pagesURL.appendingPathComponent("0000.bin")
-            let metaURL = files.projectDirectory(projectID)
-                .appendingPathComponent("body.meta.json")
-            let sealedPage = try Data(contentsOf: pageURL)
-            try expect(PayloadCipher.isEncrypted(sealedPage), "正文页应带加密魔数")
-            try expect(
-                sealedPage.range(of: Data("BODY_MARKER".utf8)) == nil,
-                "正文页密文里不应出现正文标记"
-            )
-            let sealedMeta = try Data(contentsOf: metaURL)
-            try expect(PayloadCipher.isEncrypted(sealedMeta), "body.meta.json 应加密")
-            try expect(files.loadBodyMeta(projectID)?.pageCount == 1, "页数元数据不对")
-            try expect(
-                files.loadBodyPage(projectID, index: 0) == "BODY_MARKER 正文",
-                "单页解密不一致"
-            )
-            let bodyLoaded = try files.loadVerifiedFullPayload(projectID)
-            try expect(bodyLoaded.manuscript == "BODY_MARKER 正文", "正文文件读回不一致")
-            try expect(bodyLoaded.chapters.first?.title == "第一章", "章节索引读回不一致")
-
-            // 缺正文文件时按正文缺失处理，不再从 payload.json 回退旧正文。
-            try FileManager.default.removeItem(at: pagesURL)
-            try FileManager.default.removeItem(at: metaURL)
-            if case .missing = files.loadBodyResult(projectID) {
-                // 预期：正文元数据与页文件均缺失
-            } else {
-                throw Failure(message: "缺正文页时应报告 missing")
-            }
-
-            return "落盘密文 / 读回 / 拒绝旧明文 / 篡改拒绝 / 正文独立文件 均通过"
         }
 
         // 损坏的 payload 禁止作为空书稿处理：以只读模式打开，且阻止任何写盘操作
         check("store.corruptPayload") {
-            let root = FileManager.default.temporaryDirectory
-                .appendingPathComponent("corrupt-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            let files = FileStore(root: root)
-            let project = Project(id: "corrupt-book", title: "损坏测试")
-            try files.saveProject(project)
-            let payloadURL = files.projectDirectory(project.id)
-                .appendingPathComponent("payload.json")
-            try Data("这不是 JSON".utf8).write(to: payloadURL, options: .atomic)
+            try SelfCheckRunner.withTempDirectory("corrupt") { root in
+                let files = FileStore(root: root)
+                let project = Project(id: "corrupt-book", title: "损坏测试")
+                try files.saveProject(project)
+                let payloadURL = files.projectDirectory(project.id)
+                    .appendingPathComponent("payload.json")
+                try Data("这不是 JSON".utf8).write(to: payloadURL, options: .atomic)
 
-            let store = AppStore(fileStore: files)
-            let session = store.openSession(for: project)
-            try expect(session.isReadOnly, "损坏 payload 应按只读打开")
-            try expect(
-                store.feedback.errorMessage?.contains("只读") == true,
-                "应上屏只读原因：\(store.feedback.errorMessage ?? "nil")"
-            )
+                let store = AppStore(fileStore: files)
+                let session = store.openSession(for: project)
+                try expect(session.isReadOnly, "损坏 payload 应按只读打开")
+                try expect(
+                    store.feedback.errorMessage?.contains("只读") == true,
+                    "应上屏只读原因：\(store.feedback.errorMessage ?? "nil")"
+                )
 
-            let before = try Data(contentsOf: payloadURL)
-            session.payload.composerDraft = "不应落盘"
-            session.saveNow()
-            let after = try Data(contentsOf: payloadURL)
-            try expect(before == after, "只读会话不应覆盖 payload.json")
-            return "损坏 payload 只读保护 ok"
+                let before = try Data(contentsOf: payloadURL)
+                session.payload.composerDraft = "不应落盘"
+                session.saveNow()
+                let after = try Data(contentsOf: payloadURL)
+                try expect(before == after, "只读会话不应覆盖 payload.json")
+                return "损坏 payload 只读保护 ok"
+            }
         }
 
         // 生成中断恢复：进程在生成过程中被终止后，下次启动需将消息标记为中断状态。

@@ -210,107 +210,106 @@ extension SelfCheck {
 
         // 验证未采纳草稿与候选变体隔离、采纳提交保留同页锚点与文风体检、撤销与重做同步回滚头节点。
         check("narrative.commitOnSelectAndBranchRollback") {
-            let root = FileManager.default.temporaryDirectory
-                .appendingPathComponent("commit-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            let files = FileStore(root: root)
+            try SelfCheckRunner.withTempDirectory("commit") { root in
+                let files = FileStore(root: root)
 
-            let project = Project(id: "commit-book", title: "雾港铁锚")
-            try files.saveProject(project)
-            var settings = AppSettings()
-            settings.sleepTimeStateSync = false
-            try files.saveSettings(settings)
+                let project = Project(id: "commit-book", title: "雾港铁锚")
+                try files.saveProject(project)
+                var settings = AppSettings()
+                settings.sleepTimeStateSync = false
+                try files.saveSettings(settings)
 
-            let store = AppStore(fileStore: files)
-            let initialPage0 = "第一章 雨夜\n林昭提着灯走过石阶。\n\n"
-            let assistantDraft =
-                "林昭走上栈桥时，檐角冷雨顺着帽檐滴落。他仿佛某种宿命般不由得停住，"
-                + "面前这个旧木箱不是铁锁，而是青铜暗扣——这一切令他迟疑。"
-            var draftMsg = ChatMessage(id: "m_draft", role: .assistant, content: assistantDraft)
-            draftMsg.variants.append("林昭跨过积水，一言未发。")
-            let payload = ProjectPayload(
-                manuscript: initialPage0,
-                messages: [
-                    ChatMessage(id: "m_user", role: .user, content: "续写走上栈桥"),
-                    draftMsg,
-                ]
-            )
-            try files.savePayload(payload, projectID: project.id)
-            try files.saveBody(initialPage0, chapters: [], projectID: project.id)
-
-            let session = store.openSession(for: project)
-            let linEntity = EntityPage(id: "c_lin", kind: .character, name: "林昭", identity: "守码头人")
-            _ = try session.narrative.commitDelta(
-                PlotNodeDelta(entityPageUpserts: [linEntity]),
-                summary: "初始化人物"
-            )
-            var seeded = session.narrative.ensureState()
-            AnchorExtractor.appendPage(
-                initialPage0,
-                pageIndex: 0,
-                baseUTF16Offset: 0,
-                knownEntities: [linEntity],
-                to: &seeded.anchorIndex
-            )
-            session.narrative.noteUpdated(seeded, persistSynchronously: true)
-            let baseline = session.narrative.ensureState()
-            let baselineNodeCount = baseline.storyGraph.nodes.count
-            let baselineHead = baseline.storyGraph.headNodeID
-
-            try expect(
-                session.narrative.state?.storyGraph.nodes.count == baselineNodeCount
-                    && session.narrative.state?.storyGraph.headNodeID == baselineHead,
-                "未采纳气泡与多变体绝不能提前修改剧情图"
-            )
-
-            let appendReceipt = session.appendToManuscript(assistantDraft)
-            guard let commitReceipt = CommitCoordinator.commitAcceptedProse(
-                appendReceipt.text,
-                sourceMessageID: "m_draft",
-                insertionUTF16Offset: appendReceipt.location,
-                session: session,
-                store: store,
-                persistSynchronously: true
-            ) else {
-                try expect(false, "采纳正文提交应返回有效回执")
-                return ""
-            }
-
-            let committedWS = session.narrative.state
-            let anchorEntities = committedWS?.anchorIndex.anchors.compactMap(\.canonicalEntityID) ?? []
-            try expectEqual(committedWS?.storyGraph.nodes.count, baselineNodeCount + 1, "采纳提交后应追加剧情节点")
-            try expectEqual(committedWS?.storyGraph.headNodeID, commitReceipt.committedNodeID, "headNodeID 应指向新提交节点")
-            try expect(anchorEntities.count >= 2, "应保留同页既有机械锚点并追加新锚点 (actual=\(anchorEntities.count))")
-            try expect(session.narrative.latestStyleLint?.flaggedSpans.isEmpty == false, "应记录旁白文风体检结果")
-
-            if case .loaded(let reloaded) = files.narrative.loadWorkspaceState(projectID: project.id) {
-                try expect(
-                    reloaded.storyGraph.headNodeID == commitReceipt.committedNodeID,
-                    "采纳提交后应同步持久化叙事状态"
+                let store = AppStore(fileStore: files)
+                let initialPage0 = "第一章 雨夜\n林昭提着灯走过石阶。\n\n"
+                let assistantDraft =
+                    "林昭走上栈桥时，檐角冷雨顺着帽檐滴落。他仿佛某种宿命般不由得停住，"
+                    + "面前这个旧木箱不是铁锁，而是青铜暗扣——这一切令他迟疑。"
+                var draftMsg = ChatMessage(id: "m_draft", role: .assistant, content: assistantDraft)
+                draftMsg.variants.append("林昭跨过积水，一言未发。")
+                let payload = ProjectPayload(
+                    manuscript: initialPage0,
+                    messages: [
+                        ChatMessage(id: "m_user", role: .user, content: "续写走上栈桥"),
+                        draftMsg,
+                    ]
                 )
-            } else {
-                try expect(false, "采纳后磁盘应可读取最新叙事状态")
+                try files.savePayload(payload, projectID: project.id)
+                try files.saveBody(initialPage0, chapters: [], projectID: project.id)
+
+                let session = store.openSession(for: project)
+                let linEntity = EntityPage(id: "c_lin", kind: .character, name: "林昭", identity: "守码头人")
+                _ = try session.narrative.commitDelta(
+                    PlotNodeDelta(entityPageUpserts: [linEntity]),
+                    summary: "初始化人物"
+                )
+                var seeded = session.narrative.ensureState()
+                AnchorExtractor.appendPage(
+                    initialPage0,
+                    pageIndex: 0,
+                    baseUTF16Offset: 0,
+                    knownEntities: [linEntity],
+                    to: &seeded.anchorIndex
+                )
+                session.narrative.noteUpdated(seeded, persistSynchronously: true)
+                let baseline = session.narrative.ensureState()
+                let baselineNodeCount = baseline.storyGraph.nodes.count
+                let baselineHead = baseline.storyGraph.headNodeID
+
+                try expect(
+                    session.narrative.state?.storyGraph.nodes.count == baselineNodeCount
+                        && session.narrative.state?.storyGraph.headNodeID == baselineHead,
+                    "未采纳气泡与多变体绝不能提前修改剧情图"
+                )
+
+                let appendReceipt = session.appendToManuscript(assistantDraft)
+                guard let commitReceipt = CommitCoordinator.commitAcceptedProse(
+                    appendReceipt.text,
+                    sourceMessageID: "m_draft",
+                    insertionUTF16Offset: appendReceipt.location,
+                    session: session,
+                    store: store,
+                    persistSynchronously: true
+                ) else {
+                    try expect(false, "采纳正文提交应返回有效回执")
+                    return ""
+                }
+
+                let committedWS = session.narrative.state
+                let anchorEntities = committedWS?.anchorIndex.anchors.compactMap(\.canonicalEntityID) ?? []
+                try expectEqual(committedWS?.storyGraph.nodes.count, baselineNodeCount + 1, "采纳提交后应追加剧情节点")
+                try expectEqual(committedWS?.storyGraph.headNodeID, commitReceipt.committedNodeID, "headNodeID 应指向新提交节点")
+                try expect(anchorEntities.count >= 2, "应保留同页既有机械锚点并追加新锚点 (actual=\(anchorEntities.count))")
+                try expect(session.narrative.latestStyleLint?.flaggedSpans.isEmpty == false, "应记录旁白文风体检结果")
+
+                if case .loaded(let reloaded) = files.narrative.loadWorkspaceState(projectID: project.id) {
+                    try expect(
+                        reloaded.storyGraph.headNodeID == commitReceipt.committedNodeID,
+                        "采纳提交后应同步持久化叙事状态"
+                    )
+                } else {
+                    try expect(false, "采纳后磁盘应可读取最新叙事状态")
+                }
+
+                _ = session.undoLastBodyAppend()
+                CommitCoordinator.undoCommit(commitReceipt, session: session)
+                try expect(
+                    session.narrative.state?.storyGraph.headNodeID == baselineHead
+                        && session.narrative.state?.storyGraph.nodes.count == baselineNodeCount
+                        && session.narrative.state?.storyGraph.nodes[commitReceipt.committedNodeID] == nil
+                        && session.manuscript == initialPage0,
+                    "撤销采纳提交后必须从剧情线修剪对应节拍并无损回退进度与正文"
+                )
+
+                let redoReceipt = session.insertIntoManuscript(appendReceipt.text, at: appendReceipt.location)
+                CommitCoordinator.redoCommit(commitReceipt, session: session)
+                try expect(
+                    redoReceipt.location == appendReceipt.location
+                        && session.narrative.state?.storyGraph.headNodeID == commitReceipt.committedNodeID
+                        && session.narrative.state?.storyGraph.nodes.count == baselineNodeCount + 1,
+                    "重做提交后应恢复对应剧情节拍与分支进度"
+                )
+                return "采纳保护 + 同页锚点保留 + 撤销重做 ok"
             }
-
-            _ = session.undoLastBodyAppend()
-            CommitCoordinator.undoCommit(commitReceipt, session: session)
-            try expect(
-                session.narrative.state?.storyGraph.headNodeID == baselineHead
-                    && session.narrative.state?.storyGraph.nodes.count == baselineNodeCount
-                    && session.narrative.state?.storyGraph.nodes[commitReceipt.committedNodeID] == nil
-                    && session.manuscript == initialPage0,
-                "撤销采纳提交后必须从剧情线修剪对应节拍并无损回退进度与正文"
-            )
-
-            let redoReceipt = session.insertIntoManuscript(appendReceipt.text, at: appendReceipt.location)
-            CommitCoordinator.redoCommit(commitReceipt, session: session)
-            try expect(
-                redoReceipt.location == appendReceipt.location
-                    && session.narrative.state?.storyGraph.headNodeID == commitReceipt.committedNodeID
-                    && session.narrative.state?.storyGraph.nodes.count == baselineNodeCount + 1,
-                "重做提交后应恢复对应剧情节拍与分支进度"
-            )
-            return "采纳保护 + 同页锚点保留 + 撤销重做 ok"
         }
 
         // 验证分支剧情推演提示词注入写作规则与就绪伏笔，并严格解析或拒绝推演 JSON 响应。

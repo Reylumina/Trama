@@ -10,11 +10,9 @@ extension SelfCheck {
         prefix: String = "trama-selfcheck",
         _ body: (FileStore, URL) throws -> T
     ) throws -> T {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        return try body(FileStore(root: root), root)
+        try SelfCheckRunner.withTempDirectory(prefix) { root in
+            try body(FileStore(root: root), root)
+        }
     }
 
     /// 构造默认单渠道测试设置，可按需通过闭包微调。

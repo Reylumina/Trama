@@ -176,11 +176,10 @@ extension SelfCheck {
             return "Apple NLTokenizer 分词 ok"
         }
 
-        // 验证世界更新去重/规范槽位时间线覆写、ACTOR changed 门控、终态整理不叠加剧情线，以及角色扮演走向重构。
-        check("narrative.worldUpdateHygieneAndRoleplayChoices") {
+        // 验证属性同义归一、同一 slotKey 时间线覆写、瞬时动作拦截与遗留脏事实撤回。
+        check("narrative.factCanonicalizationAndRetraction") {
             let t0 = Date(timeIntervalSince1970: 1_796_500_000)
 
-            // 1. 属性同义归一、同一 slotKey 时间线覆写与瞬时动作拦截
             try expect(
                 FactAttribute.canonical("当前位置") == "location"
                     && FactAttribute.canonical("所在") == "location"
@@ -202,14 +201,6 @@ extension SelfCheck {
                 voiceProfile: "言简意赅，较少寒暄",
                 hardBoundaries: ["绝不背叛师门"],
                 updatedAt: t0
-            )
-            let shen = EntityPage(
-                id: "c_shen",
-                kind: .character,
-                name: "沈清秋",
-                summary: "城府较深，说话留三分余地",
-                identity: "茶室掌柜",
-                updatedAt: t0.addingTimeInterval(5)
             )
             let oldLocFact = WorldFactEvent(
                 id: "f_loc_1",
@@ -235,24 +226,10 @@ extension SelfCheck {
                 nodeID: "n2",
                 createdAt: t0.addingTimeInterval(10)
             )
-            let existingEvent = EpisodicEvent(
-                id: "evt_teahouse",
-                title: "茶室叙旧",
-                arcTitle: "雾港线",
-                scene: "城西茶室",
-                participantEntityIDs: [lin.id, shen.id],
-                cause: "雨夜相约歇脚。",
-                development: "两人核对近日账目。",
-                status: .ongoing,
-                nodeID: "n1",
-                updatedAt: t0
-            )
-
             var state = NarrativeSnapshot(
                 atNodeID: "n2",
                 pathNodeIDs: ["root", "n1", "n2"],
-                entityPages: [lin.id: lin, shen.id: shen],
-                episodicEvents: [existingEvent.id: existingEvent]
+                entityPages: [lin.id: lin]
             )
             StateReducer.apply(
                 delta: PlotNodeDelta(factEvents: [oldLocFact]),
@@ -272,7 +249,7 @@ extension SelfCheck {
                 "同义属性应在时间线上互相覆盖，且瞬时行动不得写入设定与近况"
             )
 
-            // 1b. 遗留的瞬时脏事实应可通过 isRetracted 撤回，不被 canonicalAttribute 误拦截
+            // 遗留的瞬时脏事实应可通过 isRetracted 撤回，不被 canonicalAttribute 误拦截
             let legacyActionFact = WorldFactEvent(
                 id: "f_legacy_action",
                 entityID: lin.id,
@@ -308,8 +285,38 @@ extension SelfCheck {
                 legacyState.facts(for: lin.id).isEmpty,
                 "遗留的瞬时脏事实应可被撤回事件清除"
             )
+            return "属性规范覆写 + 瞬时动作拦截 + 遗留撤回 ok"
+        }
 
-            // 2. 完整现状投喂与 ACTOR changed 门控与快照替换去重与 negated_fact_ids 撤回
+        // 验证 ACTOR changed 门控、快照替换去重、negated_fact_ids 撤回与终态整理不触碰剧情线。
+        check("narrative.worldUpdateChangedGateAndConsolidation") {
+            let t0 = Date(timeIntervalSince1970: 1_796_500_000)
+            let lin = EntityPage(
+                id: "c_lin",
+                kind: .character,
+                name: "林昭",
+                summary: "外冷内热，谨慎克制",
+                identity: "巡夜捕快",
+                voiceProfile: "言简意赅，较少寒暄",
+                hardBoundaries: ["绝不背叛师门"],
+                updatedAt: t0
+            )
+            let shen = EntityPage(
+                id: "c_shen",
+                kind: .character,
+                name: "沈清秋",
+                summary: "城府较深，说话留三分余地",
+                identity: "茶室掌柜",
+                updatedAt: t0.addingTimeInterval(5)
+            )
+            let locFact = WorldFactEvent(
+                id: "f_loc_2",
+                entityID: lin.id,
+                attribute: "location",
+                value: "城西茶室",
+                nodeID: "n2",
+                createdAt: t0.addingTimeInterval(10)
+            )
             let goalFact = WorldFactEvent(
                 id: "f_goal_1",
                 entityID: lin.id,
@@ -318,7 +325,7 @@ extension SelfCheck {
                 nodeID: "n1",
                 createdAt: t0
             )
-            let factsByEntity = [lin.id: (state.facts(for: lin.id) + [goalFact])]
+            let factsByEntity = [lin.id: [locFact, goalFact]]
             let extractPayload = EntityExtractor.buildExtractionPayload(
                 manuscriptTail: "茶室内灯影摇曳，林昭放下了查铜牌的念头，只静静听沈清秋说话。",
                 existingPages: [lin, shen],
@@ -371,7 +378,7 @@ extension SelfCheck {
                 "changed=true 应替换为整合后的最新快照、剔除与身份重复的句子，并按 negated_fact_ids 撤回过时近况"
             )
 
-            // 3. 实时冷同步 negated_fact_ids + 拦截瞬时动作
+            // 实时冷同步 negated_fact_ids + 拦截瞬时动作
             let liveDeltaPayload = DeltaExtractor.buildExtractionPayload(
                 excerpt: "林昭收起名帖，不再去老码头查铜牌，转身推门走了出去。",
                 knownEntities: [lin],
@@ -399,7 +406,7 @@ extension SelfCheck {
                 "冷同步应拦截 action 瞬时动作并保留 negated_fact_ids 撤回事件"
             )
 
-            // 4. 终态实体整理 Pass：清理重复与过期近况，且严格不触碰 episodicEvents
+            // 终态实体整理 Pass：清理重复与过期近况，且严格不触碰 episodicEvents
             let bloatedLin = EntityPage(
                 id: lin.id,
                 kind: .character,
@@ -440,9 +447,35 @@ extension SelfCheck {
                     && consolDelta.factEvents.contains(where: { $0.isRetracted && $0.attribute == "goal" }),
                 "终态整理 Pass 应清理跨字段重复、撤回过时近况，且绝不叠加或修改剧情线"
             )
+            return "changed 门控 + 快照替换 + 终态防叠加整理 ok"
+        }
 
-            // 5. 剧情走向重构：接入全局预设、在场人设与 POV 盲区，去除博弈阴谋诱导词
-            var choiceState = state
+        // 验证剧情走向重构：接入全局预设、在场人设与 POV 盲区，去除博弈阴谋诱导词。
+        check("narrative.roleplayStoryChoicesAndAxes") {
+            let t0 = Date(timeIntervalSince1970: 1_796_500_000)
+            let lin = EntityPage(
+                id: "c_lin",
+                kind: .character,
+                name: "林昭",
+                summary: "外冷内热，谨慎克制",
+                identity: "巡夜捕快",
+                voiceProfile: "言简意赅，较少寒暄",
+                hardBoundaries: ["绝不背叛师门"],
+                updatedAt: t0
+            )
+            let shen = EntityPage(
+                id: "c_shen",
+                kind: .character,
+                name: "沈清秋",
+                summary: "城府较深，说话留三分余地",
+                identity: "茶室掌柜",
+                updatedAt: t0.addingTimeInterval(5)
+            )
+            var choiceState = NarrativeSnapshot(
+                atNodeID: "n2",
+                pathNodeIDs: ["root", "n1", "n2"],
+                entityPages: [lin.id: lin, shen.id: shen]
+            )
             choiceState.epistemicBeliefs = [
                 "b_pov_secret": EpistemicBelief(
                     characterID: lin.id,
@@ -487,57 +520,55 @@ extension SelfCheck {
                     && !planningSystem.contains("风险、悬念"),
                 "剧情走向应采用正交推进维度与排重轮换，并继承全局基调、在场人设与视角盲区"
             )
-
-            return "世界更新规范覆写 + 终态防叠加整理 + 角色扮演剧情走向 ok"
+            return "角色扮演剧情走向与正交维度轮换 ok"
         }
 
         // 验证重置本书状态清空叙事设定、剧情、规则、对话与定位状态，完整保留正文与章节。
         check("narrative.resetBookStatePreservesManuscript") {
-            let root = FileManager.default.temporaryDirectory
-                .appendingPathComponent("reset-book-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            let files = FileStore(root: root)
-            let projectID = "reset-book-\(UUID().uuidString)"
-            let chapter = Chapter(title: "第一章", location: 0)
-            let dirtyPayload = ProjectPayload(
-                manuscript: "第一章 雨夜。\n\n林昭推门而入。",
-                chapters: [chapter],
-                messages: [ChatMessage(role: .user, content: "续写")],
-                continuationAnchor: 5,
-                sceneBoundaryOffset: 4,
-                composerDraft: "草稿"
-            )
-            let session = ProjectSession(
-                project: Project(id: projectID, title: "重置测试"),
-                payload: dirtyPayload,
-                store: files
-            )
-            session.conversation.requestSnapshots = [RequestSnapshot(modelId: "m1")]
-            let sampleEntity = EntityPage(id: "e_lin", kind: .character, name: "林昭", summary: "谨慎")
-            _ = try session.narrative.commitDelta(
-                PlotNodeDelta(
-                    entityPageUpserts: [sampleEntity]
-                ),
-                summary: "初始化设定"
-            )
+            try SelfCheckRunner.withTempDirectory("reset-book") { root in
+                let files = FileStore(root: root)
+                let projectID = "reset-book-\(UUID().uuidString)"
+                let chapter = Chapter(title: "第一章", location: 0)
+                let dirtyPayload = ProjectPayload(
+                    manuscript: "第一章 雨夜。\n\n林昭推门而入。",
+                    chapters: [chapter],
+                    messages: [ChatMessage(role: .user, content: "续写")],
+                    continuationAnchor: 5,
+                    sceneBoundaryOffset: 4,
+                    composerDraft: "草稿"
+                )
+                let session = ProjectSession(
+                    project: Project(id: projectID, title: "重置测试"),
+                    payload: dirtyPayload,
+                    store: files
+                )
+                session.conversation.requestSnapshots = [RequestSnapshot(modelId: "m1")]
+                let sampleEntity = EntityPage(id: "e_lin", kind: .character, name: "林昭", summary: "谨慎")
+                _ = try session.narrative.commitDelta(
+                    PlotNodeDelta(
+                        entityPageUpserts: [sampleEntity]
+                    ),
+                    summary: "初始化设定"
+                )
 
-            session.resetBookState()
+                session.resetBookState()
 
-            let resetState = session.narrative.ensureState().currentState()
-            try expect(
-                session.manuscript == "第一章 雨夜。\n\n林昭推门而入。"
-                    && session.payload.chapters == [chapter]
-                    && resetState.entityPages.isEmpty
-                    && resetState.activeFacts.isEmpty
-                    && session.conversation.messages.isEmpty
-                    && session.narrative.styleTemplate.isEmpty
-                    && session.conversation.requestSnapshots.isEmpty
-                    && session.payload.continuationAnchor == nil
-                    && session.payload.sceneBoundaryOffset == nil
-                    && session.conversation.composerDraft.isEmpty,
-                "重置本书应保留正文与章节，并彻底清空档案、剧情、世界书与对话状态"
-            )
-            return "重置本书状态（保留正文）ok"
+                let resetState = session.narrative.ensureState().currentState()
+                try expect(
+                    session.manuscript == "第一章 雨夜。\n\n林昭推门而入。"
+                        && session.payload.chapters == [chapter]
+                        && resetState.entityPages.isEmpty
+                        && resetState.activeFacts.isEmpty
+                        && session.conversation.messages.isEmpty
+                        && session.narrative.styleTemplate.isEmpty
+                        && session.conversation.requestSnapshots.isEmpty
+                        && session.payload.continuationAnchor == nil
+                        && session.payload.sceneBoundaryOffset == nil
+                        && session.conversation.composerDraft.isEmpty,
+                    "重置本书应保留正文与章节，并彻底清空档案、剧情、世界书与对话状态"
+                )
+                return "重置本书状态（保留正文）ok"
+            }
         }
 
         // 验证默认去 AI 味规则、Tier 0 缓存稳定性、短正文质心冷启动、样本包装清洗与尾部预设锚定。

@@ -10,103 +10,102 @@ extension SelfCheck {
     static func runNarrativePersistenceAndEventsChecks() {
         // 验证分片持久化、线性时间线直写、内容快照判等与整图替换。
         check("narrative.shardedPersistenceAndRevisions") {
-            let rootDir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("shard-check-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: rootDir) }
-            let files = FileStore(root: rootDir)
-            let projectID = "shard_p1"
-            let t0 = Date(timeIntervalSince1970: 1_796_200_000)
+            try SelfCheckRunner.withTempDirectory("shard-check") { rootDir in
+                let files = FileStore(root: rootDir)
+                let projectID = "shard_p1"
+                let t0 = Date(timeIntervalSince1970: 1_796_200_000)
 
-            var graph1 = StoryGraph.makeInitial(rootID: "root", summary: "开篇", now: t0)
-            try graph1.appendNode(
-                PlotNode(id: "n1", parentID: "root", summary: "入城", createdAt: t0.addingTimeInterval(10))
-            )
-            var ws1 = NarrativeState(storyGraph: graph1)
-            try ws1.synchronizeMaterializedHead()
-            ws1.entityPages["e_lin"] = EntityPage(id: "e_lin", kind: .character, name: "林昭", updatedAt: t0)
-            try files.narrative.saveWorkspace(ws1, previous: nil, projectID: projectID)
-
-            let storeDir = files.narrative.narrativeDirectory(projectID)
-            let graphURL = storeDir.appendingPathComponent("story_graph.json")
-            let manifestURL = storeDir.appendingPathComponent("manifest.json")
-            let pyramidURL = storeDir.appendingPathComponent("pyramid.json")
-            let ledgersURL = storeDir.appendingPathComponent("ledgers.json")
-            let entityURL = files.narrative.entityFileURL(entityID: "e_lin", projectID: projectID)
-            let shardURLs = [graphURL, manifestURL, pyramidURL, ledgersURL, entityURL]
-            try expect(
-                try shardURLs.allSatisfy { url in
-                    guard FileManager.default.fileExists(atPath: url.path) else { return false }
-                    return PayloadCipher.isEncrypted(try Data(contentsOf: url))
-                },
-                "剧情时间线、账本、金字塔、实体与 manifest 分片必须全部加密落盘"
-            )
-
-            var ws2 = ws1
-            try ws2.storyGraph.appendNode(
-                PlotNode(id: "n2", parentID: "n1", summary: "夜探码头", createdAt: t0.addingTimeInterval(20))
-            )
-            ws2.revision &+= 1
-            try expect(!ws2.hasSameRevision(as: ws1), "递增 revision 后必须判定为已变更")
-            try files.narrative.saveWorkspace(ws2, previous: ws1, projectID: projectID)
-
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            let plainGraphData = try PayloadCipher.open(try Data(contentsOf: graphURL))
-            let decodedDiskGraph = try decoder.decode(StoryGraph.self, from: plainGraphData)
-            try expect(
-                decodedDiskGraph.headNodeID == "n2"
-                    && decodedDiskGraph.nodes["n2"]?.parentID == "n1",
-                "剧情时间线变更应直接加密写回 story_graph.json"
-            )
-
-            guard case .loaded(let loaded2) = files.narrative.loadWorkspaceState(projectID: projectID) else {
-                throw StoreStateError.notLoaded
-            }
-            try expect(
-                loaded2 == ws2 && loaded2.storyGraph.headNodeID == "n2" && loaded2.storyGraph.nodes.count == 3,
-                "重载分片后工作区应与内存语义完全一致"
-            )
-
-            var ws3 = ws2
-            _ = ws3.storyGraph.pruneSubtree { $0.id == "n2" }
-            ws3.revision &+= 1
-            try files.narrative.saveWorkspace(ws3, previous: ws2, projectID: projectID)
-            guard case .loaded(let reloadedPruned) = files.narrative.loadWorkspaceState(projectID: projectID) else {
-                throw StoreStateError.notLoaded
-            }
-            try expect(
-                reloadedPruned.storyGraph.headNodeID == "n1"
-                    && reloadedPruned.storyGraph.nodes["n2"] == nil,
-                "剪枝删除节点后 story_graph.json 必须反映最新时间线"
-            )
-
-            let baseWS = ws3
-            try expect(baseWS.hasSameRevision(as: baseWS), "相同 revision 应判定为一致")
-            var editedEntityWS = baseWS
-            editedEntityWS.entityPages["e_new"] = EntityPage(id: "e_new", kind: .lore, name: "海禁")
-            editedEntityWS.revision &+= 1
-            try expect(!editedEntityWS.hasSameRevision(as: baseWS), "递增 revision 后必须判定为已变更")
-
-            var wsOrigZero = NarrativeState(
-                storyGraph: StoryGraph.makeInitial(rootID: "r0", summary: "原开篇", now: t0)
-            )
-            try wsOrigZero.synchronizeMaterializedHead()
-            try files.narrative.saveWorkspace(wsOrigZero, previous: nil, projectID: "shard_replace")
-            var wsReplacedZero = wsOrigZero
-            wsReplacedZero.storyGraph = StoryGraph.makeInitial(rootID: "r0", summary: "重置新开篇", now: t0)
-            wsReplacedZero.revision &+= 1
-            try expect(!wsReplacedZero.hasSameRevision(as: wsOrigZero), "整图替换递增 revision 后必须判定为已变更")
-            try files.narrative.saveWorkspace(wsReplacedZero, previous: wsOrigZero, projectID: "shard_replace")
-            if case .loaded(let reloadedReplaced) = files.narrative.loadWorkspaceState(projectID: "shard_replace") {
-                try expect(
-                    reloadedReplaced.storyGraph.nodes["r0"]?.summary == "重置新开篇",
-                    "整图替换后必须真实覆盖落盘"
+                var graph1 = StoryGraph.makeInitial(rootID: "root", summary: "开篇", now: t0)
+                try graph1.appendNode(
+                    PlotNode(id: "n1", parentID: "root", summary: "入城", createdAt: t0.addingTimeInterval(10))
                 )
-            } else {
-                throw StoreStateError.notLoaded
-            }
+                var ws1 = NarrativeState(storyGraph: graph1)
+                try ws1.synchronizeMaterializedHead()
+                ws1.entityPages["e_lin"] = EntityPage(id: "e_lin", kind: .character, name: "林昭", updatedAt: t0)
+                try files.narrative.saveWorkspace(ws1, previous: nil, projectID: projectID)
 
-            return "分片加密落盘 + 时间线直写 + 剪枝同步 + 整图替换与 revision 判等 ok"
+                let storeDir = files.narrative.narrativeDirectory(projectID)
+                let graphURL = storeDir.appendingPathComponent("story_graph.json")
+                let manifestURL = storeDir.appendingPathComponent("manifest.json")
+                let pyramidURL = storeDir.appendingPathComponent("pyramid.json")
+                let ledgersURL = storeDir.appendingPathComponent("ledgers.json")
+                let entityURL = files.narrative.entityFileURL(entityID: "e_lin", projectID: projectID)
+                let shardURLs = [graphURL, manifestURL, pyramidURL, ledgersURL, entityURL]
+                try expect(
+                    try shardURLs.allSatisfy { url in
+                        guard FileManager.default.fileExists(atPath: url.path) else { return false }
+                        return PayloadCipher.isEncrypted(try Data(contentsOf: url))
+                    },
+                    "剧情时间线、账本、金字塔、实体与 manifest 分片必须全部加密落盘"
+                )
+
+                var ws2 = ws1
+                try ws2.storyGraph.appendNode(
+                    PlotNode(id: "n2", parentID: "n1", summary: "夜探码头", createdAt: t0.addingTimeInterval(20))
+                )
+                ws2.revision &+= 1
+                try expect(!ws2.hasSameRevision(as: ws1), "递增 revision 后必须判定为已变更")
+                try files.narrative.saveWorkspace(ws2, previous: ws1, projectID: projectID)
+
+                let decoder = JSONDecoder()
+                decoder.dateDecodingStrategy = .iso8601
+                let plainGraphData = try PayloadCipher.open(try Data(contentsOf: graphURL))
+                let decodedDiskGraph = try decoder.decode(StoryGraph.self, from: plainGraphData)
+                try expect(
+                    decodedDiskGraph.headNodeID == "n2"
+                        && decodedDiskGraph.nodes["n2"]?.parentID == "n1",
+                    "剧情时间线变更应直接加密写回 story_graph.json"
+                )
+
+                guard case .loaded(let loaded2) = files.narrative.loadWorkspaceState(projectID: projectID) else {
+                    throw StoreStateError.notLoaded
+                }
+                try expect(
+                    loaded2 == ws2 && loaded2.storyGraph.headNodeID == "n2" && loaded2.storyGraph.nodes.count == 3,
+                    "重载分片后工作区应与内存语义完全一致"
+                )
+
+                var ws3 = ws2
+                _ = ws3.storyGraph.pruneSubtree { $0.id == "n2" }
+                ws3.revision &+= 1
+                try files.narrative.saveWorkspace(ws3, previous: ws2, projectID: projectID)
+                guard case .loaded(let reloadedPruned) = files.narrative.loadWorkspaceState(projectID: projectID) else {
+                    throw StoreStateError.notLoaded
+                }
+                try expect(
+                    reloadedPruned.storyGraph.headNodeID == "n1"
+                        && reloadedPruned.storyGraph.nodes["n2"] == nil,
+                    "剪枝删除节点后 story_graph.json 必须反映最新时间线"
+                )
+
+                let baseWS = ws3
+                try expect(baseWS.hasSameRevision(as: baseWS), "相同 revision 应判定为一致")
+                var editedEntityWS = baseWS
+                editedEntityWS.entityPages["e_new"] = EntityPage(id: "e_new", kind: .lore, name: "海禁")
+                editedEntityWS.revision &+= 1
+                try expect(!editedEntityWS.hasSameRevision(as: baseWS), "递增 revision 后必须判定为已变更")
+
+                var wsOrigZero = NarrativeState(
+                    storyGraph: StoryGraph.makeInitial(rootID: "r0", summary: "原开篇", now: t0)
+                )
+                try wsOrigZero.synchronizeMaterializedHead()
+                try files.narrative.saveWorkspace(wsOrigZero, previous: nil, projectID: "shard_replace")
+                var wsReplacedZero = wsOrigZero
+                wsReplacedZero.storyGraph = StoryGraph.makeInitial(rootID: "r0", summary: "重置新开篇", now: t0)
+                wsReplacedZero.revision &+= 1
+                try expect(!wsReplacedZero.hasSameRevision(as: wsOrigZero), "整图替换递增 revision 后必须判定为已变更")
+                try files.narrative.saveWorkspace(wsReplacedZero, previous: wsOrigZero, projectID: "shard_replace")
+                if case .loaded(let reloadedReplaced) = files.narrative.loadWorkspaceState(projectID: "shard_replace") {
+                    try expect(
+                        reloadedReplaced.storyGraph.nodes["r0"]?.summary == "重置新开篇",
+                        "整图替换后必须真实覆盖落盘"
+                    )
+                } else {
+                    throw StoreStateError.notLoaded
+                }
+
+                return "分片加密落盘 + 时间线直写 + 剪枝同步 + 整图替换与 revision 判等 ok"
+            }
         }
 
         // 验证四类实体分化（人物/地点/物件/世界观）、常驻世界观进 Tier 0、触发词唤醒及世界同步模型设置往返。
@@ -298,8 +297,8 @@ extension SelfCheck {
             return "四类档案分化 + 常驻世界观 + 触发词带入 + 世界更新模型设置 ok"
         }
 
-        // 验证关键事件层、场景门控伏笔、多目标关系与泛化认知冲突核查。
-        check("narrative.episodicEventsForeshadowingAndAntiDrift") {
+        // 验证冷同步抽取拦截无依据认知臆测、保留多目标关系与结构化事件。
+        check("narrative.episodicExtractionAndSpeculativeFilter") {
             let t0 = Date(timeIntervalSince1970: 1_796_500_000)
 
             let rootID = "root"
@@ -312,19 +311,6 @@ extension SelfCheck {
                 factEvents: [
                     WorldFactEvent(entityID: "c_lin", attribute: "relation:沈清秋", value: "表面恭敬，实则防备", nodeID: rootID, createdAt: t0),
                     WorldFactEvent(entityID: "c_lin", attribute: "relation:赵二", value: "暗中互通消息", nodeID: rootID, createdAt: t0),
-                ],
-                episodicEvents: [
-                    EpisodicEvent(
-                        id: "ev_dock",
-                        title: "雾港码头密会",
-                        scene: "雾港老码头",
-                        participantEntityIDs: ["c_lin", "c_shen"],
-                        cause: "匿名信约见",
-                        development: "双方交换半枚玄铁令",
-                        status: .ongoing,
-                        nodeID: rootID,
-                        updatedAt: t0
-                    )
                 ]
             )
             let initialWorkspace = NarrativeState(
@@ -364,9 +350,41 @@ extension SelfCheck {
                     && parsed.delta.factEvents.first?.attribute == "relation:沈清秋",
                 "冷同步抽取应拦截无依据认知臆测、保留多目标关系与结构化事件"
             )
+            return "冷同步事件抽取与臆测过滤 ok"
+        }
 
-            // 验证事件与多目标关系在一跳召回、工具读取中的隔离表现，以及伏笔场景相关性门控。
-            var ws = initialWorkspace
+        // 验证事件与多目标关系在一跳召回、伏笔场景相关性门控及词法预检时序规则。
+        check("narrative.sceneGatedThreadsAndOneHopRecall") {
+            let t0 = Date(timeIntervalSince1970: 1_796_500_000)
+
+            let rootID = "root"
+            let initDelta = PlotNodeDelta(
+                entityPageUpserts: [
+                    EntityPage(id: "c_lin", kind: .character, name: "林昭", identity: "旧书店店主"),
+                    EntityPage(id: "c_shen", kind: .character, name: "沈清秋", identity: "南城掌柜"),
+                    EntityPage(id: "c_zhao", kind: .character, name: "赵二", identity: "漕帮暗桩"),
+                ],
+                factEvents: [
+                    WorldFactEvent(entityID: "c_lin", attribute: "relation:沈清秋", value: "表面恭敬，实则防备", nodeID: rootID, createdAt: t0),
+                    WorldFactEvent(entityID: "c_lin", attribute: "relation:赵二", value: "暗中互通消息", nodeID: rootID, createdAt: t0),
+                ],
+                episodicEvents: [
+                    EpisodicEvent(
+                        id: "ev_dock",
+                        title: "雾港码头密会",
+                        scene: "雾港老码头",
+                        participantEntityIDs: ["c_lin", "c_shen"],
+                        cause: "匿名信约见",
+                        development: "双方交换半枚玄铁令",
+                        status: .ongoing,
+                        nodeID: rootID,
+                        updatedAt: t0
+                    )
+                ]
+            )
+            var ws = NarrativeState(
+                storyGraph: StoryGraph.makeInitial(rootID: rootID, initialDelta: initDelta, now: t0)
+            )
             ws.applyLedgerDelta(
                 PlotNodeDelta(
                     factEvents: [
@@ -520,8 +538,13 @@ extension SelfCheck {
                 prefetchJoined.contains("一律以当前最新状态为准"),
                 "词法预检片段应附带状态时序优先级规则以防状态漂移"
             )
+            return "场景门控伏笔 + 一跳关系召回 + 预检时序规则 ok"
+        }
 
-            // 验证持久化往返对 EpisodicEvent 的隔离与往返解码。
+        // 验证关键事件持久化往返及过时认知冲突审计保留角色信息差盲区。
+        check("narrative.episodicPersistenceAndStaleBeliefAudit") {
+            let t0 = Date(timeIntervalSince1970: 1_796_500_000)
+
             let decodedEmptyDelta = try JSONDecoder().decode(
                 PlotNodeDelta.self,
                 from: try JSONEncoder().encode(PlotNodeDelta())
@@ -624,184 +647,182 @@ extension SelfCheck {
                 "同步清理应只更新已知情角色的过时认知，严禁抹平 knowsSecret=false 的角色信息差盲区"
             )
 
-            let tempRoot = FileManager.default.temporaryDirectory
-                .appendingPathComponent("episodic-check-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: tempRoot) }
-            let files = FileStore(root: tempRoot)
-            try files.narrative.saveWorkspace(auditWS, projectID: "ep_store")
-            if case .loaded(let reloaded) = files.narrative.loadWorkspaceState(projectID: "ep_store") {
-                try expect(reloaded.episodicEvents["evt_branch_a"]?.title == "A线暗杀危机", "关键事件必须经加密 ledgers.json 往返持久化")
-            } else {
-                throw StoreStateError.notLoaded
-            }
+            return try SelfCheckRunner.withTempDirectory("episodic-check") { tempRoot in
+                let files = FileStore(root: tempRoot)
+                try files.narrative.saveWorkspace(auditWS, projectID: "ep_store")
+                if case .loaded(let reloaded) = files.narrative.loadWorkspaceState(projectID: "ep_store") {
+                    try expect(reloaded.episodicEvents["evt_branch_a"]?.title == "A线暗杀危机", "关键事件必须经加密 ledgers.json 往返持久化")
+                } else {
+                    throw StoreStateError.notLoaded
+                }
 
-            return "关键事件层 + 旧档补全 + 门控伏笔 + 多目标关系 + 认知冲突核查 ok"
+                return "关键事件持久化 + 认知冲突审计保留盲区 ok"
+            }
         }
 
         // 验证旧档回流隔离、ReFold 无工具提示与撤回边界清理、语境改写与局部锚点调整。
         check("narrative.conflictFixesAndContextRewrite") {
             let t0 = Date(timeIntervalSince1970: 1_795_400_000)
-            let root = FileManager.default.temporaryDirectory
-                .appendingPathComponent("conflict-fixes-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            let files = FileStore(root: root)
+            return try SelfCheckRunner.withTempDirectory("conflict-fixes") { root in
+                let files = FileStore(root: root)
 
-            let payload = ProjectPayload(
-                manuscript: "雾港夜雨中，林昭收起了铜钥匙。\n\n远处传来沈清秋的脚步声。",
-                messages: [
-                    ChatMessage(id: "m0", role: .user, content: String(repeating: "旧要求甲。", count: 50)),
-                    ChatMessage(id: "m1", role: .assistant, content: String(repeating: "旧草稿甲。", count: 50)),
-                    ChatMessage(id: "m2", role: .user, content: String(repeating: "旧要求乙。", count: 50)),
-                    ChatMessage(id: "m3", role: .assistant, content: "短回复", createdAt: t0),
-                    ChatMessage(id: "m4", role: .user, content: "继续", createdAt: t0),
-                    ChatMessage(id: "m5", role: .assistant, content: "收到", createdAt: t0),
-                ]
-            )
-            let session = ProjectSession(
-                project: Project(id: "conflict-book", title: "冲突修复验证"),
-                payload: payload,
-                store: files,
-                readOnly: true
-            )
-
-            // 1. 删除实体后默认 syncWorldChangesIntoNarrativeState 不得复活旧人物；清空仿写模板应同步清空工作区。
-            var ws = session.narrative.ensureState()
-            ws.applyLedgerDelta(
-                PlotNodeDelta(
-                    entityPageUpserts: [EntityPage(id: "c_lin", kind: .character, name: "林昭", identity: "新人物")]
-                ),
-                sourceNodeID: ws.storyGraph.headNodeID
-            )
-            ws.applyLedgerDelta(
-                PlotNodeDelta(
-                    entityPageUpserts: [
-                        EntityPage(id: "c_ghost", kind: .character, name: "旧人物", identity: "旧档残余", enabled: false)
+                let payload = ProjectPayload(
+                    manuscript: "雾港夜雨中，林昭收起了铜钥匙。\n\n远处传来沈清秋的脚步声。",
+                    messages: [
+                        ChatMessage(id: "m0", role: .user, content: String(repeating: "旧要求甲。", count: 50)),
+                        ChatMessage(id: "m1", role: .assistant, content: String(repeating: "旧草稿甲。", count: 50)),
+                        ChatMessage(id: "m2", role: .user, content: String(repeating: "旧要求乙。", count: 50)),
+                        ChatMessage(id: "m3", role: .assistant, content: "短回复", createdAt: t0),
+                        ChatMessage(id: "m4", role: .user, content: "继续", createdAt: t0),
+                        ChatMessage(id: "m5", role: .assistant, content: "收到", createdAt: t0),
                     ]
-                ),
-                sourceNodeID: ws.storyGraph.headNodeID
-            )
-            _ = ws.deleteEntityPage(id: "c_ghost")
-            ws.reFoldBoundary = ReFoldBoundary(
-                boundaryTurnIndex: 3,
-                stride: 3,
-                foldedStepNotes: [0: "[已折叠步骤 #0]", 2: "[已折叠步骤 #2]"],
-                deduplicatedStubs: [1: "step:0"]
-            )
-            session.narrative.noteUpdated(ws)
+                )
+                let session = ProjectSession(
+                    project: Project(id: "conflict-book", title: "冲突修复验证"),
+                    payload: payload,
+                    store: files,
+                    readOnly: true
+                )
 
-            session.narrative.updateStyleTemplate("")
-            let afterDefaultSync = session.narrative.ensureState()
-            try expect(
-                afterDefaultSync.currentState().entityPages["c_ghost"] == nil
-                    && afterDefaultSync.preservedStyle.styleTemplate.isEmpty,
-                "更新仿写模板不得复活已删实体，且清空 styleTemplate 后应保持模板为空"
-            )
-
-            // 2. 无工具模式下 ReFold 不得泄露 restore_turn，且撤回消息应清理受影响区间的折叠边界与存根。
-            let noToolHistory: [LLMMessage] = [
-                .user(String(repeating: "轮次零。", count: 55)),
-                .assistant(String(repeating: "轮次一。", count: 55)),
-                .user(String(repeating: "轮次二。", count: 55)),
-                .assistant("短保留一"),
-                .user("短保留二"),
-                .assistant("短保留三"),
-                .user("短保留四"),
-                .assistant("短保留五"),
-                .user("短保留六"),
-            ]
-            let noToolPlan = ReFoldManager.apply(
-                history: noToolHistory,
-                boundary: ReFoldBoundary(boundaryTurnIndex: 3, stride: 3),
-                effectiveInputBudget: 2_000,
-                allowRestoreTool: false
-            )
-            let noToolJoined = noToolPlan.messages.map(\.content).joined(separator: "\n")
-            try expect(
-                !noToolJoined.contains("restore_turn") && noToolPlan.foldedTurnCount > 0,
-                "禁用工具时 ReFold 存根不得出现 restore_turn 工具提示"
-            )
-
-            _ = session.conversation.withdraw(from: "m2")
-            let invalidatedBoundary = session.narrative.ensureState().reFoldBoundary
-            try expect(
-                invalidatedBoundary.boundaryTurnIndex == 0
-                    && invalidatedBoundary.foldedStepNotes.isEmpty
-                    && invalidatedBoundary.deduplicatedStubs.isEmpty,
-                "撤回早期消息后必须清理从该位置起的 ReFoldBoundary 与旧存根"
-            )
-
-            // 3. 语境感知改写提示词应带上前/下文衔接、规则、在场角色与仿写模板。
-            var rewriteWS = session.narrative.ensureState()
-            rewriteWS.preservedStyle = StyleDistillation(styleTemplate: "短句动作流")
-            let fullManuscript = "雾港夜雨敲着码头石阶，林昭攥紧掌心半枚残令。\n\n他在街角停步回头。\n\n对面楼上沈清秋正冷眼看着。"
-            let targetText = "他在街角停步回头。"
-            let targetRange = (fullManuscript as NSString).range(of: targetText)
-            let rewriteMessages = ContextOrchestrator.buildRewritePrompt(
-                workspace: rewriteWS,
-                manuscript: fullManuscript,
-                range: targetRange,
-                selection: targetText,
-                instruction: "写得更有压迫感",
-                settings: AppSettings(globalPreset: "保持克制冷峻")
-            )
-            let rewriteJoined = rewriteMessages.map(\.content).joined(separator: "\n")
-            try expect(
-                rewriteJoined.contains("短句动作流")
-                    && rewriteJoined.contains("保持克制冷峻")
-                    && rewriteJoined.contains("林昭")
-                    && rewriteJoined.contains("【上文衔接")
-                    && rewriteJoined.contains("【下文衔接")
-                    && rewriteJoined.contains("【待改写片段】"),
-                "语境改写提示词应注入仿写模板、写作规则、在场人物与前后文衔接片段"
-            )
-
-            // 4. 局部改写后 AnchorIndex 应删除改写区旧锚点并精确平移下游偏移。
-            var anchorIndex = AnchorIndex(
-                version: 1,
-                anchors: [
-                    MechanicalAnchor(
-                        id: "anc_before",
-                        kind: .artifactOrCount,
-                        surfaceText: "铜钥匙",
-                        span: TextSpanAnchor.make(utf16Start: 12, utf16Length: 3, quote: "铜钥匙")
+                // 1. 删除实体后默认 syncWorldChangesIntoNarrativeState 不得复活旧人物；清空仿写模板应同步清空工作区。
+                var ws = session.narrative.ensureState()
+                ws.applyLedgerDelta(
+                    PlotNodeDelta(
+                        entityPageUpserts: [EntityPage(id: "c_lin", kind: .character, name: "林昭", identity: "新人物")]
                     ),
-                    MechanicalAnchor(
-                        id: "anc_inside",
-                        kind: .timeMarker,
-                        surfaceText: "三更",
-                        span: TextSpanAnchor.make(utf16Start: 80, utf16Length: 2, quote: "三更")
+                    sourceNodeID: ws.storyGraph.headNodeID
+                )
+                ws.applyLedgerDelta(
+                    PlotNodeDelta(
+                        entityPageUpserts: [
+                            EntityPage(id: "c_ghost", kind: .character, name: "旧人物", identity: "旧档残余", enabled: false)
+                        ]
                     ),
-                    MechanicalAnchor(
-                        id: "anc_after",
-                        kind: .location,
-                        surfaceText: "松鹤楼",
-                        span: TextSpanAnchor.make(utf16Start: 200, utf16Length: 3, quote: "松鹤楼")
-                    ),
-                ],
-                indexedUTF16Length: 240
-            )
-            let editRange = NSRange(location: 75, length: 10)
-            let replacement = "次日破晓前林昭重新检查了门闩"
-            let sampleUpdated = String(repeating: "甲", count: 75)
-                + replacement
-                + String(repeating: "乙", count: 240 - 85)
-            anchorIndex.adjustForEdit(
-                range: editRange,
-                replacementUTF16Length: (replacement as NSString).length,
-                updatedText: sampleUpdated,
-                knownEntities: []
-            )
-            let delta = (replacement as NSString).length - editRange.length
-            let shiftedAfter = anchorIndex.anchors.first { $0.id == "anc_after" }
-            try expect(
-                anchorIndex.anchors.contains { $0.id == "anc_before" && $0.span.utf16Start == 12 }
-                    && !anchorIndex.anchors.contains { $0.id == "anc_inside" }
-                    && shiftedAfter?.span.utf16Start == 200 + delta
-                    && anchorIndex.indexedUTF16Length == (sampleUpdated as NSString).length,
-                "局部改写应移除窗口内旧锚点、平移下游锚点并保持前缀锚点稳定"
-            )
+                    sourceNodeID: ws.storyGraph.headNodeID
+                )
+                _ = ws.deleteEntityPage(id: "c_ghost")
+                ws.reFoldBoundary = ReFoldBoundary(
+                    boundaryTurnIndex: 3,
+                    stride: 3,
+                    foldedStepNotes: [0: "[已折叠步骤 #0]", 2: "[已折叠步骤 #2]"],
+                    deduplicatedStubs: [1: "step:0"]
+                )
+                session.narrative.noteUpdated(ws)
 
-            return "旧档隔离 + ReFold无工具与撤回清理 + 语境改写 + 锚点局部调整 ok"
+                session.narrative.updateStyleTemplate("")
+                let afterDefaultSync = session.narrative.ensureState()
+                try expect(
+                    afterDefaultSync.currentState().entityPages["c_ghost"] == nil
+                        && afterDefaultSync.preservedStyle.styleTemplate.isEmpty,
+                    "更新仿写模板不得复活已删实体，且清空 styleTemplate 后应保持模板为空"
+                )
+
+                // 2. 无工具模式下 ReFold 不得泄露 restore_turn，且撤回消息应清理受影响区间的折叠边界与存根。
+                let noToolHistory: [LLMMessage] = [
+                    .user(String(repeating: "轮次零。", count: 55)),
+                    .assistant(String(repeating: "轮次一。", count: 55)),
+                    .user(String(repeating: "轮次二。", count: 55)),
+                    .assistant("短保留一"),
+                    .user("短保留二"),
+                    .assistant("短保留三"),
+                    .user("短保留四"),
+                    .assistant("短保留五"),
+                    .user("短保留六"),
+                ]
+                let noToolPlan = ReFoldManager.apply(
+                    history: noToolHistory,
+                    boundary: ReFoldBoundary(boundaryTurnIndex: 3, stride: 3),
+                    effectiveInputBudget: 2_000,
+                    allowRestoreTool: false
+                )
+                let noToolJoined = noToolPlan.messages.map(\.content).joined(separator: "\n")
+                try expect(
+                    !noToolJoined.contains("restore_turn") && noToolPlan.foldedTurnCount > 0,
+                    "禁用工具时 ReFold 存根不得出现 restore_turn 工具提示"
+                )
+
+                _ = session.conversation.withdraw(from: "m2")
+                let invalidatedBoundary = session.narrative.ensureState().reFoldBoundary
+                try expect(
+                    invalidatedBoundary.boundaryTurnIndex == 0
+                        && invalidatedBoundary.foldedStepNotes.isEmpty
+                        && invalidatedBoundary.deduplicatedStubs.isEmpty,
+                    "撤回早期消息后必须清理从该位置起的 ReFoldBoundary 与旧存根"
+                )
+
+                // 3. 语境感知改写提示词应带上前/下文衔接、规则、在场角色与仿写模板。
+                var rewriteWS = session.narrative.ensureState()
+                rewriteWS.preservedStyle = StyleDistillation(styleTemplate: "短句动作流")
+                let fullManuscript = "雾港夜雨敲着码头石阶，林昭攥紧掌心半枚残令。\n\n他在街角停步回头。\n\n对面楼上沈清秋正冷眼看着。"
+                let targetText = "他在街角停步回头。"
+                let targetRange = (fullManuscript as NSString).range(of: targetText)
+                let rewriteMessages = ContextOrchestrator.buildRewritePrompt(
+                    workspace: rewriteWS,
+                    manuscript: fullManuscript,
+                    range: targetRange,
+                    selection: targetText,
+                    instruction: "写得更有压迫感",
+                    settings: AppSettings(globalPreset: "保持克制冷峻")
+                )
+                let rewriteJoined = rewriteMessages.map(\.content).joined(separator: "\n")
+                try expect(
+                    rewriteJoined.contains("短句动作流")
+                        && rewriteJoined.contains("保持克制冷峻")
+                        && rewriteJoined.contains("林昭")
+                        && rewriteJoined.contains("【上文衔接")
+                        && rewriteJoined.contains("【下文衔接")
+                        && rewriteJoined.contains("【待改写片段】"),
+                    "语境改写提示词应注入仿写模板、写作规则、在场人物与前后文衔接片段"
+                )
+
+                // 4. 局部改写后 AnchorIndex 应删除改写区旧锚点并精确平移下游偏移。
+                var anchorIndex = AnchorIndex(
+                    version: 1,
+                    anchors: [
+                        MechanicalAnchor(
+                            id: "anc_before",
+                            kind: .artifactOrCount,
+                            surfaceText: "铜钥匙",
+                            span: TextSpanAnchor.make(utf16Start: 12, utf16Length: 3, quote: "铜钥匙")
+                        ),
+                        MechanicalAnchor(
+                            id: "anc_inside",
+                            kind: .timeMarker,
+                            surfaceText: "三更",
+                            span: TextSpanAnchor.make(utf16Start: 80, utf16Length: 2, quote: "三更")
+                        ),
+                        MechanicalAnchor(
+                            id: "anc_after",
+                            kind: .location,
+                            surfaceText: "松鹤楼",
+                            span: TextSpanAnchor.make(utf16Start: 200, utf16Length: 3, quote: "松鹤楼")
+                        ),
+                    ],
+                    indexedUTF16Length: 240
+                )
+                let editRange = NSRange(location: 75, length: 10)
+                let replacement = "次日破晓前林昭重新检查了门闩"
+                let sampleUpdated = String(repeating: "甲", count: 75)
+                    + replacement
+                    + String(repeating: "乙", count: 240 - 85)
+                anchorIndex.adjustForEdit(
+                    range: editRange,
+                    replacementUTF16Length: (replacement as NSString).length,
+                    updatedText: sampleUpdated,
+                    knownEntities: []
+                )
+                let delta = (replacement as NSString).length - editRange.length
+                let shiftedAfter = anchorIndex.anchors.first { $0.id == "anc_after" }
+                try expect(
+                    anchorIndex.anchors.contains { $0.id == "anc_before" && $0.span.utf16Start == 12 }
+                        && !anchorIndex.anchors.contains { $0.id == "anc_inside" }
+                        && shiftedAfter?.span.utf16Start == 200 + delta
+                        && anchorIndex.indexedUTF16Length == (sampleUpdated as NSString).length,
+                    "局部改写应移除窗口内旧锚点、平移下游锚点并保持前缀锚点稳定"
+                )
+
+                return "旧档隔离 + ReFold无工具与撤回清理 + 语境改写 + 锚点局部调整 ok"
+            }
         }
 
     }

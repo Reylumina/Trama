@@ -43,13 +43,6 @@ extension SelfCheck {
             return "6 个块的先后顺序正确，system \(system.count) 字"
         }
 
-        check("prompt.tailBody") {
-            let body = String(repeating: "字", count: 20_000)
-            let tail = UTF16Boundary.codePointTail(body, limit: 5000)
-            try expect(tail.count == 5000, "末尾切片应为 5000，实际 \(tail.count)")
-            return "20000 → \(tail.count) 码点"
-        }
-
         // JSON 全量备份：解码 → 写盘 → 读回 → 再导出往返
         check("archive.tramaFullImport") {
             let data = try ArchiveFixture.tramaFullBackup()
@@ -81,78 +74,76 @@ extension SelfCheck {
             try expect(backup.settings.inputBudgetTokens == 100_000,
                        "输入预算没导入：\(backup.settings.inputBudgetTokens)")
 
-            let root = FileManager.default.temporaryDirectory
-                .appendingPathComponent("selfcheck-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            let files = FileStore(root: root)
-            let restored = try Archive.restore(
-                backup.projects,
-                into: files
-            )
-            try expect(restored.count == 2, "应落盘 2 本书")
-            try expect(files.loadProjects().count == 2, "书架读不回 2 本书")
-            try expect(files.loadProjects().contains { $0.title == "旧稿" && $0.isTrashed },
-                       "回收站状态没写进去")
+            return try SelfCheckRunner.withTempDirectory("selfcheck") { root in
+                let files = FileStore(root: root)
+                let restored = try Archive.restore(
+                    backup.projects,
+                    into: files
+                )
+                try expect(restored.count == 2, "应落盘 2 本书")
+                try expect(files.loadProjects().count == 2, "书架读不回 2 本书")
+                try expect(files.loadProjects().contains { $0.title == "旧稿" && $0.isTrashed },
+                           "回收站状态没写进去")
 
-            let reloaded = try files.loadVerifiedFullPayload(ArchiveFixture.firstProjectID)
-            try expect(reloaded.manuscript == payload.manuscript, "正文写盘后不一致")
-            try expect(reloaded.chapters.count == 2,
-                       "导入后应扫出 2 章，实际 \(reloaded.chapters.count)")
+                let reloaded = try files.loadVerifiedFullPayload(ArchiveFixture.firstProjectID)
+                try expect(reloaded.manuscript == payload.manuscript, "正文写盘后不一致")
+                try expect(reloaded.chapters.count == 2,
+                           "导入后应扫出 2 章，实际 \(reloaded.chapters.count)")
 
-            let exported = try Archive.makeFullArchive(
-                settings: backup.settings,
-                projects: backup.projects,
-                activeProjectID: backup.activeProjectID
-            )
-            let reopened = try Archive.readFullBackup(exported)
-            try expect(
-                reopened.projects[0].narrative?.entityPages.count == 3,
-                "导出往返后叙事档案丢失"
-            )
-            return "2 本 / 正文 \(reloaded.manuscript.count) 字 / 章节 \(reloaded.chapters.count) / 档案 3 页"
+                let exported = try Archive.makeFullArchive(
+                    settings: backup.settings,
+                    projects: backup.projects,
+                    activeProjectID: backup.activeProjectID
+                )
+                let reopened = try Archive.readFullBackup(exported)
+                try expect(
+                    reopened.projects[0].narrative?.entityPages.count == 3,
+                    "导出往返后叙事档案丢失"
+                )
+                return "2 本 / 正文 \(reloaded.manuscript.count) 字 / 章节 \(reloaded.chapters.count) / 档案 3 页"
+            }
         }
 
         // 覆盖导入同名项目：第二次 restore 必须重写正文页，不能被旧 body.meta 盖住
         check("archive.restoreOverwrite") {
-            let root = FileManager.default.temporaryDirectory
-                .appendingPathComponent("restore-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            let files = FileStore(root: root)
-            let project = Project(id: "restore-book", title: "恢复测试")
-            func backup(_ text: String) -> Archive.ProjectBackup {
-                Archive.ProjectBackup(
-                    project: project,
-                    payload: ProjectPayload(manuscript: text),
-                    universeEntries: []
-                )
-            }
+            try SelfCheckRunner.withTempDirectory("restore") { root in
+                let files = FileStore(root: root)
+                let project = Project(id: "restore-book", title: "恢复测试")
+                func backup(_ text: String) -> Archive.ProjectBackup {
+                    Archive.ProjectBackup(
+                        project: project,
+                        payload: ProjectPayload(manuscript: text),
+                        universeEntries: []
+                    )
+                }
 
-            _ = try Archive.restore([backup("第一版正文")], into: files)
-            try expect(
-                try files.loadVerifiedFullPayload(project.id).manuscript == "第一版正文",
-                "首次导入正文不对"
-            )
-            _ = try Archive.restore([backup("第二版正文")], into: files)
-            let overwritten = try files.loadVerifiedFullPayload(project.id)
-            try expect(
-                overwritten.manuscript == "第二版正文",
-                "覆盖导入后仍是旧正文：\(overwritten.manuscript)"
-            )
-            let payloadURL = files.projectDirectory(project.id)
-                .appendingPathComponent("payload.json")
-            guard case .loaded(let plainPayload) = files.readEncryptedResult(payloadURL),
-                  let storedPayload = try? Archive.jsonDecoder.decode(
-                      ProjectPayload.self,
-                      from: plainPayload
-                  )
-            else {
-                throw Failure(message: "恢复后的 payload.json 无法解密")
+                _ = try Archive.restore([backup("第一版正文")], into: files)
+                try expect(
+                    try files.loadVerifiedFullPayload(project.id).manuscript == "第一版正文",
+                    "首次导入正文不对"
+                )
+                _ = try Archive.restore([backup("第二版正文")], into: files)
+                let overwritten = try files.loadVerifiedFullPayload(project.id)
+                try expect(
+                    overwritten.manuscript == "第二版正文",
+                    "覆盖导入后仍是旧正文：\(overwritten.manuscript)"
+                )
+                let payloadURL = files.projectDirectory(project.id)
+                    .appendingPathComponent("payload.json")
+                guard case .loaded(let plainPayload) = files.readEncryptedResult(payloadURL),
+                      let storedPayload = try? Archive.jsonDecoder.decode(
+                          ProjectPayload.self,
+                          from: plainPayload
+                      )
+                else {
+                    throw Failure(message: "恢复后的 payload.json 无法解密")
+                }
+                try expect(
+                    storedPayload.manuscript.isEmpty,
+                    "payload.json 不应重复保存正文密文"
+                )
+                return "覆盖导入重写正文页 ok"
             }
-            try expect(
-                storedPayload.manuscript.isEmpty,
-                "payload.json 不应重复保存正文密文"
-            )
-            return "覆盖导入重写正文页 ok"
         }
 
         // 页起点二分定位：非等长分页（代理对缩页）必须按 pageStartOffsets 定位。
@@ -191,42 +182,41 @@ extension SelfCheck {
         // 导入失败须回滚：保留旧稿，清理暂存目录。
         check("archive.importFailureRollsBack") {
             struct InjectedFailure: Error {}
-            let root = FileManager.default.temporaryDirectory
-                .appendingPathComponent("rollback-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            let files = FileStore(root: root)
-            let project = Project(id: "rollback-book", title: "回滚测试")
-            func backup(_ text: String) -> Archive.ProjectBackup {
-                Archive.ProjectBackup(
-                    project: project,
-                    payload: ProjectPayload(manuscript: text),
-                    universeEntries: []
-                )
-            }
-            _ = try Archive.restore([backup("旧稿正文")], into: files)
+            return try SelfCheckRunner.withTempDirectory("rollback") { root in
+                let files = FileStore(root: root)
+                let project = Project(id: "rollback-book", title: "回滚测试")
+                func backup(_ text: String) -> Archive.ProjectBackup {
+                    Archive.ProjectBackup(
+                        project: project,
+                        payload: ProjectPayload(manuscript: text),
+                        universeEntries: []
+                    )
+                }
+                _ = try Archive.restore([backup("旧稿正文")], into: files)
 
-            var didFail = false
-            do {
-                let badProject = Project(id: "../invalid", title: "坏项目")
-                let badBackup = Archive.ProjectBackup(
-                    project: badProject,
-                    payload: ProjectPayload(manuscript: "新稿正文"),
-                    universeEntries: []
-                )
-                _ = try Archive.restore([badBackup], into: files)
-            } catch let error as ArchiveError {
-                guard case .invalidProjectID = error else { throw error }
-                didFail = true
+                var didFail = false
+                do {
+                    let badProject = Project(id: "../invalid", title: "坏项目")
+                    let badBackup = Archive.ProjectBackup(
+                        project: badProject,
+                        payload: ProjectPayload(manuscript: "新稿正文"),
+                        universeEntries: []
+                    )
+                    _ = try Archive.restore([badBackup], into: files)
+                } catch let error as ArchiveError {
+                    guard case .invalidProjectID = error else { throw error }
+                    didFail = true
+                }
+                try expect(didFail, "非法项目 ID 应触发失败并保持旧稿完整")
+                let kept = try files.loadVerifiedFullPayload(project.id).manuscript
+                try expect(kept == "旧稿正文", "导入失败后旧正文被改坏：\(kept)")
+                let staging = root.appendingPathComponent("staging", isDirectory: true)
+                let leftovers = (try? FileManager.default.contentsOfDirectory(
+                    atPath: staging.path
+                )) ?? []
+                try expect(leftovers.isEmpty, "暂存目录没有清理：\(leftovers)")
+                return "失败回滚并清理暂存 ok"
             }
-            try expect(didFail, "非法项目 ID 应触发失败并保持旧稿完整")
-            let kept = try files.loadVerifiedFullPayload(project.id).manuscript
-            try expect(kept == "旧稿正文", "导入失败后旧正文被改坏：\(kept)")
-            let staging = root.appendingPathComponent("staging", isDirectory: true)
-            let leftovers = (try? FileManager.default.contentsOfDirectory(
-                atPath: staging.path
-            )) ?? []
-            try expect(leftovers.isEmpty, "暂存目录没有清理：\(leftovers)")
-            return "失败回滚并清理暂存 ok"
         }
 
         // 项目 id 会被当成目录名，存档里的路径穿越必须直接拒绝
@@ -337,201 +327,196 @@ extension SelfCheck {
 
         // 本机 settings.json 解码失败时直接回落默认设置。
         check("archive.loadSettingsFallsBackOnCorrupt") {
-            let root = FileManager.default.temporaryDirectory
-                .appendingPathComponent("settings-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            let files = FileStore(root: root)
-            let good = ProviderSetting(kind: .deepseek)
-            let broken = ProviderSetting(kind: .openRouter)
-            let settingsURL = root.appendingPathComponent("settings.json")
-            let encoded = try Archive.jsonEncoder.encode(
-                AppSettings(providers: [broken, good])
-            )
-            let json = try JSONSerialization.jsonObject(with: encoded)
-            guard var object = json as? [String: Any],
-                  var providers = object["providers"] as? [[String: Any]]
-            else { throw Failure(message: "设置 JSON 结构不对") }
+            try SelfCheckRunner.withTempDirectory("settings") { root in
+                let files = FileStore(root: root)
+                let good = ProviderSetting(kind: .deepseek)
+                let broken = ProviderSetting(kind: .openRouter)
+                let settingsURL = root.appendingPathComponent("settings.json")
+                let encoded = try Archive.jsonEncoder.encode(
+                    AppSettings(providers: [broken, good])
+                )
+                let json = try JSONSerialization.jsonObject(with: encoded)
+                guard var object = json as? [String: Any],
+                      var providers = object["providers"] as? [[String: Any]]
+                else { throw Failure(message: "设置 JSON 结构不对") }
 
-            // 单条类型错误即整份设置解码失败，回落默认设置。
-            providers[0]["temperature"] = "hot"
-            object["providers"] = providers
-            try JSONSerialization.data(withJSONObject: object)
-                .write(to: settingsURL, options: .atomic)
-            let corrupted = files.loadSettings()
-            try expect(
-                corrupted.providers.map(\.kind) == ProviderKind.allCases,
-                "畸形供应方应使整份设置回退出厂默认值"
-            )
-            try expect(
-                corrupted.activeProviderID == corrupted.providers.first?.id,
-                "回退后当前供应方应指向首个默认供应方"
-            )
+                // 单条类型错误即整份设置解码失败，回落默认设置。
+                providers[0]["temperature"] = "hot"
+                object["providers"] = providers
+                try JSONSerialization.data(withJSONObject: object)
+                    .write(to: settingsURL, options: .atomic)
+                let corrupted = files.loadSettings()
+                try expect(
+                    corrupted.providers.map(\.kind) == ProviderKind.allCases,
+                    "畸形供应方应使整份设置回退出厂默认值"
+                )
+                try expect(
+                    corrupted.activeProviderID == corrupted.providers.first?.id,
+                    "回退后当前供应方应指向首个默认供应方"
+                )
 
-            // 全部损坏时同样回退出厂默认值。
-            providers[1]["temperature"] = "hot"
-            object["providers"] = providers
-            try JSONSerialization.data(withJSONObject: object)
-                .write(to: settingsURL, options: .atomic)
-            let fallback = files.loadSettings()
-            try expect(
-                fallback.providers.map(\.kind) == ProviderKind.allCases,
-                "全坏时应回退出厂默认供应方"
-            )
+                // 全部损坏时同样回退出厂默认值。
+                providers[1]["temperature"] = "hot"
+                object["providers"] = providers
+                try JSONSerialization.data(withJSONObject: object)
+                    .write(to: settingsURL, options: .atomic)
+                let fallback = files.loadSettings()
+                try expect(
+                    fallback.providers.map(\.kind) == ProviderKind.allCases,
+                    "全坏时应回退出厂默认供应方"
+                )
 
-            // providers 有效但 activeProviderID 为空串：应规范化为首项。
-            providers[0]["temperature"] = 0.2
-            providers[1]["temperature"] = 0.2
-            object["providers"] = providers
-            object["activeProviderID"] = ""
-            try JSONSerialization.data(withJSONObject: object)
-                .write(to: settingsURL, options: .atomic)
-            let normalized = files.loadSettings()
-            try expect(
-                normalized.providers.map(\.id) == [broken.id, good.id],
-                "有效供应方列表应完整保留，实际：\(normalized.providers.map(\.id))"
-            )
-            try expect(
-                normalized.activeProviderID == broken.id,
-                "空 activeProviderID 应规范化为首项，实际：\(normalized.activeProviderID)"
-            )
-            return "畸形设置回落默认值 / 空 activeProviderID 规范化 ok"
+                // providers 有效但 activeProviderID 为空串：应规范化为首项。
+                providers[0]["temperature"] = 0.2
+                providers[1]["temperature"] = 0.2
+                object["providers"] = providers
+                object["activeProviderID"] = ""
+                try JSONSerialization.data(withJSONObject: object)
+                    .write(to: settingsURL, options: .atomic)
+                let normalized = files.loadSettings()
+                try expect(
+                    normalized.providers.map(\.id) == [broken.id, good.id],
+                    "有效供应方列表应完整保留，实际：\(normalized.providers.map(\.id))"
+                )
+                try expect(
+                    normalized.activeProviderID == broken.id,
+                    "空 activeProviderID 应规范化为首项，实际：\(normalized.activeProviderID)"
+                )
+                return "畸形设置回落默认值 / 空 activeProviderID 规范化 ok"
+            }
         }
 
         // 导出前校验 payload 完整性，损坏或缺页禁止导出
         check("archive.exportRejectsCorruptPayload") {
-            let root = FileManager.default.temporaryDirectory
-                .appendingPathComponent("export-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            let files = FileStore(root: root)
+            try SelfCheckRunner.withTempDirectory("export") { root in
+                let files = FileStore(root: root)
 
-            let corrupt = Project(id: "corrupt-export", title: "坏 payload")
-            try files.saveProject(corrupt)
-            try files.saveBody("正文还在", chapters: [], projectID: corrupt.id)
-            let payloadURL = files.projectDirectory(corrupt.id)
-                .appendingPathComponent("payload.json")
-            try Data("不是 JSON".utf8).write(to: payloadURL, options: .atomic)
-            do {
-                _ = try files.loadVerifiedFullPayload(corrupt.id)
-                throw Failure(message: "payload 损坏时导出仍然成功")
-            } catch let error as FileStore.BodyLoadError {
-                guard case .payloadUnavailable = error else {
-                    throw Failure(message: "错误类型不对：\(error)")
+                let corrupt = Project(id: "corrupt-export", title: "坏 payload")
+                try files.saveProject(corrupt)
+                try files.saveBody("正文还在", chapters: [], projectID: corrupt.id)
+                let payloadURL = files.projectDirectory(corrupt.id)
+                    .appendingPathComponent("payload.json")
+                try Data("不是 JSON".utf8).write(to: payloadURL, options: .atomic)
+                do {
+                    _ = try files.loadVerifiedFullPayload(corrupt.id)
+                    throw Failure(message: "payload 损坏时导出仍然成功")
+                } catch let error as FileStore.BodyLoadError {
+                    guard case .payloadUnavailable = error else {
+                        throw Failure(message: "错误类型不对：\(error)")
+                    }
                 }
-            }
 
-            let missing = Project(id: "missing-page", title: "缺页")
-            try files.saveProject(missing)
-            try files.savePayload(ProjectPayload(), projectID: missing.id)
-            try files.saveBody(
-                String(repeating: "字", count: FileStore.bodyPageSize + 100),
-                chapters: [],
-                projectID: missing.id
-            )
-            try FileManager.default.removeItem(
-                at: files.projectDirectory(missing.id)
-                    .appendingPathComponent("body.pages", isDirectory: true)
-                    .appendingPathComponent("0001.bin")
-            )
-            do {
-                _ = try files.loadVerifiedFullPayload(missing.id)
-                throw Failure(message: "缺页时导出仍然成功")
-            } catch let error as FileStore.BodyLoadError {
-                guard case .missingPage(let index) = error, index == 1 else {
-                    throw Failure(message: "错误类型不对：\(error)")
+                let missing = Project(id: "missing-page", title: "缺页")
+                try files.saveProject(missing)
+                try files.savePayload(ProjectPayload(), projectID: missing.id)
+                try files.saveBody(
+                    String(repeating: "字", count: FileStore.bodyPageSize + 100),
+                    chapters: [],
+                    projectID: missing.id
+                )
+                try FileManager.default.removeItem(
+                    at: files.projectDirectory(missing.id)
+                        .appendingPathComponent("body.pages", isDirectory: true)
+                        .appendingPathComponent("0001.bin")
+                )
+                do {
+                    _ = try files.loadVerifiedFullPayload(missing.id)
+                    throw Failure(message: "缺页时导出仍然成功")
+                } catch let error as FileStore.BodyLoadError {
+                    guard case .missingPage(let index) = error, index == 1 else {
+                        throw Failure(message: "错误类型不对：\(error)")
+                    }
                 }
+                return "损坏 payload / 缺页导出被拒绝 ok"
             }
-            return "损坏 payload / 缺页导出被拒绝 ok"
         }
 
         // 覆盖导入后刷新已缓存会话并重置只读态
         check("archive.overwriteRefreshesSession") {
-            let root = FileManager.default.temporaryDirectory
-                .appendingPathComponent("overwrite-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            let files = FileStore(root: root)
-            let project = Project(id: "overwrite-session", title: "覆盖会话")
-            try files.saveProject(project)
-            try files.savePayload(ProjectPayload(manuscript: "旧稿"), projectID: project.id)
-            try files.saveBody("旧稿", chapters: [], projectID: project.id)
+            try SelfCheckRunner.withTempDirectory("overwrite") { root in
+                let files = FileStore(root: root)
+                let project = Project(id: "overwrite-session", title: "覆盖会话")
+                try files.saveProject(project)
+                try files.savePayload(ProjectPayload(manuscript: "旧稿"), projectID: project.id)
+                try files.saveBody("旧稿", chapters: [], projectID: project.id)
 
-            // 模拟「损坏 payload 只读打开」：内存态为空，且所有保存入口均被拦截。
-            let session = ProjectSession(
-                project: project,
-                payload: ProjectPayload(),
-                store: files,
-                readOnly: true
-            )
-            let newText = String(repeating: "新稿段落\n\n", count: 40)
-            let replacement = Project(id: project.id, title: project.title)
-            _ = try Archive.restore(
-                [Archive.ProjectBackup(
-                    project: replacement,
-                    payload: ProjectPayload(manuscript: newText),
-                    universeEntries: []
-                )],
-                into: files
-            )
-            let revisionBefore = session.manuscriptRevision
-            session.replaceLoadedState(project: replacement, fileStore: files)
-            try expect(!session.isReadOnly, "覆盖导入后会话仍是只读")
-            try expect(
-                session.manuscriptRevision > revisionBefore,
-                "覆盖后没有递增 manuscriptRevision，阅读页不会重建分页"
-            )
-            try expect(
-                session.bodyPageCount > 0 && !(session.bodyBlocks ?? []).isEmpty,
-                "分页缓存没有换成新稿的块索引"
-            )
-            session.scheduleSave()
-            try expect(session.isDirty, "覆盖后保存入口仍被拦住")
-            return "覆盖导入复位会话与分页缓存 ok"
+                // 模拟「损坏 payload 只读打开」：内存态为空，且所有保存入口均被拦截。
+                let session = ProjectSession(
+                    project: project,
+                    payload: ProjectPayload(),
+                    store: files,
+                    readOnly: true
+                )
+                let newText = String(repeating: "新稿段落\n\n", count: 40)
+                let replacement = Project(id: project.id, title: project.title)
+                _ = try Archive.restore(
+                    [Archive.ProjectBackup(
+                        project: replacement,
+                        payload: ProjectPayload(manuscript: newText),
+                        universeEntries: []
+                    )],
+                    into: files
+                )
+                let revisionBefore = session.manuscriptRevision
+                session.replaceLoadedState(project: replacement, fileStore: files)
+                try expect(!session.isReadOnly, "覆盖导入后会话仍是只读")
+                try expect(
+                    session.manuscriptRevision > revisionBefore,
+                    "覆盖后没有递增 manuscriptRevision，阅读页不会重建分页"
+                )
+                try expect(
+                    session.bodyPageCount > 0 && !(session.bodyBlocks ?? []).isEmpty,
+                    "分页缓存没有换成新稿的块索引"
+                )
+                session.scheduleSave()
+                try expect(session.isDirty, "覆盖后保存入口仍被拦住")
+                return "覆盖导入复位会话与分页缓存 ok"
+            }
         }
 
         check("manuscriptDoc.windowTailAppendAndUndoPreserveWindow") {
-            let root = FileManager.default.temporaryDirectory
-                .appendingPathComponent("trama-window-tail-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            let files = FileStore(root: root)
-            let project = Project(title: "窗口尾追加")
-            try files.saveProject(project)
-            let body = (0..<40).map { "第\($0 + 1)段正文内容，用于生成足够多的分页。" }.joined(separator: "\n\n")
-            _ = try files.saveBody(body, chapters: [], projectID: project.id)
-            var diskPayload = ProjectPayload()
-            diskPayload.manuscript = ""
-            try files.savePayload(diskPayload, projectID: project.id)
+            try SelfCheckRunner.withTempDirectory("trama-window-tail") { root in
+                let files = FileStore(root: root)
+                let project = Project(title: "窗口尾追加")
+                try files.saveProject(project)
+                let body = (0..<40).map { "第\($0 + 1)段正文内容，用于生成足够多的分页。" }.joined(separator: "\n\n")
+                _ = try files.saveBody(body, chapters: [], projectID: project.id)
+                var diskPayload = ProjectPayload()
+                diskPayload.manuscript = ""
+                try files.savePayload(diskPayload, projectID: project.id)
 
-            let session = ProjectSession(project: project, payload: diskPayload, store: files)
-            session.beginWindowedEditing()
-            try expect(session.manuscriptDoc.isWindowEditing, "应进入尾部窗口编辑模式")
-            let windowStartBefore = session.manuscriptDoc.editorWindowStart
-            let lenBefore = session.manuscriptLength
+                let session = ProjectSession(project: project, payload: diskPayload, store: files)
+                session.beginWindowedEditing()
+                try expect(session.manuscriptDoc.isWindowEditing, "应进入尾部窗口编辑模式")
+                let windowStartBefore = session.manuscriptDoc.editorWindowStart
+                let lenBefore = session.manuscriptLength
 
-            let receipt = session.appendToManuscript("新追加的尾段。")
-            try expect(session.manuscriptDoc.isWindowEditing, "尾页追加不应坍缩编辑器窗口")
-            try expect(session.manuscriptDoc.editorWindowStart == windowStartBefore, "窗口起点不应变化")
-            try expect(session.manuscriptLength > lenBefore, "全文长度应增长")
-            try expect(session.editorText.hasSuffix("新追加的尾段。"), "窗口文本末尾应包含新段")
-            try expect(receipt.location == lenBefore, "撤销凭据应指向追加前末尾")
+                let receipt = session.appendToManuscript("新追加的尾段。")
+                try expect(session.manuscriptDoc.isWindowEditing, "尾页追加不应坍缩编辑器窗口")
+                try expect(session.manuscriptDoc.editorWindowStart == windowStartBefore, "窗口起点不应变化")
+                try expect(session.manuscriptLength > lenBefore, "全文长度应增长")
+                try expect(session.editorText.hasSuffix("新追加的尾段。"), "窗口文本末尾应包含新段")
+                try expect(receipt.location == lenBefore, "撤销凭据应指向追加前末尾")
 
-            let undone = session.undoLastBodyAppend()
-            try expect(undone != nil, "窗口内撤销末尾追加应成功")
-            try expect(session.manuscriptDoc.isWindowEditing, "窗口内撤销不应坍缩编辑器窗口")
-            try expect(session.manuscriptLength == lenBefore, "撤销后全文长度应还原")
-            return "尾部窗口追加与撤销保持窗口态 ok"
+                let undone = session.undoLastBodyAppend()
+                try expect(undone != nil, "窗口内撤销末尾追加应成功")
+                try expect(session.manuscriptDoc.isWindowEditing, "窗口内撤销不应坍缩编辑器窗口")
+                try expect(session.manuscriptLength == lenBefore, "撤销后全文长度应还原")
+                return "尾部窗口追加与撤销保持窗口态 ok"
+            }
         }
 
         check("session.composedConversationAndStreamingOwnership") {
-            let root = FileManager.default.temporaryDirectory
-                .appendingPathComponent("trama-composed-session-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            let files = FileStore(root: root)
-            let project = Project(title: "组合会话")
-            let session = ProjectSession(project: project, payload: ProjectPayload(), store: files)
-            _ = session.conversation.addUserMessage("你好")
-            try expect(session.conversation.messages.count == 1, "ConversationStore 应持有消息")
-            try expect(!session.isStreaming, "初始状态不应处于流式中")
-            try expect(!session.streaming.isGenerating, "StreamingRunEngine 初始应为空闲")
-            return "ConversationStore/StreamingRunEngine 所有权 ok"
+            try SelfCheckRunner.withTempDirectory("trama-composed-session") { root in
+                let files = FileStore(root: root)
+                let project = Project(title: "组合会话")
+                let session = ProjectSession(project: project, payload: ProjectPayload(), store: files)
+                _ = session.conversation.addUserMessage("你好")
+                try expect(session.conversation.messages.count == 1, "ConversationStore 应持有消息")
+                try expect(!session.isStreaming, "初始状态不应处于流式中")
+                try expect(!session.streaming.isGenerating, "StreamingRunEngine 初始应为空闲")
+                return "ConversationStore/StreamingRunEngine 所有权 ok"
+            }
         }
 
         runArchiveAndStoreChecks()

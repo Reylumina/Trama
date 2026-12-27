@@ -654,7 +654,7 @@ struct CoreNarrativeKitTests {
         ws2.revision &+= 1
         #expect(!ws2.hasSameRevision(as: ws1))
 
-        // 仅写入活账本而不经过 amendHeadLedger 的孤儿实体，在重放后会被清除以维持单一真相源。
+        // 直接写入活账本、未经 amendHeadLedger 的孤儿实体，重放后应被清除。
         let orphan = EntityPage(id: "e_orphan", kind: .lore, name: "孤儿设定")
         ws2.applyLedgerDelta(PlotNodeDelta(entityPageUpserts: [orphan]), sourceNodeID: "root")
         #expect(ws2.entityPages["e_orphan"] != nil)

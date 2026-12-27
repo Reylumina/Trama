@@ -218,7 +218,7 @@ struct CoreLLMTransportTests {
             _ = try await LLMHTTPTransport.openBytes(req, executor: CancellingExecutor())
             Issue.record("预期抛出 LLMError.cancelled")
         } catch LLMError.cancelled {
-            // expected
+            // 预期结果
         }
     }
 

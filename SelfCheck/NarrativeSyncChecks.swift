@@ -9,137 +9,136 @@ extension SelfCheck {
     @MainActor
     static func runNarrativeSyncAndPruningChecks() {
         // 验证 corpusEnabled 开关控制语料范文、replaceManuscript 重置锚点与阅读器定位。
-        check("narrative.phase2ReaderCorpusAndReset") {
-            let root = FileManager.default.temporaryDirectory
-                .appendingPathComponent("phase2-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            let files = FileStore(root: root)
+        check("narrative.readerCorpusAndReset") {
+            try SelfCheckRunner.withTempDirectory("phase2") { root in
+                let files = FileStore(root: root)
 
-            let projectID = "phase2-reset-\(UUID().uuidString)"
-            let posKey = ReaderStorageKey.position(projectID)
-            let bkmKey = ReaderStorageKey.bookmark(projectID)
-            UserDefaults.standard.set(128, forKey: posKey)
-            UserDefaults.standard.set(64, forKey: bkmKey)
-            defer {
-                UserDefaults.standard.removeObject(forKey: posKey)
-                UserDefaults.standard.removeObject(forKey: bkmKey)
-            }
+                let projectID = "phase2-reset-\(UUID().uuidString)"
+                let posKey = ReaderStorageKey.position(projectID)
+                let bkmKey = ReaderStorageKey.bookmark(projectID)
+                UserDefaults.standard.set(128, forKey: posKey)
+                UserDefaults.standard.set(64, forKey: bkmKey)
+                defer {
+                    UserDefaults.standard.removeObject(forKey: posKey)
+                    UserDefaults.standard.removeObject(forKey: bkmKey)
+                }
 
-            let session = ProjectSession(
-                project: Project(id: projectID, title: "二阶段校验"),
-                payload: ProjectPayload(manuscript: "旧正文第一段。"),
-                store: files,
-                readOnly: true
-            )
-            var ws = session.narrative.ensureState()
-            ws.anchorIndex = AnchorIndex(
-                version: 3,
-                anchors: [
-                    MechanicalAnchor(
-                        id: "anc_old",
-                        kind: .location,
-                        surfaceText: "旧码头",
-                        span: TextSpanAnchor.make(utf16Start: 0, utf16Length: 3, quote: "旧码头")
-                    )
-                ],
-                indexedUTF16Length: 10
-            )
-            let centroid = CorpusEntry(id: "c_cent", source: "样本", title: "冷峻质心", text: "风声掠过砖缝。")
-            let sceneEx = CorpusEntry(id: "c_scene", source: "样本", title: "夜巷对峙", text: "雨打青石阶。")
-            ws.preservedStyle = StyleDistillation(
-                styleTemplate: "短句白描规则",
-                centroidExemplar: centroid,
-                exemplars: [centroid, sceneEx]
-            )
-            session.narrative.noteUpdated(ws)
-
-            var disabledSettings = AppSettings()
-            disabledSettings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-flash")]
-            disabledSettings.activeProviderID = disabledSettings.providers[0].id
-            disabledSettings.corpusEnabled = false
-
-            let withoutCorpus = ContextOrchestrator.compose(
-                workspace: ws,
-                manuscript: "林昭走进雨巷。",
-                history: [],
-                userInstruction: "夜巷对峙，继续写",
-                settings: disabledSettings,
-                enabledUniverseEntryIDs: [],
-                inputBudget: 16_000,
-                enableTools: false
-            )
-            let joinedNoCorpus = withoutCorpus.messages.map(\.content).joined(separator: "\n")
-            try expect(
-                joinedNoCorpus.contains("短句白描规则")
-                    && !joinedNoCorpus.contains("风声掠过砖缝")
-                    && !joinedNoCorpus.contains("雨打青石阶"),
-                "关闭 corpusEnabled 时不得注入质心或场景示范语料，仅保留仿写模板"
-            )
-
-            let sharedEntry = CorpusEntry(
-                id: "c_shared",
-                source: "样本",
-                title: "共享场景",
-                text: "潮水退去，石阶露出青苔。"
-            )
-            var enabledSettings = disabledSettings
-            enabledSettings.corpusEnabled = true
-            enabledSettings.corpusLibraries = [
-                CorpusLibrary(name: "共享语料甲", entries: [sharedEntry], enabled: true),
-                CorpusLibrary(name: "共享语料乙", entries: [sharedEntry], enabled: true),
-                CorpusLibrary(
-                    name: "停用共享语料",
-                    entries: [
-                        CorpusEntry(
-                            id: "c_disabled",
-                            source: "样本",
-                            title: "停用库",
-                            text: "停用库示例不得注入。"
+                let session = ProjectSession(
+                    project: Project(id: projectID, title: "二阶段校验"),
+                    payload: ProjectPayload(manuscript: "旧正文第一段。"),
+                    store: files,
+                    readOnly: true
+                )
+                var ws = session.narrative.ensureState()
+                ws.anchorIndex = AnchorIndex(
+                    version: 3,
+                    anchors: [
+                        MechanicalAnchor(
+                            id: "anc_old",
+                            kind: .location,
+                            surfaceText: "旧码头",
+                            span: TextSpanAnchor.make(utf16Start: 0, utf16Length: 3, quote: "旧码头")
                         )
                     ],
-                    enabled: false
-                ),
-            ]
-            let mergedPrompt = ContextOrchestrator.compose(
-                workspace: NarrativeState(),
-                manuscript: "林昭走进雨巷。",
-                history: [],
-                userInstruction: "继续写",
-                settings: enabledSettings,
-                enabledUniverseEntryIDs: [],
-                inputBudget: 16_000,
-                enableTools: false
-            )
-            let mergedTail = mergedPrompt.messages
-                .filter { $0.role != .system }
-                .map(\.content)
-                .joined(separator: "\n")
-            let sharedOccurrences = mergedTail.components(separatedBy: sharedEntry.text).count - 1
-            try expect(
-                sharedOccurrences == 1
-                    && !mergedTail.contains("停用库示例不得注入。"),
-                "开启 corpusEnabled 时应合并启用的全局语料并按标题正文去重"
-            )
+                    indexedUTF16Length: 10
+                )
+                let centroid = CorpusEntry(id: "c_cent", source: "样本", title: "冷峻质心", text: "风声掠过砖缝。")
+                let sceneEx = CorpusEntry(id: "c_scene", source: "样本", title: "夜巷对峙", text: "雨打青石阶。")
+                ws.preservedStyle = StyleDistillation(
+                    styleTemplate: "短句白描规则",
+                    centroidExemplar: centroid,
+                    exemplars: [centroid, sceneEx]
+                )
+                session.narrative.noteUpdated(ws)
 
-            var wsBeforeReplace = session.narrative.ensureState()
-            wsBeforeReplace.syncedManuscriptUTF16Offset = 128
-            session.narrative.noteUpdated(wsBeforeReplace)
+                var disabledSettings = AppSettings()
+                disabledSettings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-flash")]
+                disabledSettings.activeProviderID = disabledSettings.providers[0].id
+                disabledSettings.corpusEnabled = false
 
-            session.replaceManuscript("全新导入的正文。")
-            let resetWS = session.narrative.ensureState()
-            try expect(
-                resetWS.anchorIndex.anchors.isEmpty
-                    && resetWS.syncedManuscriptUTF16Offset == 0
-                    && UserDefaults.standard.object(forKey: posKey) == nil
-                    && UserDefaults.standard.object(forKey: bkmKey) == nil,
-                "replaceManuscript 应清零叙事锚点索引、同步进度并清除旧书阅读定位/书签"
-            )
+                let withoutCorpus = ContextOrchestrator.compose(
+                    workspace: ws,
+                    manuscript: "林昭走进雨巷。",
+                    history: [],
+                    userInstruction: "夜巷对峙，继续写",
+                    settings: disabledSettings,
+                    enabledUniverseEntryIDs: [],
+                    inputBudget: 16_000,
+                    enableTools: false
+                )
+                let joinedNoCorpus = withoutCorpus.messages.map(\.content).joined(separator: "\n")
+                try expect(
+                    joinedNoCorpus.contains("短句白描规则")
+                        && !joinedNoCorpus.contains("风声掠过砖缝")
+                        && !joinedNoCorpus.contains("雨打青石阶"),
+                    "关闭 corpusEnabled 时不得注入质心或场景示范语料，仅保留仿写模板"
+                )
 
-            return "语料开关隔离 + 导入正文重置锚点与阅读键 ok"
+                let sharedEntry = CorpusEntry(
+                    id: "c_shared",
+                    source: "样本",
+                    title: "共享场景",
+                    text: "潮水退去，石阶露出青苔。"
+                )
+                var enabledSettings = disabledSettings
+                enabledSettings.corpusEnabled = true
+                enabledSettings.corpusLibraries = [
+                    CorpusLibrary(name: "共享语料甲", entries: [sharedEntry], enabled: true),
+                    CorpusLibrary(name: "共享语料乙", entries: [sharedEntry], enabled: true),
+                    CorpusLibrary(
+                        name: "停用共享语料",
+                        entries: [
+                            CorpusEntry(
+                                id: "c_disabled",
+                                source: "样本",
+                                title: "停用库",
+                                text: "停用库示例不得注入。"
+                            )
+                        ],
+                        enabled: false
+                    ),
+                ]
+                let mergedPrompt = ContextOrchestrator.compose(
+                    workspace: NarrativeState(),
+                    manuscript: "林昭走进雨巷。",
+                    history: [],
+                    userInstruction: "继续写",
+                    settings: enabledSettings,
+                    enabledUniverseEntryIDs: [],
+                    inputBudget: 16_000,
+                    enableTools: false
+                )
+                let mergedTail = mergedPrompt.messages
+                    .filter { $0.role != .system }
+                    .map(\.content)
+                    .joined(separator: "\n")
+                let sharedOccurrences = mergedTail.components(separatedBy: sharedEntry.text).count - 1
+                try expect(
+                    sharedOccurrences == 1
+                        && !mergedTail.contains("停用库示例不得注入。"),
+                    "开启 corpusEnabled 时应合并启用的全局语料并按标题正文去重"
+                )
+
+                var wsBeforeReplace = session.narrative.ensureState()
+                wsBeforeReplace.syncedManuscriptUTF16Offset = 128
+                session.narrative.noteUpdated(wsBeforeReplace)
+
+                session.replaceManuscript("全新导入的正文。")
+                let resetWS = session.narrative.ensureState()
+                try expect(
+                    resetWS.anchorIndex.anchors.isEmpty
+                        && resetWS.syncedManuscriptUTF16Offset == 0
+                        && UserDefaults.standard.object(forKey: posKey) == nil
+                        && UserDefaults.standard.object(forKey: bkmKey) == nil,
+                    "replaceManuscript 应清零叙事锚点索引、同步进度并清除旧书阅读定位/书签"
+                )
+
+                return "语料开关隔离 + 导入正文重置锚点与阅读键 ok"
+            }
         }
 
         // 验证非 BMP 代理对真实页起点切片无偏移漂移。
-        check("narrative.phase3Offsets") {
+        check("narrative.readerOffsetAlignment") {
             let pages = [
                 "第零页甲乙丙丁戊己庚", // len 10
                 "第一页子丑寅卯辰巳午未", // len 11 (不等长，模拟代理对缩页)
@@ -156,7 +155,7 @@ extension SelfCheck {
             return "不等长页起点定位 ok"
         }
 
-        // 验证分段同步切片（断点续切、按段落切分不丢字、到达末尾返回空）与同步位置持久化往返。
+        // 验证分段同步切片（断点续切、前情重叠、按段落切分不丢字、到达末尾返回空）。
         check("narrative.watermarkChunkSync") {
             let paragraph1 = String(repeating: "雾港夜雨敲打着旧码头。", count: 8)
             let paragraph2 = String(repeating: "林昭翻检灯塔铜锁。", count: 8)
@@ -167,13 +166,17 @@ extension SelfCheck {
             let allChunks = NarrativeSyncPipeline.splitIntoSyncChunks(
                 fullText: fullText,
                 startUTF16: 0,
-                targetChunkUTF16: 120
+                targetChunkUTF16: 120,
+                contextOverlapUTF16: 30
             )
             let rejoined = allChunks.map(\.text).joined()
             try expect(
                 allChunks.count >= 2 && rejoined == fullText,
                 "分段切片应保留连续边界并完整拼回全文（chunks=\(allChunks.count)）"
             )
+            try expect(allChunks[0].leadingContext.isEmpty, "首段不应携带前情")
+            try expect(!allChunks[1].leadingContext.isEmpty, "续段应携带上段末尾的只读前情")
+            try expect(allChunks[0].text.contains(allChunks[1].leadingContext), "续段前情应来自上段正文")
 
             let resumeStart = allChunks[0].utf16End
             let resumedChunks = NarrativeSyncPipeline.splitIntoSyncChunks(
@@ -194,18 +197,7 @@ extension SelfCheck {
             )
             try expect(emptyAtTail.isEmpty, "同步位置到达末尾时不应再生成切片")
 
-            let encoder = JSONEncoder()
-            let decoder = JSONDecoder()
-            var ws = NarrativeState()
-            ws.syncedManuscriptUTF16Offset = resumeStart
-            let encoded = try encoder.encode(ws)
-            let decoded = try decoder.decode(NarrativeState.self, from: encoded)
-            try expect(
-                decoded.syncedManuscriptUTF16Offset == resumeStart,
-                "NarrativeState 同步位置应正确往返序列化"
-            )
-
-            return "分段全书同步切片 + 同步位置序列化 ok"
+            return "分段全书同步切片 + 前情重叠 ok"
         }
 
         // 验证上下文剪枝（消息排除/摘要替身与换场起点隔离前文与检索防回流）及消息往返解码。
@@ -369,296 +361,105 @@ extension SelfCheck {
 
         // 验证自动换场信号解析（主观插曲不落入客观事实）、消息自动收起与 ReFoldBoundary 同步清理、以及 Few-Shot 对白防滚雪球。
         check("narrative.autoScenePruningAndDialogueBalance") {
-            let root = FileManager.default.temporaryDirectory
-                .appendingPathComponent("auto-prune-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            let files = FileStore(root: root)
+            try SelfCheckRunner.withTempDirectory("auto-prune") { root in
+                let files = FileStore(root: root)
 
-            let subjectiveJSON = """
-            {"new_entities":[],"facts":[{"entity_id":"c_lin","attribute":"location","value":"异界高塔","quote":"仿佛置身异界高塔"}],"beliefs":[],"threads":[],"events":[],"scene_card":"心理插曲","scene_transition":{"shifted":true,"previous_layer":"subjective_insert","time_anchor":"抵达港口未满半日","neutral_bridge":"林昭因疲惫产生短暂恍惚，很快回到旅馆休息。"}}
-            """
-            let parsed = try DeltaExtractor.parseDelta(
-                from: subjectiveJSON,
-                excerpt: "他恍惚间仿佛置身异界高塔。",
-                nodeID: "n_sub",
-                knownEntities: [EntityPage(id: "c_lin", kind: .character, name: "林昭")]
-            )
-            try expect(
-                parsed.sceneTransition?.shouldAutoPrune == true
-                    && parsed.sceneTransition?.previousLayer == .subjectiveInsert
-                    && parsed.delta.factEvents.isEmpty
-                    && (parsed.sceneTransition?.formattedBridge.contains("抵达港口未满半日") == true),
-                "主观插曲不应写入客观 factEvents，且应保留时间锚点与桥接摘要"
-            )
+                let subjectiveJSON = """
+                {"new_entities":[],"facts":[{"entity_id":"c_lin","attribute":"location","value":"异界高塔","quote":"仿佛置身异界高塔"}],"beliefs":[],"threads":[],"events":[],"scene_card":"心理插曲","scene_transition":{"shifted":true,"previous_layer":"subjective_insert","time_anchor":"抵达港口未满半日","neutral_bridge":"林昭因疲惫产生短暂恍惚，很快回到旅馆休息。"}}
+                """
+                let parsed = try DeltaExtractor.parseDelta(
+                    from: subjectiveJSON,
+                    excerpt: "他恍惚间仿佛置身异界高塔。",
+                    nodeID: "n_sub",
+                    knownEntities: [EntityPage(id: "c_lin", kind: .character, name: "林昭")]
+                )
+                try expect(
+                    parsed.sceneTransition?.shouldAutoPrune == true
+                        && parsed.sceneTransition?.previousLayer == .subjectiveInsert
+                        && parsed.delta.factEvents.isEmpty
+                        && (parsed.sceneTransition?.formattedBridge.contains("抵达港口未满半日") == true),
+                    "主观插曲不应写入客观 factEvents，且应保留时间锚点与桥接摘要"
+                )
 
-            try expect(
-                CommitCoordinator.hasExplicitSceneBreakPrefix("第十二章 雾散之后\n正文内容")
-                    && CommitCoordinator.hasExplicitSceneBreakPrefix("***\n新的一天")
-                    && !CommitCoordinator.hasExplicitSceneBreakPrefix("他推开窗看了一眼外面的雨。"),
-                "显式分章/分隔符识别应准确区分换场与普通句段"
-            )
+                try expect(
+                    CommitCoordinator.hasExplicitSceneBreakPrefix("第十二章 雾散之后\n正文内容")
+                        && CommitCoordinator.hasExplicitSceneBreakPrefix("***\n新的一天")
+                        && !CommitCoordinator.hasExplicitSceneBreakPrefix("他推开窗看了一眼外面的雨。"),
+                    "显式分章/分隔符识别应准确区分换场与普通句段"
+                )
 
-            let manualMsg = ChatMessage(
-                id: "m_manual",
-                role: .assistant,
-                content: "手工气泡",
-                contextMode: .summaryOnly,
-                prunedSummary: "保留作者手写摘要"
-            )
-            let oldMsg1 = ChatMessage(id: "m_old1", role: .user, content: "旧场指令一")
-            let oldMsg2 = ChatMessage(id: "m_old2", role: .assistant, content: "旧场回复二")
-            let newMsg = ChatMessage(id: "m_new", role: .assistant, content: "新场回复三")
-            let payload = ProjectPayload(
-                manuscript: "前情。新场正文。",
-                messages: [manualMsg, oldMsg1, oldMsg2, newMsg]
-            )
-            let session = ProjectSession(
-                project: Project(id: "auto-prune-book", title: "自动剪枝验证"),
-                payload: payload,
-                store: files,
-                readOnly: true
-            )
-            var ws = session.narrative.ensureState()
-            ws.reFoldBoundary = ReFoldBoundary(
-                boundaryTurnIndex: 3,
-                stride: 3,
-                foldedStepNotes: [1: "[已折叠步骤 #1]"]
-            )
-            session.narrative.noteUpdated(ws)
+                let manualMsg = ChatMessage(
+                    id: "m_manual",
+                    role: .assistant,
+                    content: "手工气泡",
+                    contextMode: .summaryOnly,
+                    prunedSummary: "保留作者手写摘要"
+                )
+                let oldMsg1 = ChatMessage(id: "m_old1", role: .user, content: "旧场指令一")
+                let oldMsg2 = ChatMessage(id: "m_old2", role: .assistant, content: "旧场回复二")
+                let newMsg = ChatMessage(id: "m_new", role: .assistant, content: "新场回复三")
+                let payload = ProjectPayload(
+                    manuscript: "前情。新场正文。",
+                    messages: [manualMsg, oldMsg1, oldMsg2, newMsg]
+                )
+                let session = ProjectSession(
+                    project: Project(id: "auto-prune-book", title: "自动剪枝验证"),
+                    payload: payload,
+                    store: files,
+                    readOnly: true
+                )
+                var ws = session.narrative.ensureState()
+                ws.reFoldBoundary = ReFoldBoundary(
+                    boundaryTurnIndex: 3,
+                    stride: 3,
+                    foldedStepNotes: [1: "[已折叠步骤 #1]"]
+                )
+                session.narrative.noteUpdated(ws)
 
-            let prunedCount = session.conversation.autoPruneMessagesBefore(
-                messageID: "m_new",
-                bridgeSummary: "[次日清晨] 旧场冲突已收尾。"
-            )
-            try expect(
-                prunedCount == 2
-                    && session.conversation.messages[0].prunedSummary == "保留作者手写摘要"
-                    && session.conversation.messages[1].contextMode == .excluded
-                    && session.conversation.messages[2].contextMode == .summaryOnly
-                    && session.conversation.messages[2].prunedSummary == "[次日清晨] 旧场冲突已收尾。"
-                    && session.conversation.messages[3].contextMode == .normal
-                    && (session.narrative.state?.reFoldBoundary.boundaryTurnIndex ?? -1) <= 1,
-                "自动收起前场气泡应保留手工摘要与新场消息，并同步收敛 ReFoldBoundary"
-            )
+                let prunedCount = session.conversation.autoPruneMessagesBefore(
+                    messageID: "m_new",
+                    bridgeSummary: "[次日清晨] 旧场冲突已收尾。"
+                )
+                try expect(
+                    prunedCount == 2
+                        && session.conversation.messages[0].prunedSummary == "保留作者手写摘要"
+                        && session.conversation.messages[1].contextMode == .excluded
+                        && session.conversation.messages[2].contextMode == .summaryOnly
+                        && session.conversation.messages[2].prunedSummary == "[次日清晨] 旧场冲突已收尾。"
+                        && session.conversation.messages[3].contextMode == .normal
+                        && (session.narrative.state?.reFoldBoundary.boundaryTurnIndex ?? -1) <= 1,
+                    "自动收起前场气泡应保留手工摘要与新场消息，并同步收敛 ReFoldBoundary"
+                )
 
-            let heavyDialogue = PromptAssembly.Corpus(
-                libraryID: "lib",
-                libraryName: "样章",
-                entryID: "e_dlg",
-                entryName: "雨夜茶室交谈",
-                category: "仿写样本",
-                text: "“你来了。”“我一直都在。”“茶凉了。”“再续一壶就是。”“外头还在下雨吗？”“下了整夜。”"
-            )
-            let proseSample = PromptAssembly.Corpus(
-                libraryID: "lib",
-                libraryName: "样章",
-                entryID: "e_prose",
-                entryName: "旧巷石阶白描",
-                category: "仿写样本",
-                text: "石阶被夜露浸得发暗，檐角的铁风铃动了一下，远处传来收摊车轮碾过青石板的声音。他收紧袖口，沿着墙根往前走。"
-            )
-            let suppressedRef = StyleDistiller.styleReferenceBlock(
-                from: [heavyDialogue, proseSample],
-                maxSamples: 1,
-                instructionText: "减少对话，重点写他穿过长巷赶路。",
-                queryText: "“走吧。”他关上门，沿着潮湿长巷往北走去。"
-            )
-            try expect(
-                suppressedRef.injectedEntryIDs == ["e_prose"],
-                "Few-Shot 样本筛选应抑制高对白正反馈并响应减少对话要求"
-            )
+                let heavyDialogue = PromptAssembly.Corpus(
+                    libraryID: "lib",
+                    libraryName: "样章",
+                    entryID: "e_dlg",
+                    entryName: "雨夜茶室交谈",
+                    category: "仿写样本",
+                    text: "“你来了。”“我一直都在。”“茶凉了。”“再续一壶就是。”“外头还在下雨吗？”“下了整夜。”"
+                )
+                let proseSample = PromptAssembly.Corpus(
+                    libraryID: "lib",
+                    libraryName: "样章",
+                    entryID: "e_prose",
+                    entryName: "旧巷石阶白描",
+                    category: "仿写样本",
+                    text: "石阶被夜露浸得发暗，檐角的铁风铃动了一下，远处传来收摊车轮碾过青石板的声音。他收紧袖口，沿着墙根往前走。"
+                )
+                let suppressedRef = StyleDistiller.styleReferenceBlock(
+                    from: [heavyDialogue, proseSample],
+                    maxSamples: 1,
+                    instructionText: "减少对话，重点写他穿过长巷赶路。",
+                    queryText: "“走吧。”他关上门，沿着潮湿长巷往北走去。"
+                )
+                try expect(
+                    suppressedRef.injectedEntryIDs == ["e_prose"],
+                    "Few-Shot 样本筛选应抑制高对白正反馈并响应减少对话要求"
+                )
 
-            return "自动换场剪枝 + 主观隔离 + Few-Shot 对白均衡 ok"
-        }
-
-        // 验证实体短编号映射、反向别名回填、泛称/歧义保护、跨类不覆盖、孤儿防线、因果追加与候选去重解析。
-        check("narrative.entityResolutionAndEventIntegrity") {
-            let t0 = Date(timeIntervalSince1970: 1_796_200_000)
-            let lin = EntityPage(
-                id: "char_lin_real",
-                kind: .character,
-                name: "林昭",
-                aliases: ["阿昭"],
-                identity: "雾港旧书店掌柜",
-                updatedAt: t0
-            )
-            let chenOld = EntityPage(
-                id: "char_chen_real",
-                kind: .character,
-                name: "老陈",
-                identity: "码头船夫",
-                updatedAt: t0.addingTimeInterval(-10)
-            )
-            let loreSect = EntityPage(
-                id: "lore_qingyun",
-                kind: .lore,
-                name: "青云宗",
-                summary: "以剑入道",
-                identity: "修真宗门",
-                updatedAt: t0
-            )
-            let ongoingEvent = EpisodicEvent(
-                id: "evt_dock_meeting",
-                title: "雾港夜谈",
-                arcTitle: "南疆线",
-                scene: "老码头",
-                participantEntityIDs: [lin.id],
-                cause: "接到密信赶赴码头。",
-                development: "两人在雨棚下碰头。",
-                status: .ongoing,
-                nodeID: "root",
-                updatedAt: t0
-            )
-
-            // 1. Short-ID + NEW：同响应去重、反向别名回填、泛称过滤与标点容错锚点
-            let excerpt1 = "雨棚下，林昭把铜牌递给沈清秋，陈远山（老陈）在旁望风；旁边一个黑衣人冷眼看着。"
-            let payload = DeltaExtractor.buildExtractionPayload(
-                excerpt: excerpt1,
-                leadingContext: "夜色沉沉，码头钟声刚歇。",
-                knownEntities: [lin, chenOld, loreSect],
-                activeThreads: [],
-                activeEvents: [ongoingEvent]
-            )
-            let linShort = payload.mapping.entities.shortID(for: lin.id) ?? ""
-            let evtShort = payload.mapping.events.shortID(for: ongoingEvent.id) ?? ""
-            try expect(!linShort.isEmpty && !evtShort.isEmpty, "抽取载荷应为已知实体与事件生成短编号")
-
-            let rawDelta1 = """
-            {
-              "new_entities": [
-                {"name": "沈清秋", "kind": "character", "identity": "南疆暗探", "aliases": ["沈姑娘", "黑衣人"], "quote": "沈清秋"},
-                {"name": "陈远山", "kind": "character", "identity": "老舵手", "aliases": ["老陈"], "quote": "陈远山"},
-                {"name": "黑衣人", "kind": "character", "identity": "不明刺客", "quote": "黑衣人"}
-              ],
-              "facts": [
-                {"entity_id": "\(linShort)", "attribute": "possession", "value": "已转交铜牌", "quote": "「林昭把铜牌递给沈清秋」"},
-                {"entity_id": "NEW:沈清秋", "attribute": "possession", "value": "取得铜牌", "quote": "林昭把铜牌递给沈清秋"},
-                {"entity_id": "ghost_unknown_id", "attribute": "location", "value": "虚空"}
-              ],
-              "beliefs": [
-                {"character_id": "NEW:沈清秋", "topic": "铜牌交接", "believed_truth": "确认林昭可信", "knows_secret": true, "quote": "林昭把铜牌递给沈清秋"}
-              ],
-              "events": [
-                {"id": "\(evtShort)", "title": "雾港夜谈", "participants": ["\(linShort)", "NEW:沈清秋"], "development": "林昭当面交出铜牌。", "outcome": "双方达成临时同盟。", "status": "resolved", "quote": "林昭把铜牌递给沈清秋"}
-              ],
-              "threads": []
+                return "自动换场剪枝 + 主观隔离 + Few-Shot 对白均衡 ok"
             }
-            """
-            let parsed1 = try DeltaExtractor.parseDelta(
-                from: rawDelta1,
-                excerpt: excerpt1,
-                nodeID: "n_sync_1",
-                knownEntities: [lin, chenOld, loreSect],
-                activeEvents: [ongoingEvent],
-                idMapping: payload.mapping,
-                now: t0.addingTimeInterval(30)
-            )
-            let shenCreated = parsed1.delta.entityPageUpserts.first { $0.name == "沈清秋" }
-            let chenMerged = parsed1.delta.entityPageUpserts.first { $0.id == chenOld.id }
-            try expect(shenCreated != nil, "应新建沈清秋实体")
-            try expect(!(shenCreated?.aliases.contains("黑衣人") ?? true), "泛称黑衣人不得写入别名")
-            try expect(chenMerged != nil, "反向别名老陈应命中已有实体 chenOld")
-            try expect(chenMerged?.aliases.contains("陈远山") ?? false, "反向别名应回填陈远山")
-            try expectEqual(parsed1.delta.entityPageUpserts.count, 2, "应只产生沈清秋与老陈两条 upsert")
-            try expect(!parsed1.delta.entityPageUpserts.contains(where: { $0.name == "黑衣人" }), "泛称黑衣人不得建卡")
-            try expectEqual(parsed1.delta.factEvents.count, 2, "幽灵实体事实应被过滤")
-            try expect(parsed1.delta.factEvents.contains(where: { $0.entityID == lin.id && $0.value == "已转交铜牌" }), "带引号引用事实应放行")
-            try expect(parsed1.delta.factEvents.contains(where: { $0.entityID == shenCreated?.id && $0.value == "取得铜牌" }), "NEW: 映射事实应落到沈清秋")
-            try expectEqual(parsed1.delta.epistemicBeliefs.first?.characterID, shenCreated?.id, "认知应映射到沈清秋")
-            try expectEqual(parsed1.delta.episodicEvents.first?.id, ongoingEvent.id, "事件应匹配已有 ID")
-            try expectEqual(parsed1.delta.episodicEvents.first?.participantEntityIDs, [lin.id, shenCreated?.id ?? ""], "事件参与者应完成短编号与 NEW: 映射")
-
-            // 2. 归约器孤儿防线与事件因果追加不覆盖
-            var state = NarrativeSnapshot(
-                atNodeID: "root",
-                pathNodeIDs: ["root"],
-                entityPages: [lin.id: lin, chenOld.id: chenOld, loreSect.id: loreSect],
-                episodicEvents: [ongoingEvent.id: ongoingEvent]
-            )
-            StateReducer.apply(delta: parsed1.delta, nodeID: "n_sync_1", to: &state)
-            StateReducer.apply(
-                delta: PlotNodeDelta(
-                    factEvents: [
-                        WorldFactEvent(
-                            entityID: "missing_entity_should_drop",
-                            attribute: "location",
-                            value: "幽灵客栈",
-                            nodeID: "n_sync_1"
-                        )
-                    ],
-                    epistemicBeliefs: [
-                        EpistemicBelief(
-                            characterID: "missing_char_should_drop",
-                            topic: "秘密",
-                            believedTruth: "不应入库",
-                            knowsSecret: true,
-                            updatedAtNodeID: "n_sync_1"
-                        )
-                    ]
-                ),
-                nodeID: "n_sync_2",
-                to: &state
-            )
-            let updatedEvent = state.episodicEvents[ongoingEvent.id]
-            try expect(
-                state.entityPages["missing_entity_should_drop"] == nil
-                    && state.entityPages["missing_char_should_drop"] == nil
-                    && (updatedEvent?.cause.contains("接到密信赶赴码头") ?? false)
-                    && (updatedEvent?.development.contains("两人在雨棚下碰头") ?? false)
-                    && (updatedEvent?.development.contains("林昭当面交出铜牌") ?? false)
-                    && updatedEvent?.outcome == "双方达成临时同盟。",
-                "归约器必须拦截孤儿事实/认知防止新建幽灵卡，且事件进展应句级追加不覆盖旧因果"
-            )
-
-            // 3. 跨分类同名不覆盖与同分类共享别名歧义不盲选
-            let entityPayload = EntityExtractor.buildExtractionPayload(
-                manuscriptTail: "一行人走进青云宗山门。",
-                existingPages: [loreSect]
-            )
-            let entityExtractRaw = """
-            {"entities":[
-              {"id":"","kind":"location","name":"青云宗","identity":"东域高山道观群","summary":"石阶九百级"}
-            ]}
-            """
-            let parsedEntities = try EntityExtractor.parseEntities(
-                from: entityExtractRaw,
-                existingPages: [loreSect],
-                idMapping: entityPayload.mapping
-            )
-            try expect(
-                parsedEntities.added == 1
-                    && parsedEntities.updated == 0
-                    && parsedEntities.upserts.first?.kind == .location
-                    && parsedEntities.upserts.first?.id != loreSect.id,
-                "跨分类同名实体不得互相覆盖，应各自独立建档"
-            )
-
-            let ambA = EntityPage(id: "c_a", kind: .character, name: "张三", aliases: ["铁剑"])
-            let ambB = EntityPage(id: "c_b", kind: .character, name: "李四", aliases: ["铁剑"])
-            let lookup = EntityResolver.EntityLookupIndex(pages: [ambA, ambB])
-            if case .ambiguous(let hits) = lookup.resolve(name: "铁剑", expectedKind: .character) {
-                try expect(hits.count == 2, "多候选共享别名应返回 ambiguous 而不是盲选第一个")
-            } else {
-                try expect(false, "多候选共享别名必须触发歧义保护")
-            }
-
-            // 4. 同步切片前情重叠区与候选去重响应解析校验
-            let seg1 = String(repeating: "第一段雨夜码头对峙。", count: 10)
-            let seg2 = String(repeating: "第二段茶室密谈细节。", count: 10)
-            let joinedBook = seg1 + "\n\n" + seg2
-            let overlapChunks = NarrativeSyncPipeline.splitIntoSyncChunks(
-                fullText: joinedBook,
-                startUTF16: 0,
-                targetChunkUTF16: 120,
-                contextOverlapUTF16: 30
-            )
-            try expect(overlapChunks.count >= 2, "同步切片应至少拆为 2 段")
-            try expectEqual(overlapChunks.map(\.text).joined(), joinedBook, "同步切片拼接后应完整还原全文")
-            try expect(overlapChunks[0].leadingContext.isEmpty, "首段不应携带前情")
-            try expect(!overlapChunks[1].leadingContext.isEmpty, "续段应携带上段末尾的只读前情")
-            try expect(seg1.contains(overlapChunks[1].leadingContext), "续段前情应来自上段正文")
-
-            return "同步切片前情重叠 ok"
         }
 
         // 验证两阶段全书同步抽取（阶段 1 档案+精确事实，阶段 2 剧情+认知+伏笔）及写作上下文人物摘要与顺时序事件视野。

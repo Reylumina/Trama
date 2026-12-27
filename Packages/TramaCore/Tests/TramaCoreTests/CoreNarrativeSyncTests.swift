@@ -98,6 +98,28 @@ struct CoreNarrativeSyncTests {
         #expect(parsed1.delta.epistemicBeliefs.first?.characterID == shenCreated.id)
         #expect(parsed1.delta.episodicEvents.first?.id == ongoingEvent.id)
         #expect(parsed1.delta.episodicEvents.first?.participantEntityIDs == [lin.id, shenCreated.id])
+
+        // 归约器应句级追加事件进展而不覆盖既有因果字段。
+        var state = NarrativeSnapshot(
+            atNodeID: "root",
+            pathNodeIDs: ["root"],
+            entityPages: [lin.id: lin, chenOld.id: chenOld, loreSect.id: loreSect],
+            episodicEvents: [ongoingEvent.id: ongoingEvent]
+        )
+        StateReducer.apply(delta: parsed1.delta, nodeID: "n_sync_1", to: &state)
+        let updatedEvent = try #require(state.episodicEvents[ongoingEvent.id])
+        #expect(updatedEvent.cause.contains("接到密信赶赴码头"))
+        #expect(updatedEvent.development.contains("两人在雨棚下碰头"))
+        #expect(updatedEvent.development.contains("林昭当面交出铜牌"))
+        #expect(updatedEvent.outcome == "双方达成临时同盟。")
+    }
+
+    @Test("NarrativeState 同步偏移位置 Codable 往返")
+    func syncedManuscriptOffsetRoundTrip() throws {
+        var ws = NarrativeState()
+        ws.syncedManuscriptUTF16Offset = 128
+        let decoded = try JSONDecoder().decode(NarrativeState.self, from: JSONEncoder().encode(ws))
+        #expect(decoded.syncedManuscriptUTF16Offset == 128)
     }
 
     @Test("归约器孤儿防线、跨类不覆盖与共享别名歧义保护")

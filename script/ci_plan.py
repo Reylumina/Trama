@@ -1,41 +1,120 @@
-"""Trama 与 Muse 共用的 CI / Release / pre-push 目标矩阵与变更路由单一真相源。"""
+"""Trama 与 Muse 共用的 CI、Release 与 pre-push 目标矩阵与变更路由。"""
 from __future__ import annotations
 
 import argparse
 import json
 import os
 import subprocess
-import sys
+from dataclasses import asdict, dataclass
+from enum import StrEnum
 from pathlib import Path
 
-TARGETS: dict[str, dict[str, str]] = {
-    "trama": {
-        "key": "trama",
-        "name": "Trama",
-        "project": "Trama.xcodeproj",
-        "scheme": "Trama",
-        "app": "Trama.app",
-        "bundle_id": "com.reylumina.trama",
-        "ipa": "Trama-unsigned.ipa",
-        "artifact": "Trama-unsigned-ipa",
-    },
-    "muse": {
-        "key": "muse",
-        "name": "Muse",
-        "project": "Muse/Muse.xcodeproj",
-        "scheme": "Muse",
-        "app": "Muse.app",
-        "bundle_id": "com.muse.app",
-        "ipa": "Muse-unsigned.ipa",
-        "artifact": "Muse-unsigned-ipa",
-    },
+
+class TargetName(StrEnum):
+    AUTO = "auto"
+    TRAMA = "trama"
+    MUSE = "muse"
+    ALL = "all"
+
+
+class ScopeName(StrEnum):
+    FULL = "full"
+    FAST = "fast"
+    IOS_ONLY = "ios-only"
+
+
+class HookMode(StrEnum):
+    SKIP = "skip"
+    PROSE_ONLY = "prose-only"
+    CORE_BOTH = "core-both"
+    CORE_TRAMA = "core-trama"
+    CORE_MUSE = "core-muse"
+    PACKAGES = "packages"
+    UI_ONLY = "ui-only"
+
+
+@dataclass(frozen=True, slots=True)
+class TargetSpec:
+    key: str
+    name: str
+    project: str
+    scheme: str
+    app: str
+    bundle_id: str
+    ipa: str
+    artifact: str
+
+
+@dataclass(frozen=True, slots=True)
+class ChangeSummary:
+    trama_swift: bool = False
+    muse_swift: bool = False
+    shared_swift: bool = False
+    package_swift: bool = False
+    trama_core: bool = False
+    muse_core: bool = False
+    scripts: bool = False
+    ci_config: bool = False
+    has_code: bool = False
+
+    @property
+    def affects_both(self) -> bool:
+        return (
+            self.shared_swift
+            or self.package_swift
+            or self.scripts
+            or self.ci_config
+            or (self.trama_swift and self.muse_swift)
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class CIPlan:
+    target: TargetName
+    run_packages: bool
+    run_ios: bool
+    matrix: tuple[TargetSpec, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class HookPlan:
+    check_trama: bool
+    check_muse: bool
+    mode: HookMode
+
+
+TARGETS: dict[TargetName, TargetSpec] = {
+    TargetName.TRAMA: TargetSpec(
+        key="trama",
+        name="Trama",
+        project="Trama.xcodeproj",
+        scheme="Trama",
+        app="Trama.app",
+        bundle_id="com.reylumina.trama",
+        ipa="Trama-unsigned.ipa",
+        artifact="Trama-unsigned-ipa",
+    ),
+    TargetName.MUSE: TargetSpec(
+        key="muse",
+        name="Muse",
+        project="Muse/Muse.xcodeproj",
+        scheme="Muse",
+        app="Muse.app",
+        bundle_id="com.muse.app",
+        ipa="Muse-unsigned.ipa",
+        artifact="Muse-unsigned-ipa",
+    ),
 }
 
 
-def matrix_for(target: str) -> list[dict[str, str]]:
-    if target in TARGETS:
-        return [TARGETS[target]]
-    return [TARGETS["trama"], TARGETS["muse"]]
+def matrix_for(target: TargetName) -> tuple[TargetSpec, ...]:
+    match target:
+        case TargetName.TRAMA:
+            return (TARGETS[TargetName.TRAMA],)
+        case TargetName.MUSE:
+            return (TARGETS[TargetName.MUSE],)
+        case _:
+            return (TARGETS[TargetName.TRAMA], TARGETS[TargetName.MUSE])
 
 
 def git_changed_paths(diff_range: str) -> list[str]:
@@ -50,121 +129,144 @@ def git_changed_paths(diff_range: str) -> list[str]:
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
-def classify_paths(paths: list[str]) -> dict[str, bool]:
-    flags = {
-        "trama_swift": False,
-        "muse_swift": False,
-        "shared_swift": False,
-        "package_swift": False,
-        "trama_core": False,
-        "muse_core": False,
-        "scripts": False,
-        "ci_config": False,
-        "has_code": False,
-    }
-    for path in paths:
-        if path.startswith("script/"):
-            flags["scripts"] = True
-            flags["has_code"] = True
-        elif path.startswith(".github/"):
-            flags["ci_config"] = True
-            flags["has_code"] = True
-        elif path.startswith("Packages/TramaCore/"):
-            flags["package_swift"] = True
-            flags["has_code"] = True
-        elif path.startswith("Shared/Core/"):
-            flags["shared_swift"] = True
-            flags["trama_core"] = True
-            flags["muse_core"] = True
-            flags["has_code"] = True
-        elif path.startswith("Shared/"):
-            flags["shared_swift"] = True
-            flags["has_code"] = True
-        elif path.startswith("Muse/"):
-            if path.endswith((".swift", ".pbxproj", ".plist")):
-                flags["has_code"] = True
-            if path.endswith(".swift"):
-                flags["muse_swift"] = True
-                if path.startswith(("Muse/Core/", "Muse/SelfCheck/")):
-                    flags["muse_core"] = True
-        elif path.startswith(("App/", "Core/", "Features/", "SelfCheck/", "Trama.xcodeproj/")) or path == "Info.plist":
-            flags["has_code"] = True
-            if path.endswith(".swift"):
-                flags["trama_swift"] = True
-                if path.startswith(("Core/", "SelfCheck/")):
-                    flags["trama_core"] = True
-        elif path.endswith(".swift"):
-            flags["trama_swift"] = True
-            flags["has_code"] = True
-    return flags
+def classify_paths(paths: list[str]) -> ChangeSummary:
+    trama_swift = muse_swift = shared_swift = package_swift = False
+    trama_core = muse_core = scripts = ci_config = has_code = False
+
+    for raw in paths:
+        parts = Path(raw).parts
+        suffix = Path(raw).suffix
+        match parts:
+            case ("script", *_):
+                scripts = has_code = True
+            case (".github", *_):
+                ci_config = has_code = True
+            case ("Packages", "TramaCore", *_):
+                package_swift = has_code = True
+            case ("Shared", "Core", *_):
+                shared_swift = trama_core = muse_core = has_code = True
+            case ("Shared", *_):
+                shared_swift = has_code = True
+            case ("Muse", *rest):
+                if suffix in {".swift", ".pbxproj", ".plist"}:
+                    has_code = True
+                if suffix == ".swift":
+                    muse_swift = True
+                    if rest and rest[0] in {"Core", "SelfCheck"}:
+                        muse_core = True
+            case ("App" | "Core" | "Features" | "SelfCheck" | "Trama.xcodeproj", *_):
+                has_code = True
+                if suffix == ".swift":
+                    trama_swift = True
+                    if parts[0] in {"Core", "SelfCheck"}:
+                        trama_core = True
+            case ("Info.plist",):
+                has_code = True
+            case _ if suffix == ".swift":
+                trama_swift = has_code = True
+
+    return ChangeSummary(
+        trama_swift=trama_swift,
+        muse_swift=muse_swift,
+        shared_swift=shared_swift,
+        package_swift=package_swift,
+        trama_core=trama_core,
+        muse_core=muse_core,
+        scripts=scripts,
+        ci_config=ci_config,
+        has_code=has_code,
+    )
 
 
 def resolve_ci_plan(
-    requested_target: str,
-    requested_scope: str,
-    base_ref: str,
-) -> dict[str, object]:
+    requested_target: TargetName,
+    requested_scope: ScopeName,
+    changed: list[str],
+) -> CIPlan:
     target = requested_target
     run_packages = True
     run_ios = True
 
-    if requested_target == "auto":
-        diff_range = f"{base_ref}..HEAD" if base_ref else "HEAD~1..HEAD"
-        changed = git_changed_paths(diff_range)
-        flags = classify_paths(changed)
-        if changed and not flags["has_code"]:
-            target = "all"
+    if requested_target is TargetName.AUTO:
+        summary = classify_paths(changed)
+        if changed and not summary.has_code:
+            target = TargetName.ALL
             run_packages = False
             run_ios = False
-        elif (
-            not changed
-            or flags["shared_swift"]
-            or flags["package_swift"]
-            or flags["scripts"]
-            or flags["ci_config"]
-            or (flags["trama_swift"] and flags["muse_swift"])
-        ):
-            target = "all"
-        elif flags["muse_swift"]:
-            target = "muse"
+        elif not changed or summary.affects_both:
+            target = TargetName.ALL
+        elif summary.muse_swift:
+            target = TargetName.MUSE
         else:
-            target = "trama"
+            target = TargetName.TRAMA
 
-    if requested_scope == "fast":
-        run_ios = False
-    elif requested_scope == "ios-only":
-        run_packages = False
+    match requested_scope:
+        case ScopeName.FAST:
+            run_ios = False
+        case ScopeName.IOS_ONLY:
+            run_packages = False
+        case ScopeName.FULL:
+            pass
 
-    return {
-        "target": target,
-        "run_packages": run_packages,
-        "run_ios": run_ios,
-        "matrix": matrix_for(target),
-    }
+    return CIPlan(
+        target=target,
+        run_packages=run_packages,
+        run_ios=run_ios,
+        matrix=matrix_for(target),
+    )
+
+
+def resolve_hook_plan(changed: list[str]) -> HookPlan:
+    if not changed:
+        return HookPlan(check_trama=False, check_muse=False, mode=HookMode.SKIP)
+
+    summary = classify_paths(changed)
+    shared_or_pkg = summary.scripts or summary.shared_swift or summary.package_swift
+    check_trama = shared_or_pkg or summary.trama_swift
+    check_muse = shared_or_pkg or summary.muse_swift
+
+    if not check_trama and not check_muse:
+        mode = HookMode.PROSE_ONLY
+    elif summary.scripts or (summary.trama_core and summary.muse_core):
+        mode = HookMode.CORE_BOTH
+    elif summary.trama_core:
+        mode = HookMode.CORE_TRAMA
+    elif summary.muse_core:
+        mode = HookMode.CORE_MUSE
+    elif summary.package_swift:
+        mode = HookMode.PACKAGES
+    else:
+        mode = HookMode.UI_ONLY
+
+    return HookPlan(check_trama=check_trama, check_muse=check_muse, mode=mode)
+
+
+def encode_matrix(specs: tuple[TargetSpec, ...]) -> str:
+    return json.dumps([asdict(spec) for spec in specs], separators=(",", ":"))
 
 
 def cmd_github(args: argparse.Namespace) -> int:
-    plan = resolve_ci_plan(args.target, args.scope, args.base_ref)
-    matrix_json = json.dumps(plan["matrix"], separators=(",", ":"))
+    diff_range = f"{args.base_ref}..HEAD" if args.base_ref else "HEAD~1..HEAD"
+    changed = git_changed_paths(diff_range) if args.target is TargetName.AUTO else []
+    plan = resolve_ci_plan(args.target, args.scope, changed)
     outputs = {
-        "target": str(plan["target"]),
-        "run_packages": "true" if plan["run_packages"] else "false",
-        "run_ios": "true" if plan["run_ios"] else "false",
-        "matrix": matrix_json,
+        "target": plan.target.value,
+        "run_packages": str(plan.run_packages).lower(),
+        "run_ios": str(plan.run_ios).lower(),
+        "matrix": encode_matrix(plan.matrix),
     }
-    gh_output = os.environ.get("GITHUB_OUTPUT")
-    if gh_output:
+
+    if gh_output := os.environ.get("GITHUB_OUTPUT"):
         with Path(gh_output).open("a", encoding="utf-8") as fh:
             for key, value in outputs.items():
                 fh.write(f"{key}={value}\n")
     else:
         print(json.dumps(outputs, ensure_ascii=False))
 
-    gh_summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if gh_summary:
+    if gh_summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(gh_summary).open("a", encoding="utf-8") as fh:
             fh.write("### CI Plan\n")
-            fh.write(f"- target: `{outputs['target']}` (requested: `{args.target}`)\n")
+            fh.write(f"- target: `{outputs['target']}` (requested: `{args.target.value}`)\n")
             fh.write(
                 f"- packages: `{outputs['run_packages']}` | ios-selfcheck: `{outputs['run_ios']}`\n"
             )
@@ -172,9 +274,8 @@ def cmd_github(args: argparse.Namespace) -> int:
 
 
 def cmd_matrix(args: argparse.Namespace) -> int:
-    matrix_json = json.dumps(matrix_for(args.target), separators=(",", ":"))
-    gh_output = os.environ.get("GITHUB_OUTPUT")
-    if gh_output:
+    matrix_json = encode_matrix(matrix_for(args.target))
+    if gh_output := os.environ.get("GITHUB_OUTPUT"):
         with Path(gh_output).open("a", encoding="utf-8") as fh:
             fh.write(f"matrix={matrix_json}\n")
     else:
@@ -183,50 +284,75 @@ def cmd_matrix(args: argparse.Namespace) -> int:
 
 
 def cmd_hook(args: argparse.Namespace) -> int:
-    changed = git_changed_paths(args.range)
-    flags = classify_paths(changed)
-    shared_or_pkg = flags["scripts"] or flags["shared_swift"] or flags["package_swift"]
-    check_trama = shared_or_pkg or flags["trama_swift"]
-    check_muse = shared_or_pkg or flags["muse_swift"]
+    plan = resolve_hook_plan(git_changed_paths(args.range))
+    print(f"CHECK_TRAMA={int(plan.check_trama)}")
+    print(f"CHECK_MUSE={int(plan.check_muse)}")
+    print(f"HOOK_MODE={plan.mode.value}")
+    return 0
 
-    if not changed:
-        mode = "skip"
-    elif not check_trama and not check_muse:
-        mode = "prose-only"
-    elif flags["scripts"] or (flags["trama_core"] and flags["muse_core"]):
-        mode = "core-both"
-    elif flags["trama_core"]:
-        mode = "core-trama"
-    elif flags["muse_core"]:
-        mode = "core-muse"
-    elif flags["package_swift"]:
-        mode = "packages"
-    else:
-        mode = "ui-only"
 
-    print(f"CHECK_TRAMA={'1' if check_trama else '0'}")
-    print(f"CHECK_MUSE={'1' if check_muse else '0'}")
-    print(f"HOOK_MODE={mode}")
+def cmd_selftest(_: argparse.Namespace) -> int:
+    docs = resolve_ci_plan(TargetName.AUTO, ScopeName.FULL, ["README.md", "docs/DESIGN.md"])
+    assert docs.target is TargetName.ALL and not docs.run_packages and not docs.run_ios
+
+    trama = resolve_ci_plan(TargetName.AUTO, ScopeName.FULL, ["Features/Writer/WriterPane.swift"])
+    assert trama.target is TargetName.TRAMA and [s.key for s in trama.matrix] == ["trama"]
+
+    muse = resolve_ci_plan(TargetName.AUTO, ScopeName.FULL, ["Muse/Features/Writer/WriterPane.swift"])
+    assert muse.target is TargetName.MUSE and [s.key for s in muse.matrix] == ["muse"]
+
+    for path in (
+        "Shared/Features/Writer/WriterContextMenu.swift",
+        "Packages/TramaCore/Sources/CoreLLMKit/AnthropicClient.swift",
+        "script/swift_check.py",
+        ".github/workflows/ci.yml",
+    ):
+        both = resolve_ci_plan(TargetName.AUTO, ScopeName.FULL, [path])
+        assert both.target is TargetName.ALL and [s.key for s in both.matrix] == ["trama", "muse"]
+
+    assert not resolve_ci_plan(TargetName.TRAMA, ScopeName.FAST, []).run_ios
+    assert not resolve_ci_plan(TargetName.ALL, ScopeName.IOS_ONLY, []).run_packages
+
+    hook_cases = (
+        ([], False, False, HookMode.SKIP),
+        (["README.md"], False, False, HookMode.PROSE_ONLY),
+        (["Features/Writer/WriterPane.swift"], True, False, HookMode.UI_ONLY),
+        (["Muse/Features/Writer/WriterPane.swift"], False, True, HookMode.UI_ONLY),
+        (["Shared/Features/Writer/WriterContextMenu.swift"], True, True, HookMode.UI_ONLY),
+        (["Core/Store/AppStore.swift"], True, False, HookMode.CORE_TRAMA),
+        (["Muse/Core/Store/AppStore.swift"], False, True, HookMode.CORE_MUSE),
+        (["Shared/Core/Store/FileStore.swift"], True, True, HookMode.CORE_BOTH),
+        (["Packages/TramaCore/Sources/CoreTextKit/BM25FEngine.swift"], True, True, HookMode.PACKAGES),
+        (["script/ci_plan.py"], True, True, HookMode.CORE_BOTH),
+    )
+    for paths, exp_trama, exp_muse, exp_mode in hook_cases:
+        hp = resolve_hook_plan(paths)
+        assert (hp.check_trama, hp.check_muse, hp.mode) == (exp_trama, exp_muse, exp_mode), (paths, hp)
+
+    print("ci_plan selftest OK")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Trama/Muse CI 与 pre-push 路由规划")
+    parser = argparse.ArgumentParser(description="Trama 与 Muse 的 CI 及 pre-push 路由规划")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_gh = sub.add_parser("github")
-    p_gh.add_argument("--target", default="auto", choices=["auto", "trama", "muse", "all"])
-    p_gh.add_argument("--scope", default="full", choices=["full", "fast", "ios-only"])
+    p_gh.add_argument("--target", type=TargetName, default=TargetName.AUTO)
+    p_gh.add_argument("--scope", type=ScopeName, default=ScopeName.FULL)
     p_gh.add_argument("--base-ref", default="")
     p_gh.set_defaults(func=cmd_github)
 
     p_mat = sub.add_parser("matrix")
-    p_mat.add_argument("--target", default="all", choices=["trama", "muse", "all"])
+    p_mat.add_argument("--target", type=TargetName, default=TargetName.ALL)
     p_mat.set_defaults(func=cmd_matrix)
 
     p_hook = sub.add_parser("hook")
     p_hook.add_argument("--range", required=True)
     p_hook.set_defaults(func=cmd_hook)
+
+    p_self = sub.add_parser("selftest")
+    p_self.set_defaults(func=cmd_selftest)
 
     parsed = parser.parse_args(argv)
     return parsed.func(parsed)

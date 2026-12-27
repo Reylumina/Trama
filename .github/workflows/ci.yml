@@ -86,9 +86,10 @@ jobs:
             --scope "${{ inputs.scope || 'full' }}" \
             --base-ref "${{ inputs.base_ref || '' }}"
 
-      - name: Run architecture, design, and prose checks
+      - name: Run architecture, design, prose, and workflow plan checks
         run: |
           set -euo pipefail
+          python3 script/ci_plan.py selftest
           TARGET="${{ steps.plan.outputs.target }}"
           if [ "$TARGET" = "trama" ] || [ "$TARGET" = "all" ]; then
             python3 script/swift_check.py .

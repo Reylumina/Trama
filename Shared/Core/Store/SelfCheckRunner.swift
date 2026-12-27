@@ -78,6 +78,49 @@ enum SelfCheckRunner {
         )
     }
 
+    static func expectThrows<E: Error>(
+        _ errorType: E.Type = E.self,
+        _ message: @autoclosure () -> String,
+        _ body: () throws -> some Any,
+        validate: ((E) throws -> Void)? = nil,
+        file: StaticString = #fileID,
+        line: UInt = #line
+    ) throws {
+        do {
+            _ = try body()
+        } catch let error as E {
+            try validate?(error)
+            return
+        } catch {
+            throw Failure(
+                message: "[\(file):\(line)] \(message()) — expected error \(E.self), actual=\(error)"
+            )
+        }
+        throw Failure(message: "[\(file):\(line)] \(message()) — did not throw \(E.self)")
+    }
+
+    static func withTempDirectory<T>(
+        _ prefix: String = "selfcheck",
+        _ body: (URL) throws -> T
+    ) throws -> T {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return try body(root)
+    }
+
+    static func withTempDirectory<T>(
+        _ prefix: String = "selfcheck",
+        _ body: (URL) async throws -> T
+    ) async throws -> T {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return try await body(root)
+    }
+
     @MainActor
     static func check(_ name: String, _ body: () throws -> String) {
         guard matchesFilter(name) else { return }

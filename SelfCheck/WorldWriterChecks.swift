@@ -215,72 +215,70 @@ extension SelfCheck {
 
         // 提示词回看：大型快照按 token 总量控制，小型快照仍保留 30 条上限
         check("writer.snapshotBudget") {
-            let root = FileManager.default.temporaryDirectory
-                .appendingPathComponent("snapshot-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            let files = FileStore(root: root)
-            let project = Project(id: "snapshot-book", title: "快照测试")
-            let session = ProjectSession(
-                project: project,
-                payload: ProjectPayload(),
-                store: files
-            )
-            let big = String(repeating: "字", count: 120_000)
-            for _ in 0..<4 {
-                session.conversation.recordRequestSnapshot(
-                    model: "deepseek-flash",
-                    messages: [.user(big)],
-                    sourceIds: [],
-                    omittedHistoryMessages: 0,
-                    maxTokens: 4_096,
-                    inputBudgetTokens: 32_768,
-                    contextWindow: 64_000
+            try SelfCheckRunner.withTempDirectory("snapshot") { root in
+                let files = FileStore(root: root)
+                let project = Project(id: "snapshot-book", title: "快照测试")
+                let session = ProjectSession(
+                    project: project,
+                    payload: ProjectPayload(),
+                    store: files
                 )
-            }
-            try expect(
-                session.conversation.requestSnapshots.count <= 2,
-                "大快照没有按 token 上限裁剪：\(session.conversation.requestSnapshots.count)"
-            )
-            for index in 0..<40 {
-                session.conversation.recordRequestSnapshot(
-                    model: "deepseek-flash",
-                    messages: [.user("短消息 \(index)")],
-                    sourceIds: [],
-                    omittedHistoryMessages: 0,
-                    maxTokens: 4_096,
-                    inputBudgetTokens: 32_768,
-                    contextWindow: 64_000
+                let big = String(repeating: "字", count: 120_000)
+                for _ in 0..<4 {
+                    session.conversation.recordRequestSnapshot(
+                        model: "deepseek-flash",
+                        messages: [.user(big)],
+                        sourceIds: [],
+                        omittedHistoryMessages: 0,
+                        maxTokens: 4_096,
+                        inputBudgetTokens: 32_768,
+                        contextWindow: 64_000
+                    )
+                }
+                try expect(
+                    session.conversation.requestSnapshots.count <= 2,
+                    "大快照没有按 token 上限裁剪：\(session.conversation.requestSnapshots.count)"
                 )
+                for index in 0..<40 {
+                    session.conversation.recordRequestSnapshot(
+                        model: "deepseek-flash",
+                        messages: [.user("短消息 \(index)")],
+                        sourceIds: [],
+                        omittedHistoryMessages: 0,
+                        maxTokens: 4_096,
+                        inputBudgetTokens: 32_768,
+                        contextWindow: 64_000
+                    )
+                }
+                try expect(
+                    session.conversation.requestSnapshots.count <= 30,
+                    "小快照没有按条数封顶：\(session.conversation.requestSnapshots.count)"
+                )
+                return "\(session.conversation.requestSnapshots.count) 条快照 ok"
             }
-            try expect(
-                session.conversation.requestSnapshots.count <= 30,
-                "小快照没有按条数封顶：\(session.conversation.requestSnapshots.count)"
-            )
-            return "\(session.conversation.requestSnapshots.count) 条快照 ok"
         }
 
         // saveNowAndWait 返回后磁盘必须已是最新内容
         checkAsync("archive.saveNowAndWait") {
-            let root = FileManager.default.temporaryDirectory
-                .appendingPathComponent("wait-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: root) }
-            let files = FileStore(root: root)
-            let project = Project(id: "wait-book", title: "等待写盘")
-            try files.saveProject(project)
-            try files.savePayload(ProjectPayload(), projectID: project.id)
-            let session = ProjectSession(
-                project: project,
-                payload: ProjectPayload(),
-                store: files
-            )
-            session.updateManuscript("落盘标记：等写盘结束")
-            await session.saveNowAndWait()
-            let reloaded = try FileStore(root: root).loadVerifiedFullPayload(project.id)
-            try expect(
-                reloaded.manuscript == "落盘标记：等写盘结束",
-                "saveNowAndWait 返回后磁盘还是旧内容：\(reloaded.manuscript)"
-            )
-            return "saveNowAndWait 后读盘一致"
+            try await SelfCheckRunner.withTempDirectory("wait") { root in
+                let files = FileStore(root: root)
+                let project = Project(id: "wait-book", title: "等待写盘")
+                try files.saveProject(project)
+                try files.savePayload(ProjectPayload(), projectID: project.id)
+                let session = ProjectSession(
+                    project: project,
+                    payload: ProjectPayload(),
+                    store: files
+                )
+                session.updateManuscript("落盘标记：等写盘结束")
+                await session.saveNowAndWait()
+                let reloaded = try FileStore(root: root).loadVerifiedFullPayload(project.id)
+                try expect(
+                    reloaded.manuscript == "落盘标记：等写盘结束",
+                    "saveNowAndWait 返回后磁盘还是旧内容：\(reloaded.manuscript)"
+                )
+                return "saveNowAndWait 后读盘一致"
+            }
         }
 
     }
