@@ -65,7 +65,7 @@ extension NarrativeSyncPipeline {
     private func deduplicateNewlyCreatedEntities(
         candidateIDs: [String]
     ) async -> Int {
-        let uniqueCandidateIDs = NarrativeTextUtilities.deduplicatedNonEmptyStrings(candidateIDs)
+        let uniqueCandidateIDs = NarrativeText.deduplicatedNonEmptyStrings(candidateIDs)
         guard !uniqueCandidateIDs.isEmpty else { return 0 }
         let candidateIDSet = Set(uniqueCandidateIDs)
         var removedCount = 0
@@ -97,6 +97,7 @@ extension NarrativeSyncPipeline {
                 )
             } catch {
                 if error.isLLMCancellation { break }
+                Self.logFailure(error, mode: .fullRescan, stage: "实体去重", projectID: projectID)
                 continue
             }
             guard let suggestions = EntityResolver.parseDedupeResponse(
@@ -156,6 +157,7 @@ extension NarrativeSyncPipeline {
 
         onProgress?(progress)
 
+        let targetsByID = Dictionary(uniqueKeysWithValues: targets.map { ($0.id, $0) })
         let payload = EntityExtractor.buildConsolidationPayload(
             pages: targets,
             factsByEntity: factsByEntity
@@ -167,12 +169,15 @@ extension NarrativeSyncPipeline {
                 temperature: NarrativeConfig.Sync.dedupeTemperature
             )
         } catch {
+            if !error.isLLMCancellation {
+                Self.logFailure(error, mode: .fullRescan, stage: "整理档案", projectID: projectID)
+            }
             return
         }
         var latestWorkspace = session.narrative.ensureState()
         let headID = latestWorkspace.storyGraph.headNodeID
         guard !Task.isCancelled,
-              let consolidationDelta = try? EntityExtractor.parseConsolidationResult(
+              var consolidationDelta = try? EntityExtractor.parseConsolidationResult(
                   from: raw,
                   targetPages: targets,
                   factsByEntity: factsByEntity,
@@ -182,6 +187,16 @@ extension NarrativeSyncPipeline {
               !consolidationDelta.isEmpty else {
             return
         }
+
+        consolidationDelta.entityPageReplacements = consolidationDelta.entityPageReplacements.filter { replacement in
+            guard let before = targetsByID[replacement.id],
+                  let current = latestWorkspace.entityPages[replacement.id],
+                  !current.isLocked else {
+                return false
+            }
+            return current == before
+        }
+        guard !consolidationDelta.isEmpty else { return }
 
         if (try? latestWorkspace.amendHeadLedger(consolidationDelta)) != nil {
             session.narrative.noteUpdated(latestWorkspace)

@@ -1,5 +1,5 @@
+import Foundation
 import SwiftUI
-import UIKit
 
 /// 已读入内存、等待确认覆盖的正文文件。
 struct PendingBodyImport: Identifiable, Hashable {
@@ -65,4 +65,3 @@ struct BodyImportConfirmPage: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 }
-

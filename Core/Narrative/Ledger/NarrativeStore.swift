@@ -32,10 +32,6 @@ struct NarrativeStore {
         ProjectPersistenceRuntime.advanceWriteToken(for: projectID)
     }
 
-    static func withProjectLock<T>(for projectID: String, _ body: () throws -> T) rethrows -> T {
-        try body()
-    }
-
     enum LoadState {
         case missing
         case keyUnavailable
@@ -135,23 +131,23 @@ struct NarrativeStore {
     }
 
     func loadStyleLint(projectID: String) -> StyleLintReport? {
-        Self.withProjectLock(for: projectID) {
-            readDecoded(styleLintURL(projectID), decoder: Self.makeDecoder())
-        }
+        readDecoded(styleLintURL(projectID), decoder: Self.makeDecoder())
     }
 
-    func saveStyleLint(_ report: StyleLintReport?, projectID: String) {
-        Self.withProjectLock(for: projectID) {
-            let url = styleLintURL(projectID)
-            guard let report else {
-                try? FileManager.default.removeItem(at: url)
-                return
-            }
-            let dir = narrativeDirectory(projectID)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            if let data = try? Self.makeEncoder().encode(report) {
-                try? fileStore.writeEncrypted(data, to: url)
-            }
+    func saveStyleLint(_ report: StyleLintReport?, projectID: String, expectedWriteToken: UInt64? = nil) {
+        if let expectedWriteToken,
+           Self.currentWriteToken(for: projectID) != expectedWriteToken {
+            return
+        }
+        let url = styleLintURL(projectID)
+        guard let report else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        let dir = narrativeDirectory(projectID)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if let data = try? Self.makeEncoder().encode(report) {
+            try? fileStore.writeEncrypted(data, to: url)
         }
     }
 
@@ -189,26 +185,22 @@ struct NarrativeStore {
 
     /// 清除指定书目的叙事状态磁盘目录并递增写令牌，防止旧后台写入回流。
     func resetWorkspace(projectID: String) throws {
-        try Self.withProjectLock(for: projectID) {
-            Self.advanceWriteToken(for: projectID)
-            let dir = narrativeDirectory(projectID)
-            guard FileManager.default.fileExists(atPath: dir.path) else { return }
-            do {
-                try FileManager.default.removeItem(at: dir)
-            } catch {
-                Self.logger.error(
-                    "重置叙事目录失败 projectID=\(projectID, privacy: .private): \(error.localizedDescription, privacy: .private)"
-                )
-                throw error
-            }
+        Self.advanceWriteToken(for: projectID)
+        let dir = narrativeDirectory(projectID)
+        guard FileManager.default.fileExists(atPath: dir.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: dir)
+        } catch {
+            Self.logger.error(
+                "重置叙事目录失败 projectID=\(projectID, privacy: .private): \(error.localizedDescription, privacy: .private)"
+            )
+            throw error
         }
     }
 
     /// 加载叙事状态：读取剧情时间线与分片持久化文件；核心结构损坏返回 `.corrupted`。
     func loadWorkspaceState(projectID: String) -> LoadState {
-        Self.withProjectLock(for: projectID) {
-            loadWorkspaceStateUnlocked(projectID: projectID)
-        }
+        loadWorkspaceStateUnlocked(projectID: projectID)
     }
 
     private func loadWorkspaceStateUnlocked(projectID: String) -> LoadState {
@@ -350,55 +342,10 @@ struct NarrativeStore {
     }
 
     func loadEntityPage(id: String, projectID: String) -> EntityPage? {
-        Self.withProjectLock(for: projectID) {
-            readDecoded(
-                entityFileURL(entityID: id, projectID: projectID),
-                decoder: Self.makeDecoder()
-            )
-        }
-    }
-
-    func deleteEntityPage(id: String, projectID: String) throws {
-        try Self.withProjectLock(for: projectID) {
-            let decoder = Self.makeDecoder()
-            let encoder = Self.makeEncoder()
-            let manifestFileURL = manifestURL(projectID)
-            switch fileStore.readEncryptedResult(manifestFileURL) {
-            case .loaded(let data):
-                let decoded: Manifest?
-                do {
-                    decoded = try decoder.decode(Manifest.self, from: data)
-                } catch {
-                    Self.logger.error(
-                        "删除实体时解码 manifest 失败 projectID=\(projectID, privacy: .private): \(error.localizedDescription, privacy: .private)"
-                    )
-                    decoded = nil
-                }
-                if var manifest = decoded, manifest.entityIDs.contains(id) {
-                    manifest.entityIDs.removeAll { $0 == id }
-                    try fileStore.writeEncrypted(
-                        try encoder.encode(manifest),
-                        to: manifestFileURL
-                    )
-                }
-            case .keyUnavailable:
-                Self.logger.error(
-                    "删除实体时读取 manifest 失败：密钥不可用 projectID=\(projectID, privacy: .private)"
-                )
-                return
-            case .unreadable:
-                Self.logger.error(
-                    "删除实体时读取 manifest 失败：密文损坏或不可读 projectID=\(projectID, privacy: .private)"
-                )
-                return
-            case .missing:
-                break
-            }
-            let url = entityFileURL(entityID: id, projectID: projectID)
-            if FileManager.default.fileExists(atPath: url.path) {
-                try FileManager.default.removeItem(at: url)
-            }
-        }
+        readDecoded(
+            entityFileURL(entityID: id, projectID: projectID),
+            decoder: Self.makeDecoder()
+        )
     }
 
     private func readDecodedState<T: Decodable>(

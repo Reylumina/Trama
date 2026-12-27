@@ -669,17 +669,338 @@ struct CoreNarrativeKitTests {
     }
 
     @Test func narrativeTextUtilitiesDeduplicationAndTrimming() {
-        let merged = NarrativeTextUtilities.appendUniqueSentences(
+        let merged = NarrativeText.appendUniqueSentences(
             "林渊站在旧钟楼下。雨水打湿了风衣。",
             "雨水打湿了风衣！他握紧铜钥匙。",
             separator: ""
         )
         #expect(merged == "林渊站在旧钟楼下。雨水打湿了风衣。\n他握紧铜钥匙。")
 
-        let trimmed = NarrativeTextUtilities.trimToSentenceBoundary(
+        let trimmed = NarrativeText.trimToSentenceBoundary(
             "林渊站在旧钟楼下。雨水打湿了风衣。他握紧铜钥匙。",
             maxLength: 18
         )
         #expect(trimmed == "林渊站在旧钟楼下。雨水打湿了风衣。")
+    }
+
+    @Test func anchorIndexAdjustForEditWindowedAndUniqueIDs() {
+        let entity = EntityPage(id: "e_lin", kind: .character, name: "林渊")
+        let prefix = String(repeating: "甲", count: 100)
+        let suffix = String(repeating: "乙", count: 100)
+        let baseText = "林渊初遇。" + prefix + "林渊转身。" + suffix + "林渊离开。"
+        let initial = AnchorExtractor.extract(from: baseText, knownEntities: [entity], pageIndex: 0, baseUTF16Offset: 0)
+        var index = AnchorIndex(version: 1, anchors: initial, indexedUTF16Length: (baseText as NSString).length)
+        #expect(index.anchors.count >= 3)
+
+        // 传入空 updatedText（窗口外或纯删除回落）时，编辑前后的远端锚点必须保留且长度按 delta 更新。
+        let beforeLen = index.indexedUTF16Length
+        let beforeCount = index.anchors.count
+        let oldLastID = index.anchors.last!.id
+        index.adjustForEdit(
+            range: NSRange(location: 105, length: 4),
+            replacementUTF16Length: 10,
+            updatedText: "",
+            knownEntities: [entity]
+        )
+        #expect(index.indexedUTF16Length == beforeLen + 6)
+        #expect(index.anchors.count == beforeCount - 1)
+        let shifted = index.anchors.last!
+        #expect(shifted.id != oldLastID)
+        #expect(shifted.id.contains("_\(shifted.span.utf16Start)_"))
+
+        // 窗口模式传入 baseUTF16Offset > 0 时，远端锚点保留且新锚点按全局偏移写入。
+        let windowEdit = "乙林渊回头。"
+        let windowBase = 105
+        index.adjustForEdit(
+            range: NSRange(location: windowBase, length: 0),
+            replacementUTF16Length: (windowEdit as NSString).length,
+            updatedText: windowEdit,
+            knownEntities: [entity],
+            baseUTF16Offset: windowBase
+        )
+        #expect(index.anchors.contains { $0.span.utf16Start == 0 && $0.surfaceText == "林渊" })
+        #expect(index.anchors.contains { $0.span.utf16Start == windowBase + 1 && $0.surfaceText == "林渊" })
+    }
+
+    @Test("POVBlindSpotFilter 屏蔽跨实体事实与他人秘密认知")
+    func povBlindSpotIsolation() {
+        let other = EntityPage(id: "c_other", kind: .character, name: "周策")
+        let blindSpot = EpistemicBelief(
+            id: "b1",
+            characterID: "c_pov",
+            topic: "玉佩秘辛",
+            believedTruth: "以为只是普通配饰",
+            knowsSecret: false,
+            updatedAtNodeID: "root"
+        )
+        let otherFalseBelief = EpistemicBelief(
+            id: "b2",
+            characterID: "c_other",
+            topic: "玉佩秘辛",
+            believedTruth: "以为藏在北城",
+            knowsSecret: false,
+            updatedAtNodeID: "root"
+        )
+        let crossEntityFact = WorldFactEvent(
+            id: "f1",
+            entityID: "c_other",
+            attribute: "随身物",
+            value: "藏有玉佩秘辛的手札",
+            nodeID: "root"
+        )
+        let filter = POVBlindSpotFilter(povCharacterID: "c_pov", blindSpots: [blindSpot])
+        #expect(filter.masks(fact: crossEntityFact, page: other))
+        #expect(!filter.isBeliefVisible(otherFalseBelief, pageID: "c_other"))
+        #expect(filter.isBeliefVisible(blindSpot, pageID: "c_pov"))
+    }
+
+    @Test("实体删除级联清理伏笔关联、冲突告警与锚点引用")
+    func entityDeletionCleansThreadsWarningsAndAnchors() throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let alice = EntityPage(id: "c_alice", kind: .character, name: "林昭", updatedAt: t0)
+        let bob = EntityPage(id: "c_bob", kind: .character, name: "沈舟", updatedAt: t0)
+        let thread = ProspectiveThreadEvent(
+            threadID: "th_letter",
+            kind: .plant,
+            goal: "转交密信",
+            relatedEntityIDs: ["c_alice", "c_bob"],
+            nodeID: "root",
+            createdAt: t0
+        )
+        var workspace = NarrativeState(
+            storyGraph: StoryGraph.makeInitial(
+                rootID: "root",
+                initialDelta: PlotNodeDelta(
+                    entityPageUpserts: [alice, bob],
+                    threadEvents: [thread]
+                ),
+                now: t0
+            ),
+            anchorIndex: AnchorIndex(
+                version: 1,
+                anchors: [
+                    MechanicalAnchor(
+                        kind: .entityMention,
+                        surfaceText: "林昭",
+                        canonicalEntityID: "c_alice",
+                        span: TextSpanAnchor.make(utf16Start: 0, utf16Length: 2, quote: "林昭")
+                    )
+                ]
+            )
+        )
+        try workspace.synchronizeMaterializedHead()
+        workspace.conflictWarnings.append(
+            StateConflictWarning(
+                entityID: "c_alice",
+                attribute: "location",
+                existingEventID: "f1",
+                existingAuthority: .canonProseQuote,
+                existingValue: "北门",
+                rejectedEventID: "f2",
+                rejectedAuthority: .inferredByAI,
+                rejectedValue: "南门",
+                nodeID: "root",
+                message: "冲突"
+            )
+        )
+
+        let deleted = workspace.deleteEntityPage(id: "c_alice")
+        #expect(deleted)
+        #expect(workspace.entityPages["c_alice"] == nil)
+        #expect(workspace.threads["th_letter"]?.relatedEntityIDs == ["c_bob"])
+        #expect(workspace.conflictWarnings.isEmpty)
+        #expect(workspace.anchorIndex.anchors.first?.canonicalEntityID == nil)
+    }
+
+    @Test("实体合并过滤泛称别名且重放/实时归约迁移 POV 与锚点")
+    func entityMergeSanitizesAliasesAndMigratesPOV() throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_100)
+        let source = EntityPage(
+            id: "c_old",
+            kind: .character,
+            name: "黑袍人",
+            aliases: ["神秘人"],
+            updatedAt: t0
+        )
+        let target = EntityPage(
+            id: "c_new",
+            kind: .character,
+            name: "沈青",
+            aliases: ["阿青"],
+            updatedAt: t0
+        )
+        let merge = EntityMergeDirective(
+            sourceID: "c_old",
+            targetID: "c_new",
+            canonicalName: "沈青",
+            extraAliases: ["师父", "黑衣人", "青先生"],
+            mergedAt: t0.addingTimeInterval(10)
+        )
+
+        var graph = StoryGraph.makeInitial(
+            rootID: "root",
+            initialDelta: PlotNodeDelta(entityPageUpserts: [source, target]),
+            now: t0
+        )
+        try graph.appendNode(PlotNode(
+            id: "n_merge",
+            parentID: "root",
+            summary: "确认身份",
+            delta: PlotNodeDelta(entityMerges: [merge]),
+            createdAt: t0.addingTimeInterval(10)
+        ))
+
+        var workspace = NarrativeState(
+            storyGraph: graph,
+            anchorIndex: AnchorIndex(
+                version: 1,
+                anchors: [
+                    MechanicalAnchor(
+                        kind: .entityMention,
+                        surfaceText: "黑袍人",
+                        canonicalEntityID: "c_old",
+                        span: TextSpanAnchor.make(utf16Start: 0, utf16Length: 3, quote: "黑袍人")
+                    )
+                ]
+            ),
+            activePOVCharacterID: "c_old"
+        )
+        workspace.realignLedgersToHead()
+
+        #expect(workspace.activePOVCharacterID == "c_new")
+        #expect(workspace.anchorIndex.anchors.first?.canonicalEntityID == "c_new")
+        let mergedAliases = workspace.entityPages["c_new"]?.aliases ?? []
+        #expect(mergedAliases.contains("青先生"))
+        #expect(!mergedAliases.contains("师父"))
+        #expect(!mergedAliases.contains("黑衣人"))
+    }
+
+    @Test("自动增量 upsert 保留已有未锁定实体的 enabled 与 kind")
+    func upsertPreservesEnabledAndKind() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_200)
+        let existing = EntityPage(
+            id: "loc_gate",
+            kind: .location,
+            name: "北门",
+            summary: "旧城北门",
+            enabled: false,
+            isLocked: false,
+            updatedAt: t0
+        )
+        var snapshot = NarrativeSnapshot(
+            atNodeID: "root",
+            pathNodeIDs: ["root"],
+            entityPages: [existing.id: existing]
+        )
+        StateReducer.apply(
+            delta: PlotNodeDelta(entityPageUpserts: [
+                EntityPage(
+                    id: "loc_gate",
+                    kind: .artifact,
+                    name: "北门",
+                    summary: "新摘要",
+                    enabled: true,
+                    updatedAt: t0.addingTimeInterval(5)
+                )
+            ]),
+            nodeID: "n1",
+            to: &snapshot
+        )
+        #expect(snapshot.entityPages["loc_gate"]?.kind == .location)
+        #expect(snapshot.entityPages["loc_gate"]?.enabled == false)
+        #expect(snapshot.entityPages["loc_gate"]?.summary == "新摘要")
+    }
+
+    @Test("FactAttribute 不误改对字开头的普通属性并保留合法关系前缀")
+    func factAttributeChineseRelationPrefix() {
+        #expect(FactAttribute.canonical("对手实力") == "对手实力")
+        #expect(FactAttribute.canonical("对应法则") == "对应法则")
+        #expect(FactAttribute.canonical("对外态度") == "对外态度")
+        #expect(FactAttribute.canonical("对林昭的态度") == "relation:林昭")
+        #expect(FactAttribute.canonical("对林昭的看法") == "relation:林昭")
+        #expect(FactAttribute.canonical("对林昭关系") == "relation:林昭")
+        #expect(FactAttribute.canonical("对:林昭") == "relation:林昭")
+        #expect(FactAttribute.canonical("与林昭关系") == "relation:林昭")
+    }
+
+    @Test("MemoryAuditor 支持跨页引用校验与事实过载清理")
+    func memoryAuditorCrossPageQuoteAndFactBloatCleanup() throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_300)
+        let hero = EntityPage(id: "c_hero", kind: .character, name: "林昭", updatedAt: t0)
+        let belief = EpistemicBelief(
+            id: "b_cross",
+            characterID: "c_hero",
+            topic: "暗号",
+            believedTruth: "敲三下门",
+            knowsSecret: false,
+            authority: .canonProseQuote,
+            updatedAtNodeID: "root",
+            quoteAnchor: TextSpanAnchor.make(utf16Start: 0, utf16Length: 8, quote: "午夜敲击三下木门"),
+            updatedAt: t0
+        )
+        let excessFacts = (0..<18).map { index in
+            WorldFactEvent(
+                id: "f_\(index)",
+                entityID: "c_hero",
+                attribute: "custom:attr_\(index)",
+                value: "值\(index)",
+                nodeID: "root",
+                authority: index < 2 ? .inferredByAI : .canonProseQuote,
+                createdAt: t0.addingTimeInterval(Double(index))
+            )
+        }
+        var workspace = NarrativeState(
+            storyGraph: StoryGraph.makeInitial(
+                rootID: "root",
+                initialDelta: PlotNodeDelta(
+                    entityPageUpserts: [hero],
+                    factEvents: excessFacts,
+                    epistemicBeliefs: [belief]
+                ),
+                now: t0
+            )
+        )
+        try workspace.synchronizeMaterializedHead()
+
+        let report = try MemoryAuditor.audit(
+            workspace: workspace,
+            manuscriptPages: ["前文至此午夜敲击", "三下木门后无人应答。"],
+            now: t0
+        )
+        #expect(!report.findings.contains { $0.id.hasPrefix("stale_quote_") })
+        let bloatFindings = report.findings.filter { $0.kind == .entityPageBloat }
+        #expect(bloatFindings.count == 1)
+
+        let cleaned = try MemoryAuditor.applyCleanup(findings: bloatFindings, workspace: &workspace, now: t0)
+        #expect(cleaned == 1)
+        let afterReport = try MemoryAuditor.audit(workspace: workspace, manuscriptPages: ["前文至此午夜敲击", "三下木门后无人应答。"], now: t0)
+        #expect(!afterReport.findings.contains { $0.kind == .entityPageBloat })
+    }
+
+    @Test("StyleDistiller 支持嵌套引号统计")
+    func styleDistillerNestedQuotes() {
+        let sample = "“他说「好」后走了”"
+        // 内层关闭「好」后仍处于外层“…”之内，“后走了”计入对白字符（共 10 个可见字符，6 个对白字符）。
+        let ratio = StyleDistiller.dialogueRatio(of: sample)
+        #expect(abs(ratio - 0.6) < 0.01)
+    }
+
+    @Test("CorpusExtractParser 通过 JSONExtract.decode 直接解码对象与数组")
+    func corpusExtractParserDirectDecode() {
+        let wrapped = """
+        说明文字
+        {"entries":[{"title":"雨夜","text":"雨丝斜掠青石板。","category":"景物","tags":["雨","夜"]}]}
+        """
+        let fromObject = CorpusExtractParser.parseEntries(from: wrapped)
+        #expect(fromObject.count == 1)
+        #expect(fromObject[0].title == "雨夜")
+        #expect(fromObject[0].text == "雨丝斜掠青石板。")
+
+        let array = """
+        [{"sentence":"灯火映出檐角。"}]
+        """
+        let fromArray = CorpusExtractParser.parseEntries(from: array)
+        #expect(fromArray.count == 1)
+        #expect(fromArray[0].text == "灯火映出檐角。")
     }
 }

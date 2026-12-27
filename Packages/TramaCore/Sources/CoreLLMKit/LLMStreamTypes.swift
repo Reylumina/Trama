@@ -5,6 +5,7 @@ import Foundation
 public enum LLMStreamEvent: Equatable, Sendable {
     case delta(String)
     case reasoning(String)
+    case reasoningSignature(String)
     case toolCalls([LLMToolCall])
     case finished(reason: String?)
 }
@@ -63,6 +64,16 @@ public enum LLMWireJSON {
     public static func encode<T: Encodable>(_ value: T) -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return (try? encoder.encode(value)) ?? Data()
+        encoder.nonConformingFloatEncodingStrategy = .convertToString(
+            positiveInfinity: "Infinity",
+            negativeInfinity: "-Infinity",
+            nan: "NaN"
+        )
+        do {
+            return try encoder.encode(value)
+        } catch {
+            assertionFailure("LLMWireJSON encode failed: \(error)")
+            return Data("{}".utf8)
+        }
     }
 }

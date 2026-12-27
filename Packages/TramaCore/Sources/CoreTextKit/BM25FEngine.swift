@@ -81,10 +81,11 @@ public enum BM25FEngine {
         public let postings: [String: PostingList]
 
         private let fieldSpecs: [FieldSpec]
-        private let documentFieldLengths: [[Int]]
-        /// 前缀和表（长度为 `documentCount + 1`），用于 O(F) 计算任意 `documentIndexRange` 的字段平均长度。
-        private let prefixFieldTotals: [[Int]]
-        private let prefixFieldNonEmpty: [[Int]]
+        /// 按 `docIndex * fieldCount + fieldIndex` 平铺的各文档字段长度表。
+        private let documentFieldLengths: [Int]
+        /// 平铺前缀和表（长度为 `(documentCount + 1) * fieldCount`），用于 O(F) 计算任意 `documentIndexRange` 的字段平均长度。
+        private let prefixFieldTotals: [Int]
+        private let prefixFieldNonEmpty: [Int]
         private let fieldAverageLengths: [Double]
         private let recencyBiases: [Double]
 
@@ -95,48 +96,51 @@ public enum BM25FEngine {
             let activeSpecs = fieldSpecs.filter { $0.weight > 0 }
             let fieldCount = activeSpecs.count
 
-            var lengthsByDocument: [[Int]] = []
-            lengthsByDocument.reserveCapacity(documents.count)
-            var prefixTotals: [[Int]] = [[Int](repeating: 0, count: fieldCount)]
-            prefixTotals.reserveCapacity(documents.count + 1)
-            var prefixNonEmpty: [[Int]] = [[Int](repeating: 0, count: fieldCount)]
-            prefixNonEmpty.reserveCapacity(documents.count + 1)
+            var flatFieldLengths: [Int] = []
+            flatFieldLengths.reserveCapacity(documents.count * fieldCount)
+            var flatPrefixTotals = [Int](repeating: 0, count: (documents.count + 1) * fieldCount)
+            var flatPrefixNonEmpty = [Int](repeating: 0, count: (documents.count + 1) * fieldCount)
             var fieldTokenTotals = [Int](repeating: 0, count: fieldCount)
             var fieldNonEmptyCounts = [Int](repeating: 0, count: fieldCount)
             var buildingPostings: [String: MutablePostingList] = [:]
 
+            var docScratchFreqs: [String: [Int]] = [:]
+            var docTokens: [String] = []
+            var perTokenCounts: [String: Int] = [:]
+
             for (docIndex, document) in documents.enumerated() {
-                var fieldLengths = [Int](repeating: 0, count: fieldCount)
-                var tokenFrequencies: [String: [Int: Int]] = [:]
+                docScratchFreqs.removeAll(keepingCapacity: true)
+                docTokens.removeAll(keepingCapacity: true)
 
                 for fieldIndex in 0..<fieldCount {
                     let fieldName = activeSpecs[fieldIndex].name
                     let tokens = document.fields[fieldName] ?? []
+                    flatFieldLengths.append(tokens.count)
                     guard !tokens.isEmpty else { continue }
 
-                    fieldLengths[fieldIndex] = tokens.count
                     fieldTokenTotals[fieldIndex] += tokens.count
                     fieldNonEmptyCounts[fieldIndex] += 1
 
-                    var perTokenCounts: [String: Int] = [:]
+                    perTokenCounts.removeAll(keepingCapacity: true)
                     for raw in tokens {
                         perTokenCounts[raw.lowercased(), default: 0] += 1
                     }
                     for (token, count) in perTokenCounts {
-                        var perField = tokenFrequencies[token] ?? [:]
-                        perField[fieldIndex] = count
-                        tokenFrequencies[token] = perField
+                        if docScratchFreqs[token] == nil {
+                            docScratchFreqs[token] = [Int](repeating: 0, count: fieldCount)
+                            docTokens.append(token)
+                        }
+                        docScratchFreqs[token]?[fieldIndex] = count
                     }
                 }
-                lengthsByDocument.append(fieldLengths)
-                prefixTotals.append(fieldTokenTotals)
-                prefixNonEmpty.append(fieldNonEmptyCounts)
+                let nextPrefixBase = (docIndex + 1) * fieldCount
+                for fieldIndex in 0..<fieldCount {
+                    flatPrefixTotals[nextPrefixBase + fieldIndex] = fieldTokenTotals[fieldIndex]
+                    flatPrefixNonEmpty[nextPrefixBase + fieldIndex] = fieldNonEmptyCounts[fieldIndex]
+                }
 
-                for (token, perField) in tokenFrequencies {
-                    var frequencies = [Int](repeating: 0, count: fieldCount)
-                    for (fieldIndex, count) in perField {
-                        frequencies[fieldIndex] = count
-                    }
+                for token in docTokens {
+                    guard let frequencies = docScratchFreqs[token] else { continue }
                     var postingList = buildingPostings[token] ?? MutablePostingList()
                     postingList.documentIndices.append(docIndex)
                     postingList.fieldFrequencies.append(contentsOf: frequencies)
@@ -168,9 +172,9 @@ public enum BM25FEngine {
                     fieldCount: fieldCount
                 )
             }
-            self.documentFieldLengths = lengthsByDocument
-            self.prefixFieldTotals = prefixTotals
-            self.prefixFieldNonEmpty = prefixNonEmpty
+            self.documentFieldLengths = flatFieldLengths
+            self.prefixFieldTotals = flatPrefixTotals
+            self.prefixFieldNonEmpty = flatPrefixNonEmpty
             self.fieldAverageLengths = averageLengths
             self.recencyBiases = documents.map(\.recencyBias)
         }
@@ -201,13 +205,11 @@ public enum BM25FEngine {
             let scopeDocumentCount = scope.count
             let averages: [Double]
             if isScoped {
-                let lowTotals = prefixFieldTotals[scope.lowerBound]
-                let highTotals = prefixFieldTotals[scope.upperBound]
-                let lowNonEmpty = prefixFieldNonEmpty[scope.lowerBound]
-                let highNonEmpty = prefixFieldNonEmpty[scope.upperBound]
+                let lowBase = scope.lowerBound * fieldCount
+                let highBase = scope.upperBound * fieldCount
                 averages = (0..<fieldCount).map { fieldIndex in
-                    let total = highTotals[fieldIndex] - lowTotals[fieldIndex]
-                    let nonEmpty = highNonEmpty[fieldIndex] - lowNonEmpty[fieldIndex]
+                    let total = prefixFieldTotals[highBase + fieldIndex] - prefixFieldTotals[lowBase + fieldIndex]
+                    let nonEmpty = prefixFieldNonEmpty[highBase + fieldIndex] - prefixFieldNonEmpty[lowBase + fieldIndex]
                     return max(1.0, Double(total) / Double(max(1, nonEmpty)))
                 }
             } else {
@@ -242,7 +244,7 @@ public enum BM25FEngine {
 
                 for offset in startOffset..<endOffset {
                     let docIndex = documentIndices[offset]
-                    let docFieldLengths = documentFieldLengths[docIndex]
+                    let lengthBase = docIndex * fieldCount
                     let base = offset * fieldCount
                     var pseudoTF = 0.0
                     for fieldIndex in 0..<fieldCount {
@@ -251,7 +253,7 @@ public enum BM25FEngine {
                         let spec = fieldSpecs[fieldIndex]
                         pseudoTF += BM25FEngine.weightedNormalizedTF(
                             rawFreq: rawFreq,
-                            fieldLength: docFieldLengths[fieldIndex],
+                            fieldLength: documentFieldLengths[lengthBase + fieldIndex],
                             avgLength: averages[fieldIndex],
                             spec: spec
                         )
@@ -349,7 +351,8 @@ public enum BM25FEngine {
     }
 
     private static func bm25IDF(docCount: Double, df: Double) -> Double {
-        log((docCount - df + 0.5) / (df + 0.5) + 1.0)
+        let clampedDF = min(max(0.0, df), max(0.0, docCount))
+        return log((docCount - clampedDF + 0.5) / (clampedDF + 0.5) + 1.0)
     }
 
     private static func weightedNormalizedTF(
@@ -390,12 +393,14 @@ public enum BM25FEngine {
         guard stats.documentCount > 0, !queryTerms.isEmpty else { return nil }
         let activeSpecs = fieldSpecs.filter { $0.weight > 0 }
         guard !activeSpecs.isEmpty else { return nil }
+        let uniqueQuery = deduplicateQueryTerms(queryTerms)
+        guard !uniqueQuery.isEmpty else { return nil }
 
         let safeK1 = max(0.0, k1)
         let docCount = Double(stats.documentCount)
         var score = 0.0
 
-        for q in queryTerms where q.weight > 0 {
+        for q in uniqueQuery where q.weight > 0 {
             let df = Double(stats.documentFrequencies[q.token, default: 0])
             guard df > 0 else { continue }
 

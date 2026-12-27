@@ -253,11 +253,10 @@ extension SelfCheck {
             throw Failure(message: "payload 为 null 时仍然导入成功")
         }
 
-        // 存档不含 providers 时，导入后必须保留本机供应方与外观偏好
+        // 存档含或不含 providers 时，导入后必须保留本机供应方 ID（保护 Keychain 索引）与外观偏好
         check("archive.fullRestoreKeepsLocalSettings") {
-            var local = AppSettings(
-                providers: [ProviderSetting(kind: .deepseek)]
-            )
+            let localProvider = ProviderSetting(id: "local-ds", kind: .deepseek)
+            var local = AppSettings(providers: [localProvider])
             local.theme = .dark
             local.lightPaperTheme = .ochreGazette
             local.bodyFontSize = 22
@@ -269,6 +268,18 @@ extension SelfCheck {
             try expect(
                 merged.providers.map(\.id) == local.providers.map(\.id),
                 "导入后供应方 id 变了，Keychain 里的 Key 会失联"
+            )
+            var importedWithForeign = imported
+            importedWithForeign.providers = [ProviderSetting(id: "backup-other", kind: .openRouter)]
+            importedWithForeign.activeProviderID = "backup-other"
+            let mergedForeign = Archive.mergeSettings(importedWithForeign, into: local)
+            try expect(
+                mergedForeign.providers.map(\.id) == ["local-ds"],
+                "存档含非空 providers 时覆盖了本机供应方 id"
+            )
+            try expect(
+                mergedForeign.activeProviderID == "local-ds",
+                "合并后 activeProviderID 未保持在本机供应方集合内"
             )
             try expect(merged.theme == .dark, "主题被存档默认值覆盖")
             try expect(merged.lightPaperTheme == .ochreGazette, "纸感主题被存档默认值覆盖")
@@ -516,6 +527,28 @@ extension SelfCheck {
                 try expect(!session.isStreaming, "初始状态不应处于流式中")
                 try expect(!session.streaming.isGenerating, "StreamingRunEngine 初始应为空闲")
                 return "ConversationStore/StreamingRunEngine 所有权 ok"
+            }
+        }
+
+        check("body.surrogatePairBoundaryRewritePreservesText") {
+            try SelfCheckRunner.withTempDirectory("trama-surrogate-boundary") { root in
+                let files = FileStore(root: root)
+                let project = Project(title: "代理对跨页边界")
+                try files.saveProject(project)
+                let prefix = String(repeating: "a", count: FileStore.bodyPageSize - 1)
+                let initial = prefix + "𐐷" + String(repeating: "b", count: 500)
+                let updated = prefix + "X" + String(repeating: "b", count: 500)
+
+                var payload = ProjectPayload()
+                payload.manuscript = ""
+                try files.savePayload(payload, projectID: project.id)
+                _ = try files.saveBody(initial, chapters: [], projectID: project.id, changedFromPage: 0)
+                // 模拟 changedPageIndex 仅从第 1 页开始写入时，saveBody 必须回退重写第 0 页。
+                _ = try files.saveBody(updated, chapters: [], projectID: project.id, changedFromPage: 1)
+
+                let verified = try files.loadVerifiedFullPayload(project.id, as: ProjectPayload.self)
+                try expect(verified.manuscript == updated, "替换页边界代理对后全文不一致")
+                return "代理对页边界改写完整 ok"
             }
         }
 

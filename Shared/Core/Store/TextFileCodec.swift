@@ -109,6 +109,8 @@ enum TextFileCodec {
 
     private static let bomEncodings: [(bom: [UInt8], encoding: String.Encoding)] = [
         ([0xEF, 0xBB, 0xBF], .utf8),
+        ([0xFF, 0xFE, 0x00, 0x00], .utf32LittleEndian),
+        ([0x00, 0x00, 0xFE, 0xFF], .utf32BigEndian),
         ([0xFF, 0xFE], .utf16LittleEndian),
         ([0xFE, 0xFF], .utf16BigEndian),
     ]
@@ -236,12 +238,22 @@ enum TextFileCodec {
         format: BodyExportFormat
     ) async throws -> String {
         let projectID = manuscriptDoc.projectID
-        let loadedText = manuscriptDoc.canReadByPage ? nil : manuscriptDoc.manuscript
+        let snapshot = manuscriptDoc.exportSourceSnapshot()
         return try await Task.detached(priority: .userInitiated) {
             let raw: String
-            if let loadedText {
-                raw = loadedText
-            } else {
+            switch snapshot {
+            case .loaded(let text):
+                raw = text
+            case .window(let startPage, let tailText):
+                var assembled = ""
+                for pageIdx in 0..<startPage {
+                    guard let page = files.loadBodyPage(projectID, index: pageIdx) else {
+                        throw FileStore.BodyLoadError.missingPage(pageIdx)
+                    }
+                    assembled += page
+                }
+                raw = assembled + tailText
+            case .pagedOnDisk:
                 switch files.loadBodyResult(projectID) {
                 case .loaded(let body):
                     raw = body.text

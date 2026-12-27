@@ -13,32 +13,31 @@ struct StreamingTextWindow {
         self.trimStep = max(1, trimStep)
     }
 
-    /// 返回要渲染的切片（`Substring`），以及是否发生窗口重置与是否需要前置省略号。
+    /// 返回要渲染的切片（`Substring`）、切片字符数，以及是否发生窗口重置与是否需要前置省略号。
     mutating func renderedSlice(
         _ fullText: String,
         characterCount: Int? = nil
-    ) -> (slice: Substring, prefixed: Bool, reset: Bool) {
+    ) -> (slice: Substring, sliceCount: Int, prefixed: Bool, reset: Bool) {
         let count = characterCount ?? fullText.count
         if count <= maxCharacters {
             let reset = baseOffset != 0
             baseOffset = 0
-            return (fullText[...], false, reset)
+            return (fullText[...], count, false, reset)
         }
         // 文本被替换成更短内容时，旧 baseOffset 可能已经越过新结尾。
-        if count <= baseOffset {
-            baseOffset = alignedOffset(in: fullText, target: count - maxCharacters)
-            let start = fullText.index(fullText.startIndex, offsetBy: baseOffset)
-            return (fullText[start...], true, true)
+        if count <= baseOffset || baseOffset == 0 || count - baseOffset > maxCharacters + trimStep {
+            let (start, alignedDistanceFromEnd) = alignedTailStart(in: fullText)
+            baseOffset = max(0, count - alignedDistanceFromEnd)
+            return (fullText[start...], alignedDistanceFromEnd, true, true)
         }
 
-        if baseOffset == 0 || count - baseOffset > maxCharacters + trimStep {
-            baseOffset = alignedOffset(in: fullText, target: count - maxCharacters)
-            let start = fullText.index(fullText.startIndex, offsetBy: baseOffset)
-            return (fullText[start...], true, true)
-        }
-
-        let start = fullText.index(fullText.startIndex, offsetBy: baseOffset)
-        return (fullText[start...], true, false)
+        let tailLength = count - baseOffset
+        let start = fullText.index(
+            fullText.endIndex,
+            offsetBy: -tailLength,
+            limitedBy: fullText.startIndex
+        ) ?? fullText.startIndex
+        return (fullText[start...], tailLength, true, false)
     }
 
     /// 返回完整 `String` 的便捷重载。
@@ -55,17 +54,21 @@ struct StreamingTextWindow {
 
     private static let maxAlignmentLookahead = 500
 
-    /// 尽量对齐到段落边界，避免把行内 `**` / `*` 截成单边标记。
-    private func alignedOffset(in text: String, target: Int) -> Int {
-        let clamped = max(0, min(target, text.count))
-        let start = text.index(text.startIndex, offsetBy: clamped)
-        if let newline = text[start...].firstIndex(of: "\n") {
+    /// 从末尾反向定位窗口起点，再向前最多 `maxAlignmentLookahead` 个字符对齐到段落换行处，避免把行内 `**` / `*` 截成单边标记。
+    private func alignedTailStart(in text: String) -> (index: String.Index, distanceFromEnd: Int) {
+        let rawStart = text.index(
+            text.endIndex,
+            offsetBy: -maxCharacters,
+            limitedBy: text.startIndex
+        ) ?? text.startIndex
+        if let newline = text[rawStart...].firstIndex(of: "\n") {
             let next = text.index(after: newline)
-            let offset = text.distance(from: text.startIndex, to: next)
-            if offset - clamped <= Self.maxAlignmentLookahead {
-                return offset
+            let lookahead = text.distance(from: rawStart, to: next)
+            if lookahead <= Self.maxAlignmentLookahead {
+                return (next, max(0, maxCharacters - lookahead))
             }
         }
-        return clamped
+        let dist = rawStart == text.startIndex ? text.distance(from: text.startIndex, to: text.endIndex) : maxCharacters
+        return (rawStart, dist)
     }
 }

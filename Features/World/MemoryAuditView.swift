@@ -15,7 +15,11 @@ struct MemoryAuditView: View {
     @State private var report: MemoryAuditReport?
     @State private var isAuditing = false
     @State private var isFlushingPending = false
+    @State private var isApplyingCleanup = false
+    @State private var auditRunID = 0
     @State private var auditTrigger = 0
+    @State private var pendingSyncTask: Task<Void, Never>?
+    @State private var cleanupTask: Task<Void, Never>?
     @State private var dismissedIDs: Set<String> = []
     @State private var selectedEntityID: String?
     @State private var showingThreads = false
@@ -26,32 +30,29 @@ struct MemoryAuditView: View {
         return session.narrative.state?.pendingSyncNodeIDs.count ?? 0
     }
 
-    private var liveState: NarrativeSnapshot? {
-        _ = session.narrative.revision
-        return session.narrative.state?.currentState()
-    }
-
-    private var visibleFindings: [MemoryFinding] {
-        guard let report else { return [] }
-        return report.findings.filter { !dismissedIDs.contains($0.id) }
-    }
-
-    private var hiddenDismissedCount: Int {
-        guard let report else { return 0 }
-        return report.findings.filter { dismissedIDs.contains($0.id) }.count
-    }
-
-    private var safeCleanableFindings: [MemoryFinding] {
-        guard let state = liveState else { return [] }
-        return visibleFindings.filter {
-            WorldViewSupport.isAutoSafeCleanable($0, in: state)
-        }
-    }
-
     var body: some View {
+        let workspace = session.narrative.state
+        let state = workspace?.currentState()
+        let findings = report?.findings ?? []
+        let visible = findings.filter { !dismissedIDs.contains($0.id) }
+        let hiddenCount = findings.count - visible.count
+        let safeItems = state.map { snapshot in
+            visible.filter { WorldAuditTools.isAutoSafeCleanable($0, in: snapshot) }
+        } ?? []
+        let depthByNodeID = visible.isEmpty ? [:] : (workspace?.storyGraph.nodeDepthByID() ?? [:])
+
         List {
-            actionSection
-            findingsSection
+            actionSection(
+                visibleCount: visible.count,
+                hiddenDismissedCount: hiddenCount,
+                safeItems: safeItems
+            )
+            findingsSection(
+                visible: visible,
+                workspace: workspace,
+                state: state,
+                depthByNodeID: depthByNodeID
+            )
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -59,8 +60,14 @@ struct MemoryAuditView: View {
         .navigationTitle("世界核查")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(session.narrative.revision)-\(auditTrigger)") {
-            dismissedIDs = WorldViewSupport.dismissedAuditFindingIDs(for: session.project.id)
+            dismissedIDs = WorldAuditTools.dismissedAuditFindingIDs(for: session.project.id)
             await runAudit()
+        }
+        .onDisappear {
+            pendingSyncTask?.cancel()
+            pendingSyncTask = nil
+            cleanupTask?.cancel()
+            cleanupTask = nil
         }
         .navigationDestination(item: $selectedEntityID) { id in
             EntityPageDetailView(session: session, entityID: id)
@@ -71,14 +78,17 @@ struct MemoryAuditView: View {
         .narrativeErrorAlert($errorMessage, title: "检查失败")
     }
 
-    private var actionSection: some View {
-        let safeItems = safeCleanableFindings
-        return Section {
+    private func actionSection(
+        visibleCount: Int,
+        hiddenDismissedCount: Int,
+        safeItems: [MemoryFinding]
+    ) -> some View {
+        Section {
             AsyncActionRow(
                 title: "重新核查",
                 busyTitle: "正在核查档案与伏笔…",
                 isBusy: isAuditing,
-                isDisabled: isAuditing || isFlushingPending
+                isDisabled: isAuditing || isFlushingPending || isApplyingCleanup
             ) {
                 auditTrigger &+= 1
             }
@@ -88,13 +98,17 @@ struct MemoryAuditView: View {
                     title: "补抽待更新正文（\(pendingSyncCount) 幕）",
                     busyTitle: "正在补抽待更新正文…",
                     isBusy: isFlushingPending,
-                    isDisabled: isAuditing || isFlushingPending,
+                    isDisabled: isAuditing || isFlushingPending || isApplyingCleanup,
                     action: startPendingSyncFlush
                 )
             }
 
             if report != nil {
-                reportSummaryRows(safeItems: safeItems)
+                reportSummaryRows(
+                    visibleCount: visibleCount,
+                    hiddenDismissedCount: hiddenDismissedCount,
+                    safeItems: safeItems
+                )
             }
         } header: {
             AppSectionHeader(title: "核查与整理")
@@ -102,17 +116,25 @@ struct MemoryAuditView: View {
     }
 
     @ViewBuilder
-    private func reportSummaryRows(safeItems: [MemoryFinding]) -> some View {
-        Text(summaryText)
-            .font(Theme.labelSmall)
-            .foregroundStyle(.secondary)
+    private func reportSummaryRows(
+        visibleCount: Int,
+        hiddenDismissedCount: Int,
+        safeItems: [MemoryFinding]
+    ) -> some View {
+        Text(
+            visibleCount == 0
+                ? "未发现待处理的档案冲突或伏笔问题。"
+                : "待处理 \(visibleCount) 项，可逐条确认或执行安全整理。"
+        )
+        .font(Theme.labelSmall)
+        .foregroundStyle(.secondary)
 
         if !safeItems.isEmpty {
             VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
                 Button("一键安全整理（\(safeItems.count) 项）") {
                     applyCleanup(findings: safeItems, toastMessage: nil)
                 }
-                .disabled(isAuditing)
+                .disabled(isAuditing || isApplyingCleanup)
 
                 Text("仅自动整理过长档案与推进待触发伏笔，不会修改角色认知。")
                     .font(Theme.metadata)
@@ -128,17 +150,13 @@ struct MemoryAuditView: View {
         }
     }
 
-    private var summaryText: String {
-        let visible = visibleFindings
-        if visible.isEmpty {
-            return "未发现待处理的档案冲突或伏笔问题。"
-        }
-        return "待处理 \(visible.count) 项，可逐条确认或执行安全整理。"
-    }
-
-    private var findingsSection: some View {
-        let visible = visibleFindings
-        return Section {
+    private func findingsSection(
+        visible: [MemoryFinding],
+        workspace: NarrativeState?,
+        state: NarrativeSnapshot?,
+        depthByNodeID: [String: Int]
+    ) -> some View {
+        Section {
             if report == nil && isAuditing {
                 AppStatusLine(kind: .progress, text: "正在扫描设定与伏笔…")
             } else if visible.isEmpty {
@@ -147,9 +165,13 @@ struct MemoryAuditView: View {
                     message: "暂无待处理项。"
                 )
             } else {
-                let depthByNodeID = session.narrative.state?.storyGraph.nodeDepthByID() ?? [:]
                 ForEach(visible) { finding in
-                    findingCard(finding, depthByNodeID: depthByNodeID)
+                    findingCard(
+                        finding,
+                        workspace: workspace,
+                        state: state,
+                        depthByNodeID: depthByNodeID
+                    )
                 }
             }
         } header: {
@@ -157,27 +179,31 @@ struct MemoryAuditView: View {
         }
     }
 
-    private func findingCard(_ finding: MemoryFinding, depthByNodeID: [String: Int]) -> some View {
-        let workspace = session.narrative.state
+    private func findingCard(
+        _ finding: MemoryFinding,
+        workspace: NarrativeState?,
+        state: NarrativeSnapshot?,
+        depthByNodeID: [String: Int]
+    ) -> some View {
         let canSync = finding.action == .syncLatestFact
             && workspace.map {
-                WorldViewSupport.canSyncLatestFact(
+                WorldAuditTools.canSyncLatestFact(
                     for: finding,
                     workspace: $0,
                     depthByNodeID: depthByNodeID
                 )
             } == true
         let canCleanBloat = finding.action == .compactEntityPage
-            && liveState.map { WorldViewSupport.isAutoSafeCleanable(finding, in: $0) } == true
+            && state.map { WorldAuditTools.isAutoSafeCleanable(finding, in: $0) } == true
         let canMarkReady = finding.action == .promoteThreadReady
-            && liveState?.threads[finding.targetID]?.state == .pending
+            && state?.threads[finding.targetID]?.state == .pending
 
         return MemoryFindingCardView(
             finding: finding,
             canSyncLatestFact: canSync,
             canCleanEntityBloat: canCleanBloat,
             canMarkThreadReady: canMarkReady,
-            entityDetailID: resolvedEntityID(for: finding),
+            entityDetailID: resolvedEntityID(for: finding, in: state),
             onCleanup: { toast in applyCleanup(findings: [finding], toastMessage: toast) },
             onDismiss: { toast in dismissFinding(finding, toast: toast) },
             onViewEntity: { id in selectedEntityID = id },
@@ -185,12 +211,12 @@ struct MemoryAuditView: View {
         )
     }
 
-    private func resolvedEntityID(for finding: MemoryFinding) -> String? {
+    private func resolvedEntityID(for finding: MemoryFinding, in state: NarrativeSnapshot?) -> String? {
         switch finding.kind {
         case .entityPageBloat:
             return finding.targetID
         case .staleBelief, .ungroundedFact:
-            if let characterID = liveState?.epistemicBeliefs[finding.targetID]?.characterID {
+            if let characterID = state?.epistemicBeliefs[finding.targetID]?.characterID {
                 return characterID
             }
             return SlotKey(rawValue: finding.targetID)?.ownerID
@@ -200,22 +226,34 @@ struct MemoryAuditView: View {
     }
 
     private func runAudit() async {
-        guard !isAuditing else { return }
+        auditRunID &+= 1
+        let runID = auditRunID
         isAuditing = true
-        defer { isAuditing = false }
+        defer {
+            if runID == auditRunID {
+                isAuditing = false
+            }
+        }
         do {
-            report = try await MemoryAuditWorkflow.runOfflineMemoryAuditAsync(
+            let nextReport = try await MemoryAuditWorkflow.runOfflineMemoryAuditAsync(
                 session: session,
                 store: store
             )
+            guard !Task.isCancelled, runID == auditRunID else { return }
+            report = nextReport
         } catch {
-            guard !Task.isCancelled, !error.isLLMCancellation else { return }
+            guard !Task.isCancelled, runID == auditRunID, !error.isLLMCancellation else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     private func startPendingSyncFlush() {
-        Task { await flushPendingSyncs() }
+        guard !isFlushingPending else { return }
+        pendingSyncTask?.cancel()
+        pendingSyncTask = Task { @MainActor in
+            await flushPendingSyncs()
+            pendingSyncTask = nil
+        }
     }
 
     private func flushPendingSyncs() async {
@@ -227,6 +265,7 @@ struct MemoryAuditView: View {
                 session: session,
                 store: store
             )
+            guard !Task.isCancelled else { return }
             store.feedback.showToast(flushed > 0 ? "已补抽 \(flushed) 幕设定增量" : "暂无可补抽内容")
         } catch {
             guard !Task.isCancelled, !error.isLLMCancellation else { return }
@@ -235,31 +274,40 @@ struct MemoryAuditView: View {
     }
 
     private func applyCleanup(findings: [MemoryFinding], toastMessage: String?) {
-        Task { @MainActor in
+        guard !isApplyingCleanup else { return }
+        isApplyingCleanup = true
+        cleanupTask?.cancel()
+        cleanupTask = Task { @MainActor in
+            defer {
+                isApplyingCleanup = false
+                cleanupTask = nil
+            }
             do {
                 let cleaned = try await MemoryAuditWorkflow.applyMemoryCleanup(
                     findings: findings,
                     session: session
                 )
+                guard !Task.isCancelled else { return }
                 if let toastMessage {
                     store.feedback.showToast(cleaned > 0 ? toastMessage : "暂无变更")
                 } else {
                     store.feedback.showToast(cleaned > 0 ? "已安全整理 \(cleaned) 项" : "没有可自动整理的内容")
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 errorMessage = error.localizedDescription
             }
         }
     }
 
     private func dismissFinding(_ finding: MemoryFinding, toast: String) {
-        WorldViewSupport.dismissAuditFinding(finding.id, projectID: session.project.id)
+        WorldAuditTools.dismissAuditFinding(finding.id, projectID: session.project.id)
         dismissedIDs.insert(finding.id)
         store.feedback.showToast(toast)
     }
 
     private func restoreDismissed() {
-        WorldViewSupport.clearDismissedAuditFindings(for: session.project.id)
+        WorldAuditTools.clearDismissedAuditFindings(for: session.project.id)
         dismissedIDs.removeAll()
         store.feedback.toast = "已恢复全部核查项"
     }

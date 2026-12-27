@@ -15,11 +15,13 @@ struct SettingsArchivePage: View {
     @State private var exportToast = ""
     @State private var isExporting = false
     @State private var isImporting = false
+    @State private var isPreparingAnyExport = false
 
     var body: some View {
         Form {
             ProjectArchiveSection(
                 store: store,
+                isPreparingAnyExport: $isPreparingAnyExport,
                 onPickFile: { pickArchive(.project) },
                 onExportReady: { data, filename in
                     presentExport(data: data, filename: filename, toast: "书项目存档已导出")
@@ -27,6 +29,7 @@ struct SettingsArchivePage: View {
             )
             FullArchiveSection(
                 store: store,
+                isPreparingAnyExport: $isPreparingAnyExport,
                 onPickFile: { pickArchive(.full) },
                 onExportReady: { data, filename in
                     presentExport(data: data, filename: filename, toast: "全量存档已导出")

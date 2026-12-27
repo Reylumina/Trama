@@ -24,6 +24,12 @@ case "$HOOK_MODE" in
     uv run python script/prose_check.py --strict .
     exec uv run python script/prose_check.py --strict Muse
     ;;
+  ci-config)
+    echo "[pre-push] 检测到 CI 工作流变更，执行路由自检与双端表述严格检查..."
+    uv run python script/ci_plan.py selftest
+    uv run python script/prose_check.py --strict .
+    exec uv run python script/prose_check.py --strict Muse
+    ;;
 esac
 
 if [ "$CHECK_TRAMA" = "1" ]; then
@@ -40,7 +46,7 @@ fi
 
 case "$HOOK_MODE" in
   core-both)
-    echo "[pre-push] 检测到共享核心或脚本变更，执行双端语法解析、核心单测与非 UI 类型检查..."
+    echo "[pre-push] 检测到共享核心、TramaCore 或脚本变更，执行双端语法解析、核心单测与非 UI 类型检查..."
     uv run python script/wsl_typecheck.py parse .
     uv run python script/wsl_typecheck.py parse Muse
     exec uv run python script/wsl_typecheck.py all
@@ -54,10 +60,6 @@ case "$HOOK_MODE" in
     echo "[pre-push] 检测到 Muse 核心或自检变更，执行 Muse 语法解析、核心单测与非 UI 类型检查..."
     uv run python script/wsl_typecheck.py parse Muse
     exec uv run python script/wsl_typecheck.py muse
-    ;;
-  packages)
-    echo "[pre-push] 检测到 TramaCore 变更，执行核心包单测..."
-    exec uv run python script/wsl_typecheck.py packages
     ;;
   ui-only)
     echo "[pre-push] 仅 UI 层变更，执行受影响端语法解析..."

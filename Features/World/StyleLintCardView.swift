@@ -2,9 +2,7 @@
 
 import CoreTextKit
 import Foundation
-import CoreTextKit
 import SwiftUI
-import CoreTextKit
 import CoreNarrativeKit
 
 struct StyleLintCardView: View {
@@ -14,6 +12,7 @@ struct StyleLintCardView: View {
     @State private var profile: StyleLintProfile = .literary
     @State private var report: StyleLintReport?
     @State private var isRunning = false
+    @State private var lintRunID = 0
     @State private var runTrigger = 0
     @State private var hapticTrigger = 0
     @State private var rewriteTarget: RewriteTarget?
@@ -246,9 +245,14 @@ struct StyleLintCardView: View {
     }
 
     private func runLintOnTail() async {
-        guard !isRunning else { return }
+        lintRunID &+= 1
+        let runID = lintRunID
         isRunning = true
-        defer { isRunning = false }
+        defer {
+            if runID == lintRunID {
+                isRunning = false
+            }
+        }
 
         let context = TailLintContext(
             fileStore: store.fileStore,
@@ -263,7 +267,7 @@ struct StyleLintCardView: View {
 
         let generated = await Self.lintTail(context)
 
-        guard let generated else { return }
+        guard !Task.isCancelled, runID == lintRunID, let generated else { return }
         session.narrative.updateStyleLint(generated)
         report = generated
         hapticTrigger &+= 1

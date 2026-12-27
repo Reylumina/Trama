@@ -31,6 +31,19 @@ DECL_RE = re.compile(
     re.MULTILINE,
 )
 IMPORT_RE = re.compile(r"^\s*import\s+([A-Za-z_][A-Za-z0-9_]*)\b", re.MULTILINE)
+DUP_IMPORT_RE = re.compile(r"^\s*(?:@testable\s+)?import\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+COND_DIRECTIVE_RE = re.compile(r"^\s*#(if|elseif|else|endif)\b")
+CODABLE_STRUCT_RE = re.compile(r"\bstruct\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^{]+)\{")
+CODABLE_CONFORM_RE = re.compile(r"\b(?:Codable|Decodable)\b")
+INIT_FROM_RE = re.compile(r"\binit\s*\(\s*from\s+")
+CODABLE_PROP_RE = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<attrs>(?:@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?\s+)*)"
+    r"(?:(?:public|internal|private|fileprivate)\s+)?var\s+"
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?P<type>[^={]+?)\s*=\s*(?P<val>[^\n{]+)$"
+)
+CODABLE_WRAPPER_RE = re.compile(
+    r"@(?:Default|LenientDefault|Trimmed|LossyArray|DelimitedStringList|Clamp)\b"
+)
 TYPE_REF_RE = re.compile(r"(?<![.\w])([A-Z][A-Za-z0-9_]*)\b")
 VIEW_DECL_RE = re.compile(r":\s*View\s*\{")
 
@@ -239,8 +252,6 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
             "../Shared/Core/Design/WriterTypography.swift",
             "Shared/Features/Reader/ReaderModel.swift",
             "../Shared/Features/Reader/ReaderModel.swift",
-            "Muse/Core/Store/Session/ProjectSession.swift",
-            "Core/Store/Session/ProjectSession.swift",
         }),
     ),
     PatternRule(
@@ -249,8 +260,6 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         label="Task.detached outside allowlisted background I/O sites",
         exclude_files=frozenset({
             "Core/Store/AppStore.swift",
-            "Core/Store/Session/NarrativeCoordinator.swift",
-            "Core/Store/Session/ProjectSession.swift",
             "Shared/Core/Store/ManuscriptDocument.swift",
             "../Shared/Core/Store/ManuscriptDocument.swift",
             "Shared/Core/Store/TextFileCodec.swift",
@@ -269,7 +278,97 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         label="UI references JSONExtract directly",
         source_prefixes=UPPER_UI_PREFIXES,
     ),
+    PatternRule(
+        rule_id="ui-direct-llm-client",
+        regex=re.compile(
+            r"\b(?:OpenAIClient|AnthropicClient|GeminiClient|LLMClient|FileStore)\s*\("
+            r"|\bstore\.makeClient\s*\("
+        ),
+        label="UI view directly instantiates LLMClient/FileStore outside controller/workflow/viewmodel",
+        source_prefixes=("Features/", "Shared/Features/", "../Shared/Features/"),
+        exclude_files=frozenset({
+            "Shared/Features/Settings/ProviderEditorViewModel.swift",
+            "../Shared/Features/Settings/ProviderEditorViewModel.swift",
+            "Shared/Features/Writer/WriterModelSheetViewModel.swift",
+            "../Shared/Features/Writer/WriterModelSheetViewModel.swift",
+            "Shared/Features/Settings/ArchiveImportController.swift",
+            "../Shared/Features/Settings/ArchiveImportController.swift",
+            "Features/Writer/WriterController.swift",
+            "Features/Writer/WriterStreaming.swift",
+            "Features/World/MemoryAuditWorkflow.swift",
+        }),
+    ),
 )
+
+
+def extract_brace_block(text: str, start_brace: int) -> str:
+    depth = 0
+    for i in range(start_brace, len(text)):
+        c = text[i]
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start_brace + 1 : i]
+    return ""
+
+
+def detect_duplicate_imports(masked: str) -> list[str]:
+    """Return duplicate module imports within the same conditional compilation branch."""
+    stack: list[str] = []
+    seen: dict[tuple[str, tuple[str, ...]], int] = {}
+    dups: list[str] = []
+    for lineno, line in enumerate(masked.splitlines(), start=1):
+        cm = COND_DIRECTIVE_RE.match(line)
+        if cm:
+            kw = cm.group(1)
+            if kw == "if":
+                stack.append("if")
+            elif kw in ("elseif", "else") and stack:
+                stack[-1] = kw
+            elif kw == "endif" and stack:
+                stack.pop()
+            continue
+        im = DUP_IMPORT_RE.match(line)
+        if im:
+            mod = im.group(1)
+            key = (mod, tuple(stack))
+            if key in seen:
+                dups.append(f"duplicate import {mod} (lines {seen[key]}, {lineno})")
+            else:
+                seen[key] = lineno
+    return dups
+
+
+def detect_synthesized_codable_defaults(masked: str) -> list[str]:
+    """Flag Codable/Decodable structs lacking init(from:) that declare non-optional
+    stored properties with inline default values and no decoding wrapper."""
+    hits: list[str] = []
+    for m in CODABLE_STRUCT_RE.finditer(masked):
+        name, conform = m.group(1), m.group(2)
+        if not CODABLE_CONFORM_RE.search(conform):
+            continue
+        body = extract_brace_block(masked, m.end() - 1)
+        if INIT_FROM_RE.search(body):
+            continue
+        depth = 0
+        for line in body.splitlines():
+            stripped = line.strip()
+            if depth == 0 and not stripped.startswith(("static ", "private var _")):
+                pm = CODABLE_PROP_RE.match(line)
+                if pm:
+                    attrs = pm.group("attrs")
+                    pname = pm.group("name")
+                    ptype = pm.group("type").strip()
+                    if (
+                        pname != "CodingKeys"
+                        and not CODABLE_WRAPPER_RE.search(attrs)
+                        and not ptype.endswith(("?", "!"))
+                    ):
+                        hits.append(f"struct {name}.{pname}: {ptype} has inline default without init(from:)")
+            depth += line.count("{") - line.count("}")
+    return hits
 
 
 def mask_comments_and_strings(text: str) -> str:
@@ -385,6 +484,27 @@ def analyze(sources: list[SourceFile]) -> tuple[int, list[Finding]]:
                     hard=True,
                 )
             )
+
+        for detail in detect_duplicate_imports(src.masked):
+            findings.append(
+                Finding(
+                    rule="no-duplicate-import",
+                    file=norm_rel,
+                    detail=detail,
+                    hard=True,
+                )
+            )
+
+        if not src.is_selfcheck:
+            for detail in detect_synthesized_codable_defaults(src.masked):
+                findings.append(
+                    Finding(
+                        rule="synthesized-codable-non-optional-default",
+                        file=norm_rel,
+                        detail=detail,
+                        hard=True,
+                    )
+                )
 
         imports = set(IMPORT_RE.findall(src.masked))
         for irule in LAYER_IMPORT_RULES:

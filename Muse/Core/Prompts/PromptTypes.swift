@@ -1,39 +1,6 @@
-// 提示词块模型：分类、块与装配结果。
+// 提示词块模型：装配结果（共享分类与块模型见 Shared/Core/Prompts/PromptPrimitives.swift）。
 
 import Foundation
-
-// MARK: - 块模型
-
-/// 提示词块分类。
-///
-/// 分类决定块落在哪一侧：智能体指令 / 全局预设 / 技能是 system 侧固定提示词；
-/// 对话历史是真正的历史 messages；正文是随请求附带的只读数据块。
-enum PromptCategory: String {
-    case preset = "全局预设"
-    case agentPrompt = "智能体指令"
-    case chatHistory = "对话历史"
-    case authoritativeBody = "正文"
-    case skill = "技能"
-}
-
-struct PromptBlock {
-    var key: String
-    var category: PromptCategory
-    var title: String
-    var body: String
-    var locked: Bool = false
-    /// 正文自带 `# <名称>` 标题，渲染时不再补一行 `# <标题>`。
-    var hasOwnHeading: Bool = false
-
-    /// 块的渲染形态：`# <标题>` 与换行与正文。
-    ///
-    /// 标题行使用 `# ` 前缀，与技能等块正文的 `# <名称>\n<内容>` 保持同一套 Markdown 写法。
-    var rendered: String {
-        if body.isEmpty { return "" }
-        if hasOwnHeading || title.isEmpty { return body }
-        return "# " + title + "\n" + body
-    }
-}
 
 /// 提示词块预览与装配输入。
 struct PromptAssembly {
@@ -61,7 +28,7 @@ struct PromptAssembly {
         var ids: [String] = []
         if !globalPreset.isEmpty { ids.append("preset:global") }
         ids.append(contentsOf: skills.map { "skill:\($0.id)" })
-        if !aiFlavorRules.isEmpty { ids.append("rules:ai-flavor") }
+        if !aiFlavorRules.isEmpty { ids.append("preference:style") }
         if !body.isEmpty { ids.append("body:authoritative") }
         return ids
     }

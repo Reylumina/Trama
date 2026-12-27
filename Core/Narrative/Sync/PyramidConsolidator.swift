@@ -181,6 +181,8 @@ extension PyramidConsolidator {
         guard !Task.isCancelled, let workspace = session.narrative.state else { return }
         let items = rule.pendingItems(in: workspace.pyramid)
         guard !items.isEmpty else { return }
+        let projectID = session.project.id
+        let expectedGeneration = ProjectPersistenceRuntime.currentCommitGeneration(for: projectID)
 
         let summary = await rollupSummary(
             items: items,
@@ -189,7 +191,10 @@ extension PyramidConsolidator {
             context: context
         )
         let cleanSummary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !Task.isCancelled, !cleanSummary.isEmpty, var latest = session.narrative.state else { return }
+        guard !Task.isCancelled,
+              ProjectPersistenceRuntime.isCurrentCommitGeneration(expectedGeneration, for: projectID),
+              !cleanSummary.isEmpty,
+              var latest = session.narrative.state else { return }
         let currentPrefix = Array(latest.pyramid[keyPath: rule.source].prefix(items.count))
         guard currentPrefix == items else { return }
 

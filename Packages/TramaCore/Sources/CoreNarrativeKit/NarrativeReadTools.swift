@@ -298,7 +298,7 @@ public enum NarrativeReadTools {
         }
 
         let allPages = sortedEntityPages(in: state)
-        let normalizedNeedle = NarrativeTextUtilities.normalizeName(needle)
+        let normalizedNeedle = NarrativeText.normalizeName(needle)
         let exactNormalizedHits = exactNameMatches(in: allPages, normalizedNeedle: normalizedNeedle)
         if !exactNormalizedHits.isEmpty {
             var combined = exactNormalizedHits
@@ -350,7 +350,7 @@ public enum NarrativeReadTools {
 
     private static func normalizedNames(of page: EntityPage) -> [String] {
         ([page.name] + page.aliases + page.triggerKeywords)
-            .map(NarrativeTextUtilities.normalizeName)
+            .map(NarrativeText.normalizeName)
     }
 
     private static func exactNameMatches(
@@ -422,14 +422,15 @@ public enum NarrativeReadTools {
     }
 
     private static func renderEntityPage(
-        _ page: EntityPage,
+        _ rawPage: EntityPage,
         section: String?,
         state: NarrativeSnapshot,
         povFilter: POVBlindSpotFilter
     ) -> String {
-        let visibleFacts = povFilter.visibleFacts(for: page, in: state)
-        let visibleBeliefs = povFilter.visibleBeliefs(for: page, in: state)
-        let visibleEvents = state.events(for: page.id)
+        let page = povFilter.redactedPage(for: rawPage)
+        let visibleFacts = povFilter.visibleFacts(for: rawPage, in: state)
+        let visibleBeliefs = povFilter.visibleBeliefs(for: rawPage, in: state)
+        let visibleEvents = state.events(for: rawPage.id)
             .filter { !povFilter.masks(text: $0.formattedSummaryLine) }
         let cleanSection = section?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !cleanSection.isEmpty {
@@ -493,34 +494,22 @@ public enum NarrativeReadTools {
     }
 
     private static func argumentString(_ args: JSONValue?, keys: [String]) -> String {
-        for key in keys {
-            guard let raw = args?[key]?.stringValue else { continue }
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-        }
-        return ""
+        args?.stringArgument(keys: keys) ?? ""
     }
 
     private static func argumentInt(_ args: JSONValue?, keys: [String]) -> Int? {
-        for key in keys {
-            guard let value = args?[key] else { continue }
-            if let intValue = value.intValue { return intValue }
-            if let doubleValue = value.doubleValue { return Int(doubleValue) }
-        }
-        return nil
+        args?.intArgument(keys: keys)
     }
 
     private static func argumentBool(_ args: JSONValue?, key: String) -> Bool? {
-        args?[key]?.boolValue
+        args?.boolArgument(keys: [key])
     }
 
     private static func boundedOutput(_ text: String, maxChars: Int) -> String {
-        guard text.count > maxChars else { return text }
-        let prefixSlice = String(text.prefix(maxChars))
-        if let newlineRange = prefixSlice.range(of: "\n", options: .backwards),
-           prefixSlice.distance(from: prefixSlice.startIndex, to: newlineRange.lowerBound) >= maxChars / 2 {
-            return String(prefixSlice[..<newlineRange.lowerBound]) + "\n…（结果已按整行边界截断）"
-        }
-        return prefixSlice + "\n…（结果已截断）"
+        TextSearch.boundedOutput(
+            text,
+            maxChars: maxChars,
+            lineNotice: "\n…（结果已按整行边界截断）"
+        )
     }
 }

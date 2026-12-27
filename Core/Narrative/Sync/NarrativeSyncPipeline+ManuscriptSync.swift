@@ -203,7 +203,6 @@ extension NarrativeSyncPipeline {
         }
         workspace.realignLedgersToHead()
         workspace.anchorIndex = AnchorIndex()
-        workspace.pyramid = NarrativePyramid()
     }
 
     private func prepareSyncChunks(
@@ -234,10 +233,14 @@ extension NarrativeSyncPipeline {
         targetChunkUTF16: Int,
         onProgress: (@MainActor @Sendable (ManuscriptSyncProgress) -> Void)?
     ) async throws -> ManuscriptSyncResult {
+        _ = ProjectPersistenceRuntime.advanceCommitGeneration(for: projectID)
+        await ProjectPersistenceRuntime.cancelScheduledTask(projectID: projectID)
+
         var workspace = session.narrative.ensureState()
+        var pendingResetWorkspace: NarrativeState?
         if rescanFromStart {
             Self.resetWorkspaceForFullRescan(&workspace)
-            session.narrative.noteUpdated(workspace)
+            pendingResetWorkspace = workspace
         }
 
         let fullUTF16Length = session.manuscriptUTF16Length
@@ -246,7 +249,10 @@ extension NarrativeSyncPipeline {
             targetChunkUTF16: targetChunkUTF16
         )
         guard !chunks.isEmpty else {
-            if workspace.syncedManuscriptUTF16Offset < fullUTF16Length {
+            if var staged = pendingResetWorkspace {
+                staged.syncedManuscriptUTF16Offset = fullUTF16Length
+                session.narrative.noteUpdated(staged)
+            } else if workspace.syncedManuscriptUTF16Offset < fullUTF16Length {
                 workspace.syncedManuscriptUTF16Offset = fullUTF16Length
                 session.narrative.noteUpdated(workspace)
             }
@@ -268,9 +274,11 @@ extension NarrativeSyncPipeline {
                 index: index,
                 totalCount: chunks.count,
                 pageSize: pageSize,
+                stagedWorkspace: pendingResetWorkspace,
                 metrics: &metrics,
                 onProgress: onProgress
             )
+            pendingResetWorkspace = nil
         }
 
         return await finalizeSyncBatch(
@@ -286,6 +294,7 @@ extension NarrativeSyncPipeline {
         index: Int,
         totalCount: Int,
         pageSize: Int,
+        stagedWorkspace: NarrativeState?,
         metrics: inout ChunkSyncMetrics,
         onProgress: (@MainActor @Sendable (ManuscriptSyncProgress) -> Void)?
     ) async throws {
@@ -302,7 +311,12 @@ extension NarrativeSyncPipeline {
                 stageLabel: "提取档案"
             )
         )
-        let stage1 = try await extractEntityStage(chunk: chunk, nodeID: nodeID, pageIndex: pageIndex)
+        let stage1 = try await extractEntityStage(
+            chunk: chunk,
+            nodeID: nodeID,
+            pageIndex: pageIndex,
+            stagedWorkspace: stagedWorkspace
+        )
 
         onProgress?(
             ManuscriptSyncProgress(
@@ -321,11 +335,12 @@ extension NarrativeSyncPipeline {
             nodeID: nodeID,
             pageIndex: pageIndex,
             stage1: stage1,
-            stage2: stage2
+            stage2: stage2,
+            stagedWorkspace: stagedWorkspace
         )
         metrics.newlyCreatedEntityIDs.append(contentsOf: chunkCounts.newEntityIDs)
         metrics.entitiesAdded += chunkCounts.newEntityIDs.count
-        metrics.factsAdded += stage1.result.factEvents.count
+        metrics.factsAdded += chunkCounts.factsAdded
         metrics.eventsUpdated += chunkCounts.eventsUpdated
         metrics.threadsUpdated += chunkCounts.threadsUpdated
         for upsert in stage1.result.upserts where !upsert.id.isEmpty {

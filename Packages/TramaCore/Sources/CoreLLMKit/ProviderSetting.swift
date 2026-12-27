@@ -85,12 +85,24 @@ public enum ProviderBrand: String, Hashable, Sendable {
             return nil
         }
         let host = URL(string: raw)?.host?.lowercased() ?? raw
+        let path = URL(string: raw)?.path.lowercased() ?? raw
         for preset in OpenAICompatiblePreset.allCases where preset != .custom {
-            guard let presetHost = URL(string: preset.defaultBaseURL)?.host?.lowercased(),
-                  host == presetHost || host.hasSuffix("." + presetHost)
-            else { continue }
-            // OpenCode 同一主机下按量付费（Zen）与订阅（Go）路径不同，只有 /go 段归 Go。
-            if preset == .openCodeGo, !raw.contains("/go") { continue }
+            var candidateHosts: [String] = []
+            if let presetHost = URL(string: preset.defaultBaseURL)?.host?.lowercased() {
+                candidateHosts.append(presetHost)
+            }
+            if preset == .zai {
+                candidateHosts.append("z.ai")
+            }
+            let matchedHost = candidateHosts.contains { candidate in
+                host == candidate || host.hasSuffix("." + candidate)
+            }
+            guard matchedHost else { continue }
+            if preset == .openCodeGo {
+                // OpenCode 同一主机下按量付费（Zen）与订阅（Go）路径不同，仅精确 `/go` 路径段归 Go。
+                let hasGoSegment = path.split(separator: "/").contains("go")
+                if !hasGoSegment { continue }
+            }
             return preset
         }
         return nil
@@ -406,8 +418,8 @@ public struct ProviderSetting: Identifiable, Codable, Hashable, Sendable {
     }
 
     /// 规范化后的生效思考档位。
-    public var effectiveThinkingLevel: ThinkingLevel {
-        thinkingCapability.normalize(thinkingLevel)
+    public func effectiveThinkingLevel(cache: ModelThinkingCache) -> ThinkingLevel {
+        thinkingCapability(for: resolvedModel, cache: cache).normalize(thinkingLevel)
     }
 
     public var baseURLForDisplay: String {
@@ -441,9 +453,20 @@ public struct ProviderSetting: Identifiable, Codable, Hashable, Sendable {
     public var wireBaseURL: String {
         switch kind {
         case .deepseek:
-            return effectiveWireProtocol == .anthropicMessages
-                ? "https://api.deepseek.com/anthropic"
-                : "https://api.deepseek.com"
+            let current = baseURLForDisplay
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let chatDefault = "https://api.deepseek.com"
+            let anthropicDefault = "https://api.deepseek.com/anthropic"
+            let isDefault = current.isEmpty
+                || current.caseInsensitiveCompare(chatDefault) == .orderedSame
+                || current.caseInsensitiveCompare(anthropicDefault) == .orderedSame
+            if isDefault {
+                return effectiveWireProtocol == .anthropicMessages
+                    ? anthropicDefault
+                    : chatDefault
+            }
+            return baseURLForDisplay
         case .openAICompatible:
             if let preset = resolvedPreset, preset != .custom, usesPresetDefaults(preset) {
                 return preset.baseURL(for: effectiveWireProtocol)
@@ -471,11 +494,6 @@ public struct ProviderSetting: Identifiable, Codable, Hashable, Sendable {
     }
 
     /// 有效上下文窗口：优先取上游 `/models` 缓存参数，未命中时回退至本地兜底表。
-    public var resolvedContextWindow: Int {
-        resolvedContextWindow(cache: .shared)
-    }
-
-    /// 可注入缓存实例的上下文窗口解析，便于测试隔离。
     public func resolvedContextWindow(cache: ModelThinkingCache) -> Int {
         if let cached = cache.contextWindow(
             providerID: id,

@@ -103,19 +103,28 @@ jobs:
           fi
 
   swift-packages:
-    name: Swift 6 Package Tests (Linux)
+    name: Swift 6 Parse, Tests & Core Typecheck (Linux)
     needs: [plan]
     if: ${{ needs.plan.outputs.run_packages == 'true' }}
     runs-on: ubuntu-latest
     container: swift:noble
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build and test TramaCore
-        run: swift test --package-path Packages/TramaCore -Xswiftc -warnings-as-errors
+      - name: Parse, test TramaCore, and typecheck non-UI Core
+        run: |
+          set -euo pipefail
+          TARGET="${{ needs.plan.outputs.target }}"
+          if [ "$TARGET" = "trama" ] || [ "$TARGET" = "all" ]; then
+            python3 script/wsl_typecheck.py parse .
+          fi
+          if [ "$TARGET" = "muse" ] || [ "$TARGET" = "all" ]; then
+            python3 script/wsl_typecheck.py parse Muse
+          fi
+          python3 script/wsl_typecheck.py "$TARGET"
 
   ios-selfcheck:
     name: Build & SelfCheck (${{ matrix.name }})

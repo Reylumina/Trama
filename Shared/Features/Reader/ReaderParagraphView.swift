@@ -17,8 +17,7 @@ struct ReaderParagraphView: View, Equatable {
     let current: NSRange?
     /// 章节标题所在段落标识：采用放大字号与加粗字重。
     var isHeading: Bool = false
-
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let dynamicTypeSize: DynamicTypeSize
 
     /// 设置里的字号是基数，实际尺寸跟随 Dynamic Type。
     private var scaledFontSize: CGFloat {
@@ -80,5 +79,6 @@ struct ReaderParagraphView: View, Equatable {
             && lhs.highlights == rhs.highlights
             && lhs.current == rhs.current
             && lhs.isHeading == rhs.isHeading
+            && lhs.dynamicTypeSize == rhs.dynamicTypeSize
     }
 }

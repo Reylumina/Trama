@@ -1,5 +1,6 @@
 import CoreContextKit
 import CoreModelKit
+import CoreTextKit
 import Foundation
 
 /// 只读精读工具的本地上下文；索引与读取都限定在续写锚点之前。
@@ -267,7 +268,7 @@ public enum MuseRecallTools {
         if let provided {
             if let anchor = context.continuationAnchor {
                 let clamped = max(0, min(anchor, (context.manuscript as NSString).length))
-                if provided.effectiveUTF16Length <= clamped {
+                if provided.effectiveUTF16Length == clamped {
                     return provided
                 }
             } else {
@@ -287,59 +288,18 @@ public enum MuseRecallTools {
     }
 
     private static func stringArgument(_ args: JSONValue?, keys: [String]) -> String {
-        for key in keys {
-            guard let raw = args?[key]?.stringValue else { continue }
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-        }
-        return ""
+        args?.stringArgument(keys: keys) ?? ""
     }
 
     private static func intArgument(_ args: JSONValue?, keys: [String]) -> Int? {
-        for key in keys {
-            guard let value = args?[key] else { continue }
-            if let intValue = value.intValue { return intValue }
-            if let doubleValue = value.doubleValue,
-               doubleValue.isFinite,
-               doubleValue >= Double(Int.min),
-               doubleValue < Double(Int.max) {
-                return Int(doubleValue)
-            }
-            if let text = value.stringValue,
-               let intValue = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                return intValue
-            }
-        }
-        return nil
+        args?.intArgument(keys: keys)
     }
 
     private static func boolArgument(_ args: JSONValue?, keys: [String]) -> Bool? {
-        for key in keys {
-            guard let value = args?[key] else { continue }
-            if let boolValue = value.boolValue { return boolValue }
-            guard let text = value.stringValue else { continue }
-            switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-            case "true", "1", "yes", "是":
-                return true
-            case "false", "0", "no", "否":
-                return false
-            default:
-                continue
-            }
-        }
-        return nil
+        args?.boolArgument(keys: keys)
     }
 
     static func boundedOutput(_ text: String, maxChars: Int) -> String {
-        guard text.count > maxChars else { return text }
-        let lineNotice = "\n…（结果已按完整行截断）"
-        let hardNotice = "\n…（结果已截断）"
-        let prefix = String(text.prefix(max(0, maxChars - lineNotice.count)))
-        if let lineBreak = prefix.range(of: "\n", options: .backwards),
-           prefix.distance(from: prefix.startIndex, to: lineBreak.lowerBound)
-            >= (maxChars - lineNotice.count) * 7 / 10 {
-            return String(prefix[..<lineBreak.lowerBound]) + lineNotice
-        }
-        return String(text.prefix(max(0, maxChars - hardNotice.count))) + hardNotice
+        TextSearch.boundedOutput(text, maxChars: maxChars)
     }
 }

@@ -66,6 +66,11 @@ struct ReaderDocument {
         return (plainText as NSString).substring(with: block.range)
     }
 
+    /// 后台预取指定偏移附近的分页（当前页与前后相邻页），减少主线程首次渲染解密停顿。
+    func prefetchPages(around offset: Int) async {
+        await pageSource?.prefetchPages(around: offset)
+    }
+
     /// 全文检索：分页文档逐页扫描并维持窗口缓存，避免全量载入内存。
     func searchMatches(query: String) async -> [ReaderMatch] {
         if let pageSource {
@@ -175,6 +180,21 @@ final class ReaderPageSource: @unchecked Sendable {
             await Task.yield()
         }
         return results
+    }
+
+    func prefetchPages(around offset: Int) async {
+        guard pageCount > 0 else { return }
+        let center = pageIndex(for: max(0, offset))
+        let lower = max(0, center - 1)
+        let upper = min(pageCount - 1, center + 1)
+        for index in lower...upper {
+            guard !Task.isCancelled else { return }
+            _ = await loadPageAsync(index)
+        }
+    }
+
+    private nonisolated func loadPageAsync(_ index: Int) async -> String {
+        page(index)
     }
 
     private func searchPage(_ index: Int) -> String {

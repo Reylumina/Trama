@@ -125,14 +125,16 @@ extension WriterPane {
         let previousDraft = composer.text
         let withdrawnText = message.content
         composer.text = withdrawnText
-        session.payload.composerDraft = withdrawnText
+        session.conversation.composerDraft = withdrawnText
+        session.scheduleSave()
         let index = session.conversation.messages.firstIndex { $0.id == message.id }
         let removed = session.conversation.withdraw(from: message.id)
         presentUndoPrompt("已撤销指令") {
             session.conversation.restore(removed, at: index)
             guard composer.text == withdrawnText else { return }
             composer.text = previousDraft
-            session.payload.composerDraft = previousDraft
+            session.conversation.composerDraft = previousDraft
+            session.scheduleSave()
         }
     }
 
@@ -204,6 +206,7 @@ extension WriterPane {
     /// 页面离开时注销所有撤销动作，避免跨项目误触发与悬挂引用。
     func discardUndoActions() {
         for action in undoActions {
+            action.detachFromUndoManager()
             undoManager?.removeAllActions(withTarget: action)
         }
         undoActions.removeAll()
@@ -232,7 +235,7 @@ extension WriterPane {
 
     func dismissKeyboard() {
         composer.dismissRequest += 1
-        KeyboardSupport.dismiss()
+        KeyboardDismissal.dismiss()
     }
 
     // MARK: - 消息动作与多选
@@ -249,7 +252,8 @@ extension WriterPane {
         if let userIndex = messages[..<index].lastIndex(where: { $0.role == .user }) {
             let instruction = messages[userIndex].content
             composer.text = instruction
-            session.payload.composerDraft = instruction
+            session.conversation.composerDraft = instruction
+            session.scheduleSave()
             cutIndex = userIndex
             restoredInstruction = true
         }

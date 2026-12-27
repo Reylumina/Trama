@@ -10,7 +10,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from check_common import iter_project_files
+from check_common import SWIFT_TOKEN_RE, iter_project_files
 
 SKIP_DIRS = {".delta", ".github", "build", "tools", "reverse", ".ryugi"}
 BAD_SPACING = {5, 7, 10, 14}
@@ -26,6 +26,14 @@ FONT_RE = re.compile(r"\.font\(\.system\(size:\s*(\d+(?:\.\d+)?)")
 FRAME_RE = re.compile(r"\.frame\((width|height):\s*(\d+(?:\.\d+)?)")
 COLOR_RE = re.compile(r"Color\((red|hue|white|saturation|brightness):")
 REMOVED_UI_RE = re.compile(r"\b(InlineHint|AutosaveBadge|settingsNote)\b")
+
+
+def mask_comments_and_strings(text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        newlines = "\n" * match.group(0).count("\n")
+        return f'""{newlines}' if match.lastgroup == "string" else newlines
+
+    return SWIFT_TOKEN_RE.sub(_replace, text)
 
 
 @dataclass(frozen=True)
@@ -44,8 +52,12 @@ def scan_file(rel: str, text: str) -> tuple[list[DesignFinding], dict[str, list[
         "TextEditor 与 ScrollView 同文件": [],
     }
 
-    for lineno, line in enumerate(text.splitlines(), start=1):
-        stripped = line.strip()
+    masked = mask_comments_and_strings(text)
+    raw_lines = text.splitlines()
+    masked_lines = masked.splitlines()
+
+    for lineno, (line, raw_line) in enumerate(zip(masked_lines, raw_lines), start=1):
+        stripped = raw_line.strip()
 
         for pattern in SPACING_PATTERNS:
             for match in pattern.finditer(line):
@@ -72,7 +84,7 @@ def scan_file(rel: str, text: str) -> tuple[list[DesignFinding], dict[str, list[
         if frame_match and float(frame_match.group(2)) > 1:
             reviews["写死的 frame"].append(DesignFinding(rel, lineno, "写死的 frame", stripped))
 
-    if "TextEditor" in text and "ScrollView" in text:
+    if "TextEditor" in masked and "ScrollView" in masked:
         reviews["TextEditor 与 ScrollView 同文件"].append(
             DesignFinding(rel, 0, "TextEditor", "需确认不是 TextEditor 套在外层 ScrollView")
         )

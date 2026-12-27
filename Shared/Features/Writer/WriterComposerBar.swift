@@ -149,7 +149,7 @@ struct WriterComposerBar: View {
         }
     }
 
-    /// 草稿仅在收键盘或离开页面时写回 `session.payload`，避免输入期间高频触发 `@Observable` 整页重算。
+    /// 草稿仅在收键盘或离开页面时写回 `session.conversation.composerDraft`，避免输入期间高频触发 `@Observable` 整页重算。
     private func saveDraft() {
         let text = model.text
         guard session.conversation.composerDraft != text else { return }
@@ -194,7 +194,7 @@ struct WriterComposerBar: View {
 
     private func dismissKeyboard() {
         focused = false
-        KeyboardSupport.dismiss()
+        KeyboardDismissal.dismiss()
     }
 }
 

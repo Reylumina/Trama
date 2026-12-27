@@ -150,7 +150,7 @@ enum StoryChoicePlanner {
         let tailSource = session.readManuscriptTail(maxUTF16: 3_000)
         let tail = UTF16Boundary.codePointTail(tailSource, limit: 2_500)
         let enabledUniverses = store.settings.enabledUniverseEntries(
-            for: session.payload.enabledUniverseEntryIDs
+            for: session.enabledUniverseEntryIDs
         )
         let recentUserIntents = session.conversation.messages
             .filter { $0.role == .user }
@@ -390,13 +390,18 @@ enum StoryChoicePlanner {
             sections.append("【在场及关联角色/设定人设】\n" + entityLines.joined(separator: "\n"))
         }
 
-        let ongoingEvents = state.sortedEpisodicEvents().filter { $0.status == .ongoing }.prefix(5)
+        let ongoingEvents = state.sortedEpisodicEvents()
+            .filter { $0.status == .ongoing && !povFilter.masks(text: $0.formattedSummaryLine) }
+            .prefix(5)
         if !ongoingEvents.isEmpty {
             sections.append("【进行中关键事件】\n" + ongoingEvents.map { "- \($0.formattedSummaryLine)" }.joined(separator: "\n"))
         }
 
         let readyOrPendingThreads = state.threads.values
-            .filter { $0.state == .ready || $0.state == .pending }
+            .filter {
+                ($0.state == .ready || $0.state == .pending)
+                    && !povFilter.masks(text: $0.goal + " " + $0.activationCue)
+            }
             .sorted { lhs, rhs in
                 (lhs.state == .ready ? 0 : 1, -lhs.updatedAt.timeIntervalSinceReferenceDate, lhs.id)
                     < (rhs.state == .ready ? 0 : 1, -rhs.updatedAt.timeIntervalSinceReferenceDate, rhs.id)
@@ -410,7 +415,9 @@ enum StoryChoicePlanner {
             sections.append("【可用未决线索（仅在顺理成章时酌情照应）】\n" + lines.joined(separator: "\n"))
         }
 
-        let recentScenes = state.pyramid.recentSceneCards.suffix(4)
+        let recentScenes = state.pyramid.recentSceneCards
+            .filter { !povFilter.masks(text: $0) }
+            .suffix(4)
         if !recentScenes.isEmpty {
             sections.append("【最近场景卡】\n" + recentScenes.map { "- \($0)" }.joined(separator: "\n"))
         }
@@ -499,7 +506,7 @@ enum StoryChoicePlanner {
         let cleanSummary = page.summary.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanSummary.isEmpty {
             parts.append(
-                "\(page.kind.summaryLabel)：\(NarrativeTextUtilities.trimToSentenceBoundary(cleanSummary, maxLength: 140))"
+                "\(page.kind.summaryLabel)：\(NarrativeText.trimToSentenceBoundary(cleanSummary, maxLength: 140))"
             )
         }
         if page.kind == .character {

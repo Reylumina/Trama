@@ -26,10 +26,10 @@ class ScopeName(StrEnum):
 class HookMode(StrEnum):
     SKIP = "skip"
     PROSE_ONLY = "prose-only"
+    CI_CONFIG = "ci-config"
     CORE_BOTH = "core-both"
     CORE_TRAMA = "core-trama"
     CORE_MUSE = "core-muse"
-    PACKAGES = "packages"
     UI_ONLY = "ui-only"
 
 
@@ -49,6 +49,8 @@ class TargetSpec:
 class ChangeSummary:
     trama_swift: bool = False
     muse_swift: bool = False
+    trama_touched: bool = False
+    muse_touched: bool = False
     shared_swift: bool = False
     package_swift: bool = False
     trama_core: bool = False
@@ -64,7 +66,7 @@ class ChangeSummary:
             or self.package_swift
             or self.scripts
             or self.ci_config
-            or (self.trama_swift and self.muse_swift)
+            or (self.trama_touched and self.muse_touched)
         )
 
 
@@ -131,6 +133,7 @@ def git_changed_paths(diff_range: str) -> list[str]:
 
 def classify_paths(paths: list[str]) -> ChangeSummary:
     trama_swift = muse_swift = shared_swift = package_swift = False
+    trama_touched = muse_touched = False
     trama_core = muse_core = scripts = ci_config = has_code = False
 
     for raw in paths:
@@ -149,25 +152,27 @@ def classify_paths(paths: list[str]) -> ChangeSummary:
                 shared_swift = has_code = True
             case ("Muse", *rest):
                 if suffix in {".swift", ".pbxproj", ".plist"}:
-                    has_code = True
+                    muse_touched = has_code = True
                 if suffix == ".swift":
                     muse_swift = True
                     if rest and rest[0] in {"Core", "SelfCheck"}:
                         muse_core = True
             case ("App" | "Core" | "Features" | "SelfCheck" | "Trama.xcodeproj", *_):
-                has_code = True
+                trama_touched = has_code = True
                 if suffix == ".swift":
                     trama_swift = True
                     if parts[0] in {"Core", "SelfCheck"}:
                         trama_core = True
             case ("Info.plist",):
-                has_code = True
+                trama_touched = has_code = True
             case _ if suffix == ".swift":
-                trama_swift = has_code = True
+                trama_swift = trama_touched = has_code = True
 
     return ChangeSummary(
         trama_swift=trama_swift,
         muse_swift=muse_swift,
+        trama_touched=trama_touched,
+        muse_touched=muse_touched,
         shared_swift=shared_swift,
         package_swift=package_swift,
         trama_core=trama_core,
@@ -195,7 +200,7 @@ def resolve_ci_plan(
             run_ios = False
         elif not changed or summary.affects_both:
             target = TargetName.ALL
-        elif summary.muse_swift:
+        elif summary.muse_touched:
             target = TargetName.MUSE
         else:
             target = TargetName.TRAMA
@@ -226,15 +231,13 @@ def resolve_hook_plan(changed: list[str]) -> HookPlan:
     check_muse = shared_or_pkg or summary.muse_swift
 
     if not check_trama and not check_muse:
-        mode = HookMode.PROSE_ONLY
-    elif summary.scripts or (summary.trama_core and summary.muse_core):
+        mode = HookMode.CI_CONFIG if summary.ci_config else HookMode.PROSE_ONLY
+    elif summary.scripts or summary.package_swift or (summary.trama_core and summary.muse_core):
         mode = HookMode.CORE_BOTH
     elif summary.trama_core:
         mode = HookMode.CORE_TRAMA
     elif summary.muse_core:
         mode = HookMode.CORE_MUSE
-    elif summary.package_swift:
-        mode = HookMode.PACKAGES
     else:
         mode = HookMode.UI_ONLY
 
@@ -301,6 +304,19 @@ def cmd_selftest(_: argparse.Namespace) -> int:
     muse = resolve_ci_plan(TargetName.AUTO, ScopeName.FULL, ["Muse/Features/Writer/WriterPane.swift"])
     assert muse.target is TargetName.MUSE and [s.key for s in muse.matrix] == ["muse"]
 
+    muse_proj = resolve_ci_plan(TargetName.AUTO, ScopeName.FULL, ["Muse/Muse.xcodeproj/project.pbxproj"])
+    assert muse_proj.target is TargetName.MUSE and [s.key for s in muse_proj.matrix] == ["muse"]
+
+    muse_plist = resolve_ci_plan(TargetName.AUTO, ScopeName.FULL, ["Muse/Info.plist"])
+    assert muse_plist.target is TargetName.MUSE and [s.key for s in muse_plist.matrix] == ["muse"]
+
+    both_proj = resolve_ci_plan(
+        TargetName.AUTO,
+        ScopeName.FULL,
+        ["Muse/Muse.xcodeproj/project.pbxproj", "Trama.xcodeproj/project.pbxproj"],
+    )
+    assert both_proj.target is TargetName.ALL and [s.key for s in both_proj.matrix] == ["trama", "muse"]
+
     for path in (
         "Shared/Features/Writer/WriterContextMenu.swift",
         "Packages/TramaCore/Sources/CoreLLMKit/AnthropicClient.swift",
@@ -322,7 +338,8 @@ def cmd_selftest(_: argparse.Namespace) -> int:
         (["Core/Store/AppStore.swift"], True, False, HookMode.CORE_TRAMA),
         (["Muse/Core/Store/AppStore.swift"], False, True, HookMode.CORE_MUSE),
         (["Shared/Core/Store/FileStore.swift"], True, True, HookMode.CORE_BOTH),
-        (["Packages/TramaCore/Sources/CoreTextKit/BM25FEngine.swift"], True, True, HookMode.PACKAGES),
+        (["Packages/TramaCore/Sources/CoreTextKit/BM25FEngine.swift"], True, True, HookMode.CORE_BOTH),
+        ([".github/workflows/ci.yml"], False, False, HookMode.CI_CONFIG),
         (["script/ci_plan.py"], True, True, HookMode.CORE_BOTH),
     )
     for paths, exp_trama, exp_muse, exp_mode in hook_cases:

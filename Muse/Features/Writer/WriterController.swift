@@ -8,7 +8,7 @@ import Observation
 
 /// 灵感页单本书的写作准备与预算编排控制器。
 ///
-/// 流式缓冲、节流任务与后台租约已收敛至 `session.streaming: StreamingRunEngine`。
+/// 流式缓冲、节流任务与后台租约由 `session.streaming: StreamingRunEngine` 承担。
 @MainActor
 @Observable
 final class WriterController {
@@ -379,7 +379,11 @@ final class WriterController {
         provider: ProviderSetting,
         excludingMessageID: String? = nil
     ) throws -> MusePromptSnapshot {
-        let plan = try WriterFlowSupport.budget(for: provider, settings: store.settings)
+        let plan = try WriterFlowSupport.budget(
+            for: provider,
+            settings: store.settings,
+            thinkingCache: store.credentials.environment.thinkingCache
+        )
         let streamingEnabled = store.settings.streamByDefault && provider.stream
         let enableToolsOverride: Bool? = streamingEnabled ? nil : false
 
@@ -389,14 +393,14 @@ final class WriterController {
             messages: session.conversation.messages.filter { $0.id != excludingMessageID },
             settings: store.settings,
             projectID: session.project.id,
-            bodyPromptSendWhole: session.payload.bodyPromptSendWhole,
-            bodyPromptTailCodePoints: session.payload.bodyPromptTailCodePoints,
-            continuationAnchor: session.payload.continuationAnchor,
+            bodyPromptSendWhole: session.bodyPromptSendWhole,
+            bodyPromptTailCodePoints: session.bodyPromptTailCodePoints,
+            continuationAnchor: session.continuationAnchor,
             explicitBodyRange: bodyRange,
             inputBudget: plan.effectiveInputBudget,
             enableReadOnlyTools: enableToolsOverride,
             streamingEnabled: streamingEnabled,
-            reFoldBoundary: session.payload.reFoldBoundary,
+            reFoldBoundary: session.reFoldBoundary,
             recallIndexCache: session.recallIndexCache
         )
     }
@@ -409,7 +413,11 @@ final class WriterController {
     ) {
         let plan: PromptBudget
         do {
-            plan = try WriterFlowSupport.budget(for: preparation.provider, settings: store.settings)
+            plan = try WriterFlowSupport.budget(
+                for: preparation.provider,
+                settings: store.settings,
+                thinkingCache: store.credentials.environment.thinkingCache
+            )
         } catch {
             abortPreparation(preparation, session: session, store: store, message: error.localizedDescription)
             return
@@ -450,8 +458,8 @@ final class WriterController {
         if case .regenerate = preparation.action {
             // 保留已有历史折叠边界。
         } else if let newBoundary = prepared.updatedReFoldBoundary,
-                  session.payload.reFoldBoundary != newBoundary {
-            session.payload.reFoldBoundary = newBoundary
+                  session.reFoldBoundary != newBoundary {
+            session.reFoldBoundary = newBoundary
             session.scheduleSave()
         }
         switch preparation.action {

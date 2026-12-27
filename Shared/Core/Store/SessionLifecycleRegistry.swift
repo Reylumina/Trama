@@ -9,12 +9,16 @@ protocol ManagedProjectSession: AnyObject {
     var isStreaming: Bool { get }
     func flushPendingStreamDelta()
     func saveNowAndWait() async
+    func cancelBackgroundWork()
+    func invalidatePendingSaves()
 }
 
 extension ManagedProjectSession {
     var hasPendingAuxSave: Bool { false }
     var isStreaming: Bool { false }
     func flushPendingStreamDelta() {}
+    func cancelBackgroundWork() {}
+    func invalidatePendingSaves() {}
 }
 
 /// 会话生命周期注册表：作为 `activeProjectID` 唯一真相源，集中管理活跃书稿、会话缓存、后台写盘与项目级世界任务。
@@ -70,13 +74,16 @@ final class SessionLifecycleRegistry<Session: ManagedProjectSession> {
             if session.isDirty || session.hasPendingAuxSave {
                 await session.saveNowAndWait()
             }
-            // await 之后重检实例身份、活跃书稿、保留集合与流式状态，避免驱逐竞态。
+            // await 之后重检实例身份、活跃书稿、保留集合、流式与脏状态，避免驱逐竞态或丢弃失败保存。
             guard sessions[id] === session,
                   id != activeProjectID,
                   !keepIDs.contains(id),
-                  !session.isStreaming
+                  !session.isStreaming,
+                  !session.isDirty,
+                  !session.hasPendingAuxSave
             else { continue }
             sessions.removeValue(forKey: id)
+            ProjectPersistenceRuntime.removeRuntime(for: id)
         }
     }
 

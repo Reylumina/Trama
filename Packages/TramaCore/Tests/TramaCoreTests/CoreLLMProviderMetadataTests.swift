@@ -1,4 +1,4 @@
-import CoreLLMKit
+@testable import CoreLLMKit
 import CoreModelKit
 import Foundation
 import Testing
@@ -162,12 +162,15 @@ struct CoreLLMProviderMetadataTests {
         #expect(qwenXHigh["enable_thinking"]?.boolValue == true)
         #expect(qwenXHigh["reasoning_effort"]?.stringValue == "xhigh")
 
+        let (cache, dir) = try Self.makeIsolatedCache()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
         let zaiProvider = ProviderSetting(kind: .openAICompatible, thinkingLevel: .off, preset: .zai)
-        #expect(zaiProvider.effectiveThinkingLevel == .low)
-        #expect(!zaiProvider.thinkingCapability.selectableLevels.contains(.off))
+        #expect(zaiProvider.effectiveThinkingLevel(cache: cache) == .low)
+        #expect(!zaiProvider.thinkingCapability(cache: cache).selectableLevels.contains(.off))
 
         let miniMaxOff = ProviderSetting(kind: .openAICompatible, thinkingLevel: .off, preset: .miniMax)
-        #expect(miniMaxOff.effectiveThinkingLevel == .low)
+        #expect(miniMaxOff.effectiveThinkingLevel(cache: cache) == .low)
         #expect(try body(base, provider: miniMaxOff)["reasoning_effort"]?.stringValue == "low")
 
         let hunyuanOff = try body(base, provider: ProviderSetting(kind: .openAICompatible, thinkingLevel: .off, preset: .hunyuan))
@@ -181,7 +184,7 @@ struct CoreLLMProviderMetadataTests {
             preset: .kimi,
             wireProtocol: .anthropicMessages
         )
-        #expect(!kimiAnthropic.thinkingCapability.isSupported)
+        #expect(!kimiAnthropic.thinkingCapability(cache: cache).isSupported)
     }
 
     @Test("上游 /models 思考元数据（OpenRouter / Anthropic / 动态端点）覆盖本地回退")
@@ -231,15 +234,18 @@ struct CoreLLMProviderMetadataTests {
 
     @Test("活跃旗舰模型思考档位回退（Gemini 4 / GPT-6 / DeepSeek / OpenRouter）")
     func activeModelThinkingFallback() throws {
+        let (cache, dir) = try Self.makeIsolatedCache()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
         let carbon = ProviderSetting(kind: .gemini, model: "gemini-4-carbon", thinkingLevel: .off)
-        #expect(carbon.thinkingCapability.selectableLevels == [.low, .medium, .high])
-        #expect(carbon.thinkingCapability.normalize(.off) == .low)
-        #expect(carbon.thinkingCapability.normalize(.xhigh) == .high)
+        #expect(carbon.thinkingCapability(cache: cache).selectableLevels == [.low, .medium, .high])
+        #expect(carbon.thinkingCapability(cache: cache).normalize(.off) == .low)
+        #expect(carbon.thinkingCapability(cache: cache).normalize(.xhigh) == .high)
 
         let neon = ProviderSetting(kind: .gemini, model: "gemini-4-neon", thinkingLevel: .off)
         let helium = ProviderSetting(kind: .gemini, model: "gemini-helium", thinkingLevel: .off)
-        #expect(neon.thinkingCapability.selectableLevels == [.low, .medium, .high, .xhigh])
-        #expect(helium.thinkingCapability.selectableLevels == [.low, .medium, .high, .xhigh])
+        #expect(neon.thinkingCapability(cache: cache).selectableLevels == [.low, .medium, .high, .xhigh])
+        #expect(helium.thinkingCapability(cache: cache).selectableLevels == [.low, .medium, .high, .xhigh])
 
         let forcedTool = LLMRequest(
             model: "gemini-4-carbon",
@@ -257,22 +263,22 @@ struct CoreLLMProviderMetadataTests {
         let astraChat = ProviderSetting(kind: .openAICompatible, model: "openai/gpt-6.3-astra", preset: .openAI, wireProtocol: .chatCompletions)
         let sol = ProviderSetting(kind: .openAICompatible, model: "gpt-6-sol", preset: .openAI, wireProtocol: .responses)
         let luna = ProviderSetting(kind: .openAICompatible, model: "gpt-6-luna", preset: .custom, wireProtocol: .chatCompletions)
-        #expect(astraResponses.thinkingCapability.selectableLevels == [.low, .medium, .high, .xhigh, .max])
-        #expect(astraChat.thinkingCapability.selectableLevels == [.low, .medium, .high, .xhigh])
-        #expect(sol.thinkingCapability.selectableLevels == [.low, .medium, .high, .xhigh])
-        #expect(luna.thinkingCapability.selectableLevels == [.off, .low, .medium, .high, .xhigh])
+        #expect(astraResponses.thinkingCapability(cache: cache).selectableLevels == [.low, .medium, .high, .xhigh, .max])
+        #expect(astraChat.thinkingCapability(cache: cache).selectableLevels == [.low, .medium, .high, .xhigh])
+        #expect(sol.thinkingCapability(cache: cache).selectableLevels == [.low, .medium, .high, .xhigh])
+        #expect(luna.thinkingCapability(cache: cache).selectableLevels == [.off, .low, .medium, .high, .xhigh])
 
         for wire in OpenAIWireProtocol.allCases {
             let gateway = ProviderSetting(kind: .openAICompatible, model: "deepseek-v4.1-flash", preset: .custom, wireProtocol: wire)
-            #expect(gateway.thinkingCapability.selectableLevels == [.off, .low, .high, .max])
+            #expect(gateway.thinkingCapability(cache: cache).selectableLevels == [.off, .low, .high, .max])
         }
 
         let deepSeekAnthropic = ProviderSetting(kind: .deepseek, model: "deepseek-v4.1-flash", wireProtocol: .anthropicMessages)
-        #expect(deepSeekAnthropic.thinkingCapability.wireFormat == .anthropicAdaptive)
-        #expect(deepSeekAnthropic.thinkingCapability.selectableLevels == [.off, .low, .high, .max])
+        #expect(deepSeekAnthropic.thinkingCapability(cache: cache).wireFormat == .anthropicAdaptive)
+        #expect(deepSeekAnthropic.thinkingCapability(cache: cache).selectableLevels == [.off, .low, .high, .max])
 
         let routerOff = ProviderSetting(kind: .openRouter, model: "openrouter-model", thinkingLevel: .off)
-        #expect(routerOff.thinkingCapability.selectableLevels == [.off] + ThinkingLevel.fullOnLadder)
+        #expect(routerOff.thinkingCapability(cache: cache).selectableLevels == [.off] + ThinkingLevel.fullOnLadder)
         let routerBody = try JSONDecoder().decode(
             JSONValue.self,
             from: OpenAICompatibleClient.requestBody(
@@ -319,6 +325,19 @@ struct CoreLLMProviderMetadataTests {
         #expect(reloaded.contextWindow(providerID: "provider-a", model: "new-model") == 500_000)
         #expect(reloaded.spec(providerID: "provider-a", model: "old-model") == nil)
         #expect(reloaded.spec(providerID: "provider-b", model: "other-model") == other)
+
+        // 相同内容重复 replaceProvider: true 不应触发磁盘重写。
+        let beforeMTime = try FileManager.default.attributesOfItem(atPath: cacheURL.path)[.modificationDate] as? Date
+        try? await Task.sleep(for: .milliseconds(50))
+        cache.recordBatch(
+            providerID: "provider-a",
+            specs: ["new-model": current],
+            contextWindows: ["new-model": 500_000],
+            replaceProvider: true
+        )
+        await cache.flush()
+        let afterMTime = try FileManager.default.attributesOfItem(atPath: cacheURL.path)[.modificationDate] as? Date
+        #expect(beforeMTime == afterMTime)
     }
 
     @Test("上游 /models 下发的上下文窗口优先于本地兜底表")
@@ -394,7 +413,7 @@ struct CoreLLMProviderMetadataTests {
         "ModelContextCatalog 返回现役模型与未知模型的本地兜底上下文窗口",
         arguments: [
             ("deepseek-flash", 128_000),
-            ("gpt-6.3-astra", 128_000),
+            ("gpt-6.3-astra", 400_000),
             ("claude-opus-5-6", 200_000),
             ("gemini-4-neon", 1_000_000),
             ("gemini-2.5-pro", 1_000_000),
@@ -412,5 +431,67 @@ struct CoreLLMProviderMetadataTests {
     )
     func modelContextCatalogFallbackWindows(model: String, expected: Int) {
         #expect(ModelContextCatalog.contextWindow(for: model) == expected)
+    }
+
+    @Test("DeepSeek 自定义代理保留 wireBaseURL 且 ProviderBrand 严格匹配预设")
+    func deepSeekCustomProxyAndPresetMatching() {
+        let customProxy = ProviderSetting(
+            kind: .deepseek,
+            baseURL: "https://proxy.example.com/deepseek/v1",
+            wireProtocol: .anthropicMessages
+        )
+        #expect(customProxy.wireBaseURL == "https://proxy.example.com/deepseek/v1")
+
+        let defaultDeepSeek = ProviderSetting(
+            kind: .deepseek,
+            baseURL: "https://api.deepseek.com",
+            wireProtocol: .anthropicMessages
+        )
+        #expect(defaultDeepSeek.wireBaseURL == "https://api.deepseek.com/anthropic")
+
+        #expect(ProviderBrand.matchingPreset(baseURL: "https://api.z.ai/api/paas/v4") == .zai)
+        #expect(ProviderBrand.matchingPreset(baseURL: "https://opencode.ai/inference/gold/openai/v1") == nil)
+        #expect(ProviderBrand.matchingPreset(baseURL: "https://opencode.ai/inference/go/openai/v1") == .openCodeGo)
+    }
+
+    @Test("ModelFamilyDialect 避免 o1 子串误判并识别 gpt-6 系列")
+    func modelFamilyDialectBoundaries() {
+        #expect(ModelFamilyDialect(model: "mistral-nemo12b") != .openAIReasoning)
+        #expect(ModelFamilyDialect(model: "audio1-transcribe") != .openAIReasoning)
+        #expect(ModelFamilyDialect(model: "zero1-chat") != .openAIReasoning)
+        #expect(ModelFamilyDialect(model: "o1-mini") == .openAIReasoning)
+        #expect(ModelFamilyDialect(model: "openai/o3") == .openAIReasoning)
+        #expect(ModelFamilyDialect(model: "o4-preview") == .openAIReasoning)
+        #expect(ModelFamilyDialect(model: "gpt-6-sol") == .openAIGenerative)
+        #expect(ModelContextCatalog.knownContextWindow(for: "gpt-6-astra") == 400_000)
+    }
+
+    @Test("RemoteModelMetadataExtractor 容忍畸形的可选元数据字段")
+    func resilientRemoteModelMetadata() throws {
+        let json = """
+        {
+          "data": [
+            {
+              "id": "good-model",
+              "context_length": "128000",
+              "capabilities": ["chat"],
+              "reasoning": "unsupported-string"
+            },
+            {
+              "id": "rich-model",
+              "context_length": 200000,
+              "supported_parameters": ["reasoning"],
+              "reasoning": { "mandatory": false, "supported_efforts": ["low", "high"] }
+            }
+          ]
+        }
+        """
+        let extracted = try RemoteModelMetadataExtractor.parseOpenAIStyleModels(
+            from: Data(json.utf8)
+        )
+        #expect(extracted.ids == ["good-model", "rich-model"])
+        #expect(extracted.specs["good-model"] == nil)
+        #expect(extracted.contextWindows["rich-model"] == 200_000)
+        #expect(extracted.specs["rich-model"]?.supportsReasoning == true)
     }
 }

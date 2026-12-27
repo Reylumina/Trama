@@ -203,7 +203,7 @@ struct WorldPane: View {
             Picker("按分类筛选", selection: $entityKindFilter) {
                 Text("全部").tag(EntityKind?.none)
                 ForEach(allEntityKinds, id: \.rawValue) { kind in
-                    Text(WorldViewSupport.entityKindLabel(kind))
+                    Text(WorldAuditTools.entityKindLabel(kind))
                         .tag(EntityKind?.some(kind))
                 }
             }
@@ -392,13 +392,19 @@ struct WorldPane: View {
 
     private func refreshAuditBadge() async {
         do {
+            try await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
             let report = try await MemoryAuditWorkflow.runOfflineMemoryAuditAsync(
                 session: session,
                 store: store
             )
-            let dismissed = WorldViewSupport.dismissedAuditFindingIDs(for: session.project.id)
+            guard !Task.isCancelled else { return }
+            let dismissed = WorldAuditTools.dismissedAuditFindingIDs(for: session.project.id)
             pendingAuditCount = report.findings.filter { !dismissed.contains($0.id) }.count
+        } catch is CancellationError {
+            return
         } catch {
+            guard !Task.isCancelled else { return }
             pendingAuditCount = 0
         }
     }

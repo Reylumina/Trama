@@ -62,7 +62,7 @@ struct AppSettings: Codable {
     static let defaultInputBudgetTokens = 32_768
     static let defaultReservedOutputTokens = 30_000
 
-    /// 上下文窗口大小（token），默认取 `TokenEstimator.contextWindow(for:)` 的估算值，
+    /// 上下文窗口大小（token），默认取 `ModelContextCatalog.contextWindow(for:)` 的值，
     /// 用户修改后以此处为准。
     @DefaultZero var contextWindowTokens: Int
     /// 输入预算（token），出厂 32768。
@@ -72,7 +72,7 @@ struct AppSettings: Codable {
 
     // MARK: 界面
 
-    /// 把界面动画限制到 60 帧（省电、降发热）。
+    /// 减弱界面动画（降低功耗与发热）。
     @DefaultFalse var limitAnimationFrameRate: Bool
     /// 触感反馈。
     @DefaultTrue var hapticsEnabled: Bool

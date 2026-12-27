@@ -13,6 +13,7 @@ struct SettingsConnectionPage: View {
     @State private var isTesting = false
     @State private var testMessage: String?
     @State private var testFailed = false
+    @State private var connectionTestTask: Task<Void, Never>?
     /// 编辑页保存后递增，触发当前服务商可用状态刷新。
     @State private var keyRevision = 0
 
@@ -31,6 +32,10 @@ struct SettingsConnectionPage: View {
             ProviderEditorView(store: store, provider: provider) {
                 keyRevision += 1
             }
+        }
+        .onDisappear {
+            connectionTestTask?.cancel()
+            connectionTestTask = nil
         }
     }
 
@@ -71,9 +76,9 @@ struct SettingsConnectionPage: View {
             }
 
             AddProviderMenuRow(
-                onAddCustom: { editingProvider = store.addProvider(kind: .openAICompatible, preset: .custom) },
-                onAddPreset: { preset in editingProvider = store.addProvider(kind: .openAICompatible, preset: preset) },
-                onAddKind: { kind in editingProvider = store.addProvider(kind: kind) }
+                onAddCustom: { editingProvider = ProviderSetting(kind: .openAICompatible, preset: .custom) },
+                onAddPreset: { preset in editingProvider = ProviderSetting(kind: .openAICompatible, preset: preset) },
+                onAddKind: { kind in editingProvider = ProviderSetting(kind: kind) }
             )
         } header: {
             AppSectionHeader(title: "AI服务商")
@@ -144,7 +149,6 @@ struct SettingsConnectionPage: View {
 
     private var outputBudgetShortLabel: String {
         let value = store.settings.reservedOutputTokens
-        guard value > 0 else { return "跟随模型" }
         if value >= 1_000 {
             return "输出 \(Int((Double(value) / 1_000).rounded()))K"
         }
@@ -168,21 +172,27 @@ struct SettingsConnectionPage: View {
         isTesting = true
         testMessage = nil
         testFailed = false
-        Task { @MainActor in
+        connectionTestTask?.cancel()
+        connectionTestTask = Task { @MainActor in
+            defer {
+                isTesting = false
+                connectionTestTask = nil
+            }
             do {
                 let client = try store.clientForActiveProvider()
                 try await client.testConnection()
+                guard !Task.isCancelled else { return }
                 if store.settings.activeProviderID == testedID {
                     testMessage = "连接成功"
                     testFailed = false
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 if store.settings.activeProviderID == testedID {
                     testMessage = error.localizedDescription
                     testFailed = true
                 }
             }
-            isTesting = false
         }
     }
 }

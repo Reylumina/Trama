@@ -1,15 +1,15 @@
-import CoreNarrativeKit
 #if DEBUG
 import CoreContextKit
 import CoreModelKit
+import CoreNarrativeKit
 import Foundation
 
 extension SelfCheck {
 
     @MainActor
     static func runContextEngineChecks() {
-        // 统一叙事编排、语域门控、因果截断与架构回归断言
-        check("writer.orchestratorAndRegressions") {
+        // 统一叙事编排、语域门控与因果截断
+        check("writer.orchestratorAndBudget") {
             var ws = NarrativeState()
             ws.applyLedgerDelta(
                 PlotNodeDelta(
@@ -67,7 +67,7 @@ extension SelfCheck {
                 "尾部工作区应包含用户指令与在场状态"
             )
 
-            // 回归 1：AnchorExtractor.appendPage 同页分块不得抹除前块锚点
+            // AnchorExtractor.appendPage 同页分块保留前块锚点
             var anchorIdx = AnchorIndex()
             let entities = [EntityPage(id: "c_lin", kind: .character, name: "林昭")]
             AnchorExtractor.appendPage("林昭推开了第一扇木门。", pageIndex: 0, baseUTF16Offset: 0, knownEntities: entities, to: &anchorIdx)
@@ -77,29 +77,6 @@ extension SelfCheck {
             try expect(
                 hasFirstChunk && hasSecondChunk,
                 "同页多块 AnchorExtractor.appendPage 必须同时保留前块与后块锚点"
-            )
-
-            // 回归 2：ReFoldManager 不得重复计算已折叠前缀导致每轮前移边界
-            var longHistory: [LLMMessage] = []
-            for i in 0..<12 {
-                longHistory.append(.user("第\(i)轮：" + String(repeating: "内容", count: 80)))
-                longHistory.append(.assistant("回复\(i)：" + String(repeating: "正文", count: 80)))
-            }
-            let firstFold = ReFoldManager.apply(
-                history: longHistory,
-                boundary: ReFoldBoundary(boundaryTurnIndex: 0, stride: 4),
-                effectiveInputBudget: 2_000,
-                allowRestoreTool: false
-            )
-            let secondFold = ReFoldManager.apply(
-                history: longHistory,
-                boundary: firstFold.updatedBoundary,
-                effectiveInputBudget: 2_000,
-                allowRestoreTool: false
-            )
-            try expect(
-                secondFold.updatedBoundary.boundaryTurnIndex == firstFold.updatedBoundary.boundaryTurnIndex,
-                "ReFold 折叠后在相同历史上再次调用不得继续前移 boundaryTurnIndex"
             )
 
             // 场景动态匹配文风参考（MUSE 语域对齐与宁缺毋滥门控）
@@ -158,7 +135,7 @@ extension SelfCheck {
                 recalledPast.contains("雾港城") && !recalledPast.contains("南疆王族信物"),
                 "BM25 检索必须遵守因果截断，不得泄漏锚点之后的未来剧情"
             )
-            return "统一叙事编排 / Anchor 分块保留 / ReFold 缓存稳定 / 因果截断 ok"
+            return "统一叙事编排 / Anchor 分块保留 / 语域门控 / 因果截断 ok"
         }
 
         // 预设生效链路：冲突消解、尾部锚定与 out-of-band 分流

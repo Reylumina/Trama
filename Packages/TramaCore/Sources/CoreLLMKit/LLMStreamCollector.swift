@@ -8,6 +8,7 @@ public struct LLMStreamCollector {
     private static let rawLogLimit = 40
 
     private var splitter: ThinkTagStreamSplitter
+    private let useThinkTagSplitter: Bool
     private(set) var rawLog: [String] = []
     private(set) var undecodableLines = 0
     private(set) var emittedAnything = false
@@ -23,8 +24,9 @@ public struct LLMStreamCollector {
     private(set) var reportedCompletionTokens = 0
     private(set) var reportedTotalTokens = 0
 
-    init(startsInsideThink: Bool = false) {
-        self.splitter = ThinkTagStreamSplitter(startsInsideThink: startsInsideThink)
+    init(useThinkTagSplitter: Bool = true) {
+        self.useThinkTagSplitter = useThinkTagSplitter
+        self.splitter = ThinkTagStreamSplitter()
     }
 
     mutating func recordRawLine(_ line: String) {
@@ -45,7 +47,13 @@ public struct LLMStreamCollector {
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) {
         guard !text.isEmpty else { return }
-        yieldSplitEvents(splitter.push(text), continuation: continuation)
+        if useThinkTagSplitter {
+            yieldSplitEvents(splitter.push(text), continuation: continuation)
+        } else {
+            emittedAnything = true
+            accumulatedOutput += text
+            continuation.yield(.delta(text))
+        }
     }
 
     mutating func emitReasoning(
@@ -56,6 +64,15 @@ public struct LLMStreamCollector {
         emittedAnything = true
         accumulatedReasoning += text
         continuation.yield(.reasoning(text))
+    }
+
+    mutating func emitReasoningSignature(
+        _ signature: String,
+        continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
+    ) {
+        guard !signature.isEmpty else { return }
+        emittedAnything = true
+        continuation.yield(.reasoningSignature(signature))
     }
 
     mutating func emitToolCalls(
@@ -136,7 +153,9 @@ public struct LLMStreamCollector {
         failOnTruncatedReason: String? = nil,
         truncatedMessage: String? = nil
     ) throws {
-        yieldSplitEvents(splitter.finish(), continuation: continuation)
+        if useThinkTagSplitter {
+            yieldSplitEvents(splitter.finish(), continuation: continuation)
+        }
         emitToolCalls(pendingToolCalls, continuation: continuation)
 
         if let failOnTruncatedReason, finishReason == failOnTruncatedReason {
@@ -177,7 +196,7 @@ public struct LLMStreamCollector {
                 accumulatedOutput += delta
             case .reasoning(let delta):
                 accumulatedReasoning += delta
-            case .toolCalls, .finished:
+            case .reasoningSignature, .toolCalls, .finished:
                 break
             }
             continuation.yield(event)

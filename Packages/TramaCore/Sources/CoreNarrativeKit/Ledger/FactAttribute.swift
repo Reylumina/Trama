@@ -362,12 +362,21 @@ public enum FactAttribute {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             return target.isEmpty ? nil : "\(FactAttributeScope.relation.rawValue):\(target)"
         }
-        if normalized.hasPrefix("对"), !normalized.contains(":"), normalized.count >= 3 {
-            let target = String(normalized.dropFirst())
+        guard normalized.hasPrefix("对"), normalized.count >= 3 else { return nil }
+        if normalized.hasPrefix("对:") {
+            let target = String(normalized.dropFirst(2))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             return (!target.isEmpty && target.count <= 16)
                 ? "\(FactAttributeScope.relation.rawValue):\(target)"
                 : nil
+        }
+        let relationSuffixes = ["的态度", "的看法", "的关系", "关系"]
+        for suffix in relationSuffixes where normalized.hasSuffix(suffix) {
+            let body = normalized.dropFirst().dropLast(suffix.count)
+            let target = String(body).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !target.isEmpty, target.count <= 16 {
+                return "\(FactAttributeScope.relation.rawValue):\(target)"
+            }
         }
         return nil
     }

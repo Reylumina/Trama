@@ -5,7 +5,7 @@
 import CoreTextKit
 import SwiftUI
 
-/// 目录。章节来自 `ChapterScanner` 扫出的 `session.payload.chapters`，只读索引。
+/// 目录。章节来自 `ChapterScanner` 扫出的 `session.chapters`，只读索引。
 ///
 /// 章节为后台计算数据：排版未完成时展示加载状态，确认无章节后展示空状态，
 /// 避免误报。

@@ -14,7 +14,7 @@ on:
           - trama
           - muse
       release_tag:
-        description: Optional existing GitHub Release tag to update with built IPAs (e.g. v0.5.5)
+        description: Optional existing GitHub Release tag to update with built IPAs (e.g. v0.5.6)
         required: false
         default: ""
         type: string

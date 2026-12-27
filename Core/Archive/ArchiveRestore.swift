@@ -24,29 +24,11 @@ extension Archive {
     }
 
     private static func validateProjects(_ projects: [ProjectBackup], isFull: Bool) throws(ArchiveError) {
-        var projectIDs = Set<String>()
-        for backup in projects {
-            guard !backup.projectId.isEmpty else {
-                throw ArchiveError.corrupted(isFull: isFull)
-            }
-            guard isSafeProjectID(backup.projectId) else {
-                throw ArchiveError.invalidProjectID(backup.projectId)
-            }
-            guard projectIDs.insert(backup.projectId).inserted else {
-                throw ArchiveError.duplicateProjects(isFull: isFull)
-            }
-        }
+        try ArchiveCodec.validateProjectIDs(projects.map(\.projectId), isFull: isFull)
     }
 
-    private static let maxProjectIDLength = 128
-
     private static func isSafeProjectID(_ id: String) -> Bool {
-        guard !id.isEmpty, id.count <= maxProjectIDLength else { return false }
-        guard id != ".", id != ".." else { return false }
-        guard !id.contains("/"), !id.contains("\\"), !id.contains("\0") else {
-            return false
-        }
-        return !id.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+        ArchiveCodec.isSafeProjectID(id)
     }
 
     // MARK: - 落盘
@@ -58,7 +40,6 @@ extension Archive {
         into files: FileStore
     ) throws(ArchiveError) -> [Project] {
         guard !backups.isEmpty else { throw ArchiveError.emptyProjectArchive }
-        var restored: [Project] = []
         let stagingRoot: URL
         do {
             stagingRoot = try files.makeImportStagingRoot()
@@ -67,7 +48,10 @@ extension Archive {
         }
         defer { files.discardImportStagingRoot(stagingRoot) }
         let stagedFiles = FileStore(root: stagingRoot)
+        var stagedProjects: [Project] = []
+        stagedProjects.reserveCapacity(backups.count)
 
+        // 先将全部项目写入暂存区完成校验，任一项目失败都不会触动现有书架目录。
         for backup in backups {
             guard isSafeProjectID(backup.projectId) else {
                 throw ArchiveError.invalidProjectID(backup.projectId)
@@ -110,13 +94,17 @@ extension Archive {
                         projectID: project.id
                     )
                 }
-                try files.commitStagedProject(projectID: project.id, stagingRoot: stagingRoot)
             } catch {
                 throw ArchiveError.writeFailed(error.localizedDescription)
             }
-            restored.append(project)
+            stagedProjects.append(project)
         }
-        return restored
+
+        return try ArchiveCodec.commitStagedProjects(
+            stagedProjects,
+            stagingRoot: stagingRoot,
+            into: files
+        )
     }
 
     // MARK: - 设置合并
@@ -127,24 +115,31 @@ extension Archive {
         _ imported: AppSettings,
         into local: AppSettings
     ) -> AppSettings {
-        var result = imported
-        if result.providers.isEmpty {
-            result.providers = local.providers
-        }
-        if !result.providers.contains(where: { $0.id == result.activeProviderID }) {
-            result.activeProviderID = result.providers.contains(where: { $0.id == local.activeProviderID })
-                ? local.activeProviderID
-                : (result.providers.first?.id ?? "")
+        var result = ArchiveCodec.mergeBaseSettings(
+            imported: imported,
+            local: local,
+            providers: \.providers,
+            activeProviderID: \.activeProviderID,
+            theme: \.theme,
+            lightPaperTheme: \.lightPaperTheme,
+            bodyFontSize: \.bodyFontSize,
+            limitAnimationFrameRate: \.limitAnimationFrameRate,
+            hapticsEnabled: \.hapticsEnabled,
+            contextWindowTokens: \.contextWindowTokens
+        )
+        if !result.narrativeSyncProviderID.isEmpty,
+           !result.providers.contains(where: { $0.id == result.narrativeSyncProviderID }) {
+            if !local.narrativeSyncProviderID.isEmpty,
+               result.providers.contains(where: { $0.id == local.narrativeSyncProviderID }) {
+                result.narrativeSyncProviderID = local.narrativeSyncProviderID
+            } else {
+                result.narrativeSyncProviderID = ""
+            }
         }
         result.universeEntries = mergedUniverseEntries(
             imported.universeEntries,
             with: local.universeEntries
         )
-        result.theme = local.theme
-        result.lightPaperTheme = local.lightPaperTheme
-        result.bodyFontSize = local.bodyFontSize
-        result.limitAnimationFrameRate = local.limitAnimationFrameRate
-        result.hapticsEnabled = local.hapticsEnabled
 
         if !imported.corpusLibraries.contains(where: { !$0.entries.isEmpty }) {
             result.corpusLibraries = local.corpusLibraries

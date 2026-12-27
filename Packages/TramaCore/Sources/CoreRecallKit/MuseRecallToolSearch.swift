@@ -1,3 +1,4 @@
+import CoreTextKit
 import Foundation
 
 extension MuseRecallTools {
@@ -302,9 +303,11 @@ extension MuseRecallTools {
         guard length > 0 else { return "" }
         let location = max(0, min(range.location, length))
         let matchLength = max(0, min(range.length, length - location))
-        let start = max(0, location - before)
-        let end = min(length, location + matchLength + after)
-        let core = ns.substring(with: NSRange(location: start, length: max(0, end - start)))
+        let rawStart = max(0, location - before)
+        let rawEnd = min(length, location + matchLength + after)
+        let start = UTF16Boundary.alignBackward(rawStart, in: ns)
+        let end = UTF16Boundary.alignEndExcludingDanglingLead(rawEnd, in: ns, minEnd: start)
+        let core = UTF16Boundary.safeSubstring(in: ns, start: start, end: end)
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return (start > 0 ? "…" : "") + core + (end < length ? "…" : "")
@@ -370,21 +373,6 @@ extension MuseRecallTools {
     }
 
     private static func stratifiedSample<T>(_ items: [T], cap: Int) -> [T] {
-        guard cap > 0, items.count > cap else { return items }
-        return (0..<cap).map { bucket in
-            let start = bucket * items.count / cap
-            let end = (bucket + 1) * items.count / cap
-            let sample: Int
-            if cap == 1 {
-                sample = items.count / 2
-            } else if bucket == 0 {
-                sample = start
-            } else if bucket == cap - 1 {
-                sample = end - 1
-            } else {
-                sample = (start + end) / 2
-            }
-            return items[min(items.count - 1, max(0, sample))]
-        }
+        TextSearch.stratifiedSample(items, limit: cap)
     }
 }

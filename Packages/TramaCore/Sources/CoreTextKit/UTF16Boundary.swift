@@ -16,11 +16,11 @@ public enum UTF16Boundary {
         return UTF16.isTrailSurrogate(units[clamped]) ? clamped - 1 : clamped
     }
 
-    /// 将偏移向右对齐到完整字符边界；落在低代理项上且后方仍有码元时前进 1。
+    /// 将偏移向右对齐到完整字符边界；落在低代理项上且后方未越界时前进 1。
     public static func alignForward(_ offset: Int, in ns: NSString) -> Int {
         let clamped = max(0, min(offset, ns.length))
         guard clamped < ns.length else { return clamped }
-        return UTF16.isTrailSurrogate(ns.character(at: clamped)) && clamped + 1 < ns.length
+        return UTF16.isTrailSurrogate(ns.character(at: clamped)) && clamped + 1 <= ns.length
             ? clamped + 1
             : clamped
     }
@@ -36,10 +36,10 @@ public enum UTF16Boundary {
         return UTF16.isLeadSurrogate(ns.character(at: clamped - 1)) ? clamped - 1 : clamped
     }
 
-    /// 按 `[start, end)` UTF-16 区间提取子串，自动钳制越界索引。
+    /// 按 `[start, end)` UTF-16 区间提取子串，自动对齐代理对边界并钳制越界索引。
     public static func safeSubstring(in ns: NSString, start: Int, end: Int) -> String {
-        let safeStart = max(0, min(start, ns.length))
-        let safeEnd = max(safeStart, min(end, ns.length))
+        let safeStart = alignBackward(start, in: ns)
+        let safeEnd = alignEndExcludingDanglingLead(end, in: ns, minEnd: safeStart)
         return ns.substring(with: NSRange(location: safeStart, length: safeEnd - safeStart))
     }
 

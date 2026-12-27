@@ -2,11 +2,6 @@
 
 import SwiftUI
 
-enum WriterChatLayout {
-    /// 聊天列表底部锚点。ScrollViewReader 的滚动目标集中在这里。
-    static let bottomAnchor = "writer-chat-bottom"
-}
-
 /// 多选的选择集运算。
 ///
 /// 多选操作范围限定在当前窗口已加载的消息集合内。

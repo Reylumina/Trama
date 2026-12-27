@@ -8,6 +8,7 @@ struct StreamRoundOutcome {
     let toolCalls: [LLMToolCall]
     let text: String
     let reasoning: String
+    let reasoningSignature: String?
     let finishReason: String?
 }
 
@@ -40,10 +41,10 @@ final class StreamingRunEngine {
     @ObservationIgnored private var saveNow: (() -> Void)?
     @ObservationIgnored private var saveNowAndWait: (() async -> Void)?
     @ObservationIgnored private var pendingDelta = ""
+    @ObservationIgnored private var pendingDisplayDelta = ""
     @ObservationIgnored private var reasoningBuffer = ""
     @ObservationIgnored private var reasoningBufferCharacterCount = 0
     @ObservationIgnored private var flushTask: Task<Void, Never>?
-    @ObservationIgnored private var displayBuffer = ""
     @ObservationIgnored private var displayCharacterCount = 0
     @ObservationIgnored private var displayTask: Task<Void, Never>?
     @ObservationIgnored private var backgroundLease: (any BackgroundTaskLease)?
@@ -132,7 +133,7 @@ final class StreamingRunEngine {
         displayTask?.cancel()
         displayTask = nil
         pendingDelta = ""
-        displayBuffer = ""
+        pendingDisplayDelta = ""
         displayCharacterCount = 0
         streamingText = ""
         streamingCharacterCount = 0
@@ -157,6 +158,7 @@ final class StreamingRunEngine {
         var toolCalls: [LLMToolCall] = []
         var roundText = ""
         var roundReasoning = ""
+        var roundReasoningSignature = ""
         var finishReason: String?
         let initialRoundChars = streamingCharacterCount
 
@@ -171,6 +173,8 @@ final class StreamingRunEngine {
                     if activeToolStatus != nil { activeToolStatus = nil }
                     roundReasoning += text
                     handleStreamEvent(.reasoning(text), messageID: messageID)
+                case .reasoningSignature(let signature):
+                    roundReasoningSignature += signature
                 case .toolCalls(let calls):
                     toolCalls.append(contentsOf: calls)
                 case .finished(let reason):
@@ -182,6 +186,7 @@ final class StreamingRunEngine {
                 toolCalls: toolCalls,
                 text: roundText,
                 reasoning: roundReasoning,
+                reasoningSignature: roundReasoningSignature.isEmpty ? nil : roundReasoningSignature,
                 finishReason: finishReason
             )
         } catch {
@@ -194,10 +199,10 @@ final class StreamingRunEngine {
             ), let attemptId = request.attemptId else {
                 throw error
             }
-            var compat = request
-            compat.attemptId = attemptId + "-compat"
+            var fallbackRequest = request
+            fallbackRequest.attemptId = attemptId + "-nonstream"
             try await runNonStreamingCompletion(
-                compat,
+                fallbackRequest,
                 client: client,
                 messageID: messageID
             )
@@ -215,7 +220,7 @@ final class StreamingRunEngine {
         guard round == 0,
               streamingCharacterCount == initialChars,
               pendingDelta.isEmpty,
-              displayBuffer.isEmpty,
+              pendingDisplayDelta.isEmpty,
               toolCallsEmpty,
               !error.isLLMCancellation,
               !Task.isCancelled,
@@ -246,6 +251,8 @@ final class StreamingRunEngine {
         guard !text.isEmpty else { return }
         streamingText = text
         streamingCharacterCount = text.count
+        pendingDisplayDelta = ""
+        displayCharacterCount = text.count
         pendingDelta += text
         flush(messageID: messageID)
     }
@@ -259,7 +266,7 @@ final class StreamingRunEngine {
         switch event {
         case .delta(let text):
             pendingDelta += text
-            displayBuffer += text
+            pendingDisplayDelta += text
             displayCharacterCount += text.count
             scheduleFlush(messageID: messageID)
             scheduleDisplay()
@@ -267,7 +274,7 @@ final class StreamingRunEngine {
             reasoningBuffer += text
             reasoningBufferCharacterCount += text.count
             scheduleDisplay()
-        case .toolCalls:
+        case .reasoningSignature, .toolCalls:
             break
         case .finished(let reason):
             if let reason, reason.lowercased() == "length" || reason == "max_tokens" {
@@ -316,7 +323,10 @@ final class StreamingRunEngine {
             }
         }
         if textChanged {
-            streamingText = displayBuffer
+            if !pendingDisplayDelta.isEmpty {
+                streamingText += pendingDisplayDelta
+                pendingDisplayDelta.removeAll(keepingCapacity: true)
+            }
             streamingCharacterCount = displayCharacterCount
         }
         displayTick &+= 1
@@ -326,7 +336,9 @@ final class StreamingRunEngine {
         if reasoningBufferCharacterCount != streamingReasoningCharacterCount {
             syncDisplay()
         }
-        checkpoint()
+        guard isGenerating else { return }
+        persistPendingDelta(messageID: messageID)
+        scheduleCheckpoint?()
     }
 
     func checkpoint() {
@@ -345,9 +357,11 @@ final class StreamingRunEngine {
 
     private func beginBackgroundTask() {
         guard backgroundLease == nil else { return }
-        backgroundLease = BackgroundExecution.begin("Generate") { [weak self] in
-            guard let self else { return }
-            let lease = self.backgroundLease
+        backgroundLease = BackgroundExecution.begin("Generate") { [weak self] finish in
+            guard let self else {
+                finish()
+                return
+            }
             self.backgroundLease = nil
             var waiter: (() async -> Void)?
             if self.isGenerating {
@@ -361,11 +375,11 @@ final class StreamingRunEngine {
             }
             if let waiter {
                 Task { @MainActor in
-                    defer { lease?.end() }
+                    defer { finish() }
                     await waiter()
                 }
             } else {
-                lease?.end()
+                finish()
             }
         }
     }
@@ -398,8 +412,9 @@ final class StreamingRunEngine {
         flushTask = nil
         displayTask?.cancel()
         displayTask = nil
-        if !displayBuffer.isEmpty {
-            streamingText = displayBuffer
+        if !pendingDisplayDelta.isEmpty {
+            streamingText += pendingDisplayDelta
+            pendingDisplayDelta.removeAll(keepingCapacity: true)
             streamingCharacterCount = displayCharacterCount
         }
         if reasoningBufferCharacterCount != streamingReasoningCharacterCount {
@@ -440,6 +455,12 @@ final class StreamingRunEngine {
         }
 
         if let failure {
+            if !produced.isEmpty {
+                conversation?.finishAssistantMessage(messageID, model: model, reasoning: completedReasoning)
+                conversation?.markInterrupted(messageID)
+                feedback.errorMessage = failure.localizedDescription
+                return produced
+            }
             rollbackEmptyMessage(
                 messageID: messageID,
                 isNewMessage: isNewMessage,

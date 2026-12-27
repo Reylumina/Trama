@@ -9,7 +9,7 @@ extension View {
 }
 
 /// 统一收起当前第一响应者与键盘。
-enum KeyboardSupport {
+enum KeyboardDismissal {
     @MainActor
     static func dismiss() {
         UIApplication.shared.sendAction(

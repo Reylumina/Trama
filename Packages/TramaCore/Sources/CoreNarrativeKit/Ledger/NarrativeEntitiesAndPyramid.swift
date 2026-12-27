@@ -171,27 +171,27 @@ public struct EntityPage: Identifiable, Codable, Hashable, Sendable {
             self.aliases + source.aliases + extraNames + extraAliases,
             merged.name
         )
-        merged.triggerKeywords = NarrativeTextUtilities.deduplicatedNonEmptyStrings(
+        merged.triggerKeywords = NarrativeText.deduplicatedNonEmptyStrings(
             self.triggerKeywords + source.triggerKeywords
         )
         if merged.kind == .lore, source.activationMode == .always {
             merged.activationMode = .always
         }
-        merged.identity = NarrativeTextUtilities.appendUniqueSentences(self.identity, source.identity)
-        merged.summary = NarrativeTextUtilities.appendUniqueSentences(self.summary, source.summary)
+        merged.identity = NarrativeText.appendUniqueSentences(self.identity, source.identity)
+        merged.summary = NarrativeText.appendUniqueSentences(self.summary, source.summary)
         if merged.kind == .character {
-            merged.voiceProfile = NarrativeTextUtilities.appendUniqueSentences(
+            merged.voiceProfile = NarrativeText.appendUniqueSentences(
                 self.voiceProfile,
                 source.voiceProfile
             )
         }
-        merged.hardBoundaries = NarrativeTextUtilities.deduplicatedNonEmptyStrings(
+        merged.hardBoundaries = NarrativeText.deduplicatedNonEmptyStrings(
             self.hardBoundaries + source.hardBoundaries
         )
-        merged.conflictWarnings = NarrativeTextUtilities.deduplicatedNonEmptyStrings(
+        merged.conflictWarnings = NarrativeText.deduplicatedNonEmptyStrings(
             self.conflictWarnings + source.conflictWarnings
         )
-        merged.currentFactIDs = NarrativeTextUtilities.deduplicatedNonEmptyStrings(
+        merged.currentFactIDs = NarrativeText.deduplicatedNonEmptyStrings(
             self.currentFactIDs + source.currentFactIDs
         )
         merged.enabled = self.enabled || source.enabled
@@ -203,9 +203,9 @@ public struct EntityPage: Identifiable, Codable, Hashable, Sendable {
         _ aliases: [String],
         canonicalName: String
     ) -> [String] {
-        let canonicalKey = NarrativeTextUtilities.comparisonKey(canonicalName)
-        return NarrativeTextUtilities.deduplicatedNonEmptyStrings(aliases).filter {
-            NarrativeTextUtilities.comparisonKey($0) != canonicalKey
+        let canonicalKey = NarrativeText.comparisonKey(canonicalName)
+        return NarrativeText.deduplicatedNonEmptyStrings(aliases).filter {
+            NarrativeText.comparisonKey($0) != canonicalKey
         }
     }
 
@@ -509,20 +509,35 @@ public struct AnchorIndex: Codable, Hashable, Sendable {
         range: NSRange,
         replacementUTF16Length: Int,
         updatedText: String,
-        knownEntities: [EntityPage]
+        knownEntities: [EntityPage],
+        baseUTF16Offset: Int = 0
     ) {
         let nsUpdated = updatedText as NSString
+        let safeBase = max(0, baseUTF16Offset)
+        let safeOldLength = max(0, range.length)
+        let safeNewLength = max(0, replacementUTF16Length)
         let editStart = max(0, range.location)
-        let editEnd = max(editStart, editStart + max(0, range.length))
-        let delta = max(0, replacementUTF16Length) - max(0, range.length)
+        let editEnd = max(editStart, editStart + safeOldLength)
+        let delta = safeNewLength - safeOldLength
 
-        let oldWindowStart = UTF16Boundary.alignBackward(max(0, editStart - 40), in: nsUpdated)
+        let oldWindowStart: Int
+        let localWindowStart: Int
+        let localWindowEnd: Int
+        if nsUpdated.length > 0 {
+            let localEditStart = max(0, min(nsUpdated.length, editStart - safeBase))
+            localWindowStart = UTF16Boundary.alignBackward(max(0, localEditStart - 40), in: nsUpdated)
+            localWindowEnd = UTF16Boundary.alignEndExcludingDanglingLead(
+                min(nsUpdated.length, localEditStart + safeNewLength + 40),
+                in: nsUpdated,
+                minEnd: localWindowStart
+            )
+            oldWindowStart = safeBase + localWindowStart
+        } else {
+            localWindowStart = 0
+            localWindowEnd = 0
+            oldWindowStart = max(0, editStart - 40)
+        }
         let oldWindowEnd = editEnd + 40
-        let newWindowEnd = UTF16Boundary.alignEndExcludingDanglingLead(
-            min(nsUpdated.length, editStart + max(0, replacementUTF16Length) + 40),
-            in: nsUpdated,
-            minEnd: oldWindowStart
-        )
 
         let safePageSize = max(1, ManuscriptPaging.bodyPageSize)
         var preserved: [MechanicalAnchor] = []
@@ -536,19 +551,25 @@ public struct AnchorIndex: Codable, Hashable, Sendable {
             if anchorStart >= oldWindowEnd {
                 anchor.span.utf16Start = max(0, anchorStart + delta)
                 anchor.span.pageIndex = anchor.span.utf16Start / safePageSize
+                anchor.id = AnchorExtractor.anchorID(
+                    kind: anchor.kind,
+                    utf16Start: anchor.span.utf16Start,
+                    surface: anchor.surfaceText
+                )
             }
             preserved.append(anchor)
         }
 
-        let windowLen = max(0, newWindowEnd - oldWindowStart)
+        let windowLen = max(0, localWindowEnd - localWindowStart)
         let refreshed: [MechanicalAnchor]
         if windowLen > 0 {
-            let windowText = nsUpdated.substring(with: NSRange(location: oldWindowStart, length: windowLen))
+            let windowText = nsUpdated.substring(with: NSRange(location: localWindowStart, length: windowLen))
+            let globalWindowStart = safeBase + localWindowStart
             refreshed = AnchorExtractor.extract(
                 from: windowText,
                 knownEntities: knownEntities,
-                pageIndex: oldWindowStart / ManuscriptPaging.bodyPageSize,
-                baseUTF16Offset: oldWindowStart
+                pageIndex: globalWindowStart / safePageSize,
+                baseUTF16Offset: globalWindowStart
             )
         } else {
             refreshed = []
@@ -564,7 +585,9 @@ public struct AnchorIndex: Codable, Hashable, Sendable {
                 return lhs.id < rhs.id
             }
         version &+= 1
-        indexedUTF16Length = nsUpdated.length
+        indexedUTF16Length = nsUpdated.length > 0
+            ? max(safeBase + nsUpdated.length, max(0, indexedUTF16Length + delta))
+            : max(0, indexedUTF16Length + delta)
     }
 }
 

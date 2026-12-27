@@ -4,7 +4,7 @@ import NaturalLanguage
 #endif
 
 /// 与领域无关的中文分句、句级去重与长度裁剪工具。
-public enum NarrativeTextUtilities {
+public enum NarrativeText {
     private static let comparisonPunctuation = Set("，,。；;：:！？!?、·•・\"'“”‘’「」『』（）()【】[]—-… \t\r\n")
     private static let sentenceTerminators: Set<Character> = ["。", "！", "？", "!", "?", "；", ";"]
     private static let trailingClosers: Set<Character> = ["”", "’", "」", "』", "）", ")", "】", "]", "\"", "'"]

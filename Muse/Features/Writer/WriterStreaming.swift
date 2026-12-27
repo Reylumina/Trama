@@ -236,11 +236,13 @@ extension WriterController {
         executions: [MuseRecallToolExecution],
         round: Int
     ) {
+        request.hasContinuationTailTuple = false
         request.messages.append(
             .assistantToolCalls(
                 outcome.toolCalls,
                 content: outcome.text,
-                reasoningContent: outcome.reasoning.isEmpty ? nil : outcome.reasoning
+                reasoningContent: outcome.reasoning.isEmpty ? nil : outcome.reasoning,
+                reasoningSignature: outcome.reasoningSignature
             )
         )
         let appendsFinalConstraint = round == MuseRecallTools.maxStepsPerTurn - 1

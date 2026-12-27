@@ -156,6 +156,7 @@ public enum MemoryAuditor {
         var replacementsByEntity: [String: EntityPage] = [:]
         var alignedBeliefsBySlot: [String: EpistemicBelief] = [:]
         var threadEventsByID: [String: ProspectiveThreadEvent] = [:]
+        var factRetractionsBySlot: [String: WorldFactEvent] = [:]
         var cleanedCount = 0
 
         for finding in findings {
@@ -165,8 +166,20 @@ public enum MemoryAuditor {
                       !page.isLocked else {
                     continue
                 }
-                if compactEntityPage(&page, now: now) {
+                let pageChanged = compactEntityPage(&page, now: now)
+                let trimmedFacts = trimExcessFacts(
+                    for: page.id,
+                    in: state,
+                    nodeID: headID,
+                    now: now
+                )
+                if pageChanged {
                     replacementsByEntity[page.id] = page
+                }
+                for retraction in trimmedFacts {
+                    factRetractionsBySlot[retraction.slotKey] = retraction
+                }
+                if pageChanged || !trimmedFacts.isEmpty {
                     cleanedCount += 1
                 }
 
@@ -220,12 +233,14 @@ public enum MemoryAuditor {
         let replacements = replacementsByEntity.values.sorted { $0.id < $1.id }
         let beliefs = alignedBeliefsBySlot.values.sorted { $0.slotKey < $1.slotKey }
         let threadEvents = threadEventsByID.values.sorted { $0.threadID < $1.threadID }
-        guard !replacements.isEmpty || !beliefs.isEmpty || !threadEvents.isEmpty else {
+        let factRetractions = factRetractionsBySlot.values.sorted { $0.slotKey < $1.slotKey }
+        guard !replacements.isEmpty || !beliefs.isEmpty || !threadEvents.isEmpty || !factRetractions.isEmpty else {
             return 0
         }
 
         let delta = PlotNodeDelta(
             entityPageReplacements: replacements,
+            factEvents: factRetractions,
             epistemicBeliefs: beliefs,
             threadEvents: threadEvents
         )
@@ -240,12 +255,15 @@ public enum MemoryAuditor {
         factsByEntity: [String: [WorldFactEvent]]? = nil
     ) -> WorldFactEvent? {
         let beliefDepth = depthByNodeID[belief.updatedAtNodeID] ?? 0
+        let beliefIsDirect = belief.updatedAtNodeID == "direct"
 
         if let exactFact = state.activeFacts[belief.slotKey],
            !exactFact.isRetracted,
            exactFact.authority >= belief.authority,
+           exactFact.nodeID != "direct",
            let factDepth = depthByNodeID[exactFact.nodeID],
-           factDepth > beliefDepth,
+           (factDepth > beliefDepth
+               || (factDepth == beliefDepth && !beliefIsDirect && exactFact.createdAt > belief.updatedAt)),
            exactFact.value != belief.believedTruth {
             return exactFact
         }
@@ -259,8 +277,10 @@ public enum MemoryAuditor {
         let candidates = entityFacts.compactMap { fact -> (fact: WorldFactEvent, depth: Int)? in
             guard !fact.isRetracted,
                   fact.authority >= max(belief.authority, .canonProseQuote),
+                  fact.nodeID != "direct",
                   let factDepth = depthByNodeID[fact.nodeID],
-                  factDepth > beliefDepth,
+                  (factDepth > beliefDepth
+                      || (factDepth == beliefDepth && !beliefIsDirect && fact.createdAt > belief.updatedAt)),
                   fact.value != belief.believedTruth else {
                 return nil
             }
@@ -271,13 +291,13 @@ public enum MemoryAuditor {
             let lowerValue = fact.value.lowercased()
 
             let topicHitsFact = cleanTopic.count >= 2 && (
-                lowerRawAttr.contains(lowerTopic)
-                    || (!lowerAttrBody.isEmpty && lowerAttrBody.contains(lowerTopic))
-                    || lowerValue.contains(lowerTopic)
+                lowerRawAttr == lowerTopic
+                    || lowerAttrBody == lowerTopic
+                    || (cleanTopic.count >= 3 && (lowerRawAttr.contains(lowerTopic) || lowerAttrBody.contains(lowerTopic) || lowerValue.contains(lowerTopic)))
             )
             let attrHitsBelief = attrBody.count >= 2 && (
-                lowerTopic.contains(lowerAttrBody)
-                    || lowerTruth.contains(lowerAttrBody)
+                lowerTopic == lowerAttrBody
+                    || (attrBody.count >= 3 && (lowerTopic.contains(lowerAttrBody) || lowerTruth.contains(lowerAttrBody)))
             )
             guard topicHitsFact || attrHitsBelief else { return nil }
             return (fact, factDepth)
@@ -332,7 +352,7 @@ public enum MemoryAuditor {
             if !manuscriptPages.isEmpty,
                let quote = belief.quoteAnchor?.quote.trimmingCharacters(in: .whitespacesAndNewlines),
                !quote.isEmpty,
-               !manuscriptPages.contains(where: { $0.contains(quote) }) {
+               !quoteExists(quote, in: manuscriptPages) {
                 out.append(
                     MemoryFinding(
                         id: stableID(prefix: "stale_quote", key: belief.slotKey),
@@ -469,12 +489,64 @@ public enum MemoryAuditor {
 
     // MARK: - 清理与统计辅助
 
+    private static func quoteExists(_ quote: String, in pages: [String]) -> Bool {
+        if pages.contains(where: { $0.contains(quote) }) {
+            return true
+        }
+        guard pages.count >= 2 else { return false }
+        let overlap = quote.count
+        for index in 0..<(pages.count - 1) {
+            let seam = String(pages[index].suffix(overlap)) + String(pages[index + 1].prefix(overlap))
+            if seam.contains(quote) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func trimExcessFacts(
+        for entityID: String,
+        in state: NarrativeSnapshot,
+        nodeID: String,
+        now: Date
+    ) -> [WorldFactEvent] {
+        let factLimit = NarrativeConfig.MemoryAudit.activeFactCountLimit
+        let nonRelationFacts = state.activeFacts.values.filter {
+            $0.entityID == entityID
+                && !$0.isRetracted
+                && !$0.attribute.hasPrefix("relation:")
+                && !$0.attribute.hasPrefix("memory:")
+        }
+        let excessCount = nonRelationFacts.count - factLimit
+        guard excessCount > 0 else { return [] }
+
+        let rankedForTrim = nonRelationFacts.sorted { lhs, rhs in
+            if lhs.authority != rhs.authority { return lhs.authority < rhs.authority }
+            if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+            return lhs.id < rhs.id
+        }
+        return rankedForTrim.prefix(excessCount).map { fact in
+            WorldFactEvent(
+                id: "\(nodeID)_compact_retract_\(ContentHash.of(fact.id).prefix(8))",
+                entityID: fact.entityID,
+                attribute: fact.attribute,
+                value: fact.value,
+                nodeID: nodeID,
+                authority: fact.authority,
+                supersedesEventID: fact.id,
+                quoteAnchor: nil,
+                isRetracted: true,
+                createdAt: now
+            )
+        }
+    }
+
     private static func compactEntityPage(_ page: inout EntityPage, now: Date) -> Bool {
         var changed = false
 
         let target = NarrativeConfig.MemoryAudit.summaryCompactTarget
         if page.summary.count > target {
-            page.summary = NarrativeTextUtilities.trimToSentenceBoundary(page.summary, maxLength: target)
+            page.summary = NarrativeText.trimToSentenceBoundary(page.summary, maxLength: target)
             changed = true
         }
 
@@ -514,7 +586,7 @@ public enum MemoryAuditor {
     }
 
     private static func deduplicatedStrings(_ items: [String]) -> [String] {
-        NarrativeTextUtilities.deduplicatedNonEmptyStrings(items)
+        NarrativeText.deduplicatedNonEmptyStrings(items)
     }
 
     private static func stableID(prefix: String, key: String) -> String {

@@ -34,7 +34,7 @@ struct TactileSlider: View {
     @ScaledMetric(relativeTo: .body) private var thumbActiveDiameter: CGFloat = 22
     @ScaledMetric(relativeTo: .body) private var trackRestHeight: CGFloat = 6
     @ScaledMetric(relativeTo: .body) private var trackActiveHeight: CGFloat = 10
-    @ScaledMetric(relativeTo: .body) private var sliderHeight: CGFloat = 32
+    @ScaledMetric(relativeTo: .body) private var sliderHeight: CGFloat = Theme.Layout.hitTarget
 
     private var span: Double {
         max(0.0001, range.upperBound - range.lowerBound)
@@ -113,11 +113,16 @@ struct TactileSlider: View {
             controlWidth = newWidth
         }
         .gesture(
-            DragGesture(minimumDistance: 0)
-                .updating($isDragging) { _, state, _ in
-                    state = true
+            DragGesture(minimumDistance: 6)
+                .updating($isDragging) { value, state, _ in
+                    if abs(value.translation.width) >= abs(value.translation.height) {
+                        state = true
+                    }
                 }
                 .onChanged { gesture in
+                    guard abs(gesture.translation.width) >= abs(gesture.translation.height) else {
+                        return
+                    }
                     let rawFraction = (gesture.location.x - horizontalInset) / trackWidth
                     let bounded = min(max(rawFraction, 0), 1)
                     let rawValue = range.lowerBound + bounded * span
@@ -128,7 +133,10 @@ struct TactileSlider: View {
                 }
         )
         .animation(Theme.motion(Theme.motionSelection, reduceMotion: reduceMotion), value: isDragging)
-        .animation(Theme.motion(Theme.motionSelection, reduceMotion: reduceMotion), value: clampedValue)
+        .animation(
+            isDragging ? nil : Theme.motion(Theme.motionSelection, reduceMotion: reduceMotion),
+            value: clampedValue
+        )
         .sensoryFeedback(.selection, trigger: currentStepIndex) { _, _ in
             hapticsEnabled && isDragging
         }

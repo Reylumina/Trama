@@ -59,7 +59,7 @@ extension EntityExtractor {
             }
 
             if !item.hardBoundaries.isEmpty {
-                updated.hardBoundaries = NarrativeTextUtilities.deduplicatedNonEmptyStrings(item.hardBoundaries)
+                updated.hardBoundaries = NarrativeText.deduplicatedNonEmptyStrings(item.hardBoundaries)
             }
 
             let changed = updated.identity != baseline.identity
@@ -130,11 +130,11 @@ extension EntityExtractor {
     ) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
-        let deduped = NarrativeTextUtilities.deduplicateCrossFieldText(
+        let deduped = NarrativeText.deduplicateCrossFieldText(
             primary: trimmed,
             referenceTexts: referenceTexts
         )
-        return NarrativeTextUtilities.trimToSentenceBoundary(deduped, maxLength: maxLength)
+        return NarrativeText.trimToSentenceBoundary(deduped, maxLength: maxLength)
     }
 
     static func isEntityMentionedInGrounding(
@@ -146,12 +146,12 @@ extension EntityExtractor {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && !EntityResolver.isGenericRoleTerm($0) }
         guard !candidates.isEmpty else { return false }
-        let normalizedText = NarrativeTextUtilities.normalizeName(text)
+        let normalizedText = NarrativeText.normalizeName(text)
         return candidates.contains { candidate in
             if text.localizedCaseInsensitiveContains(candidate) {
                 return true
             }
-            let normCandidate = NarrativeTextUtilities.normalizeName(candidate)
+            let normCandidate = NarrativeText.normalizeName(candidate)
             return normCandidate.count >= 2 && normalizedText.contains(normCandidate)
         }
     }

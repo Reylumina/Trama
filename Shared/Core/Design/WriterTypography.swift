@@ -288,7 +288,8 @@ enum WriterTypography {
         fontSize: CGFloat,
         lineSpacing: CGFloat,
         paragraphSpacing: CGFloat,
-        justified: Bool
+        justified: Bool,
+        foregroundColor: UIColor = .label
     ) -> NSAttributedString {
         let style = makeParagraphStyle(
             justified: justified,
@@ -299,7 +300,7 @@ enum WriterTypography {
             string: "\n",
             attributes: [
                 .font: UIFont.systemFont(ofSize: fontSize, weight: .regular),
-                .foregroundColor: UIColor.label,
+                .foregroundColor: foregroundColor,
                 .paragraphStyle: style,
             ]
         )

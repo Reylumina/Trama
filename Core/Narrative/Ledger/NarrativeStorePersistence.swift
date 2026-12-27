@@ -90,6 +90,16 @@ extension NarrativeStore {
             )
             pruneOrphanEntityFiles(expectedEntityFiles, in: stagingEntitiesDir, fileManager: fm)
 
+            if let expectedWriteToken {
+                let currentToken = Self.currentWriteToken(for: projectID)
+                guard currentToken == expectedWriteToken else {
+                    Self.logger.debug(
+                        "跳过过期叙事写入（提交前） projectID=\(projectID, privacy: .private) expected=\(expectedWriteToken) current=\(currentToken)"
+                    )
+                    return
+                }
+            }
+
             // 原子切换暂存目录至正式 `narrative/` 目录。
             if fm.fileExists(atPath: targetDir.path) {
                 _ = try fm.replaceItemAt(targetDir, withItemAt: stagingDir)
@@ -254,46 +264,44 @@ extension NarrativeStore {
     /// 孤立持久化单个实体页，不触碰兄弟实体或其他状态文件。
     func saveEntityPage(_ page: EntityPage, projectID: String) throws {
         do {
-            try Self.withProjectLock(for: projectID) {
-                let entDir = entitiesDirectory(projectID)
-                try FileManager.default.createDirectory(at: entDir, withIntermediateDirectories: true)
-                let encoder = Self.makeEncoder()
-                let decoder = Self.makeDecoder()
-                try fileStore.writeEncrypted(
-                    try encoder.encode(page),
-                    to: entityFileURL(entityID: page.id, projectID: projectID)
-                )
+            let entDir = entitiesDirectory(projectID)
+            try FileManager.default.createDirectory(at: entDir, withIntermediateDirectories: true)
+            let encoder = Self.makeEncoder()
+            let decoder = Self.makeDecoder()
+            try fileStore.writeEncrypted(
+                try encoder.encode(page),
+                to: entityFileURL(entityID: page.id, projectID: projectID)
+            )
 
-                let manifestFileURL = manifestURL(projectID)
-                switch fileStore.readEncryptedResult(manifestFileURL) {
-                case .loaded(let data):
-                    let decoded: Manifest?
-                    do {
-                        decoded = try decoder.decode(Manifest.self, from: data)
-                    } catch {
-                        Self.logger.error(
-                            "保存实体时解码 manifest 失败 projectID=\(projectID, privacy: .private): \(error.localizedDescription, privacy: .private)"
-                        )
-                        decoded = nil
-                    }
-                    if var manifest = decoded, !manifest.entityIDs.contains(page.id) {
-                        manifest.entityIDs = (manifest.entityIDs + [page.id]).sorted()
-                        try fileStore.writeEncrypted(
-                            try encoder.encode(manifest),
-                            to: manifestFileURL
-                        )
-                    }
-                case .keyUnavailable:
+            let manifestFileURL = manifestURL(projectID)
+            switch fileStore.readEncryptedResult(manifestFileURL) {
+            case .loaded(let data):
+                let decoded: Manifest?
+                do {
+                    decoded = try decoder.decode(Manifest.self, from: data)
+                } catch {
                     Self.logger.error(
-                        "保存实体时读取 manifest 失败：密钥不可用 projectID=\(projectID, privacy: .private)"
+                        "保存实体时解码 manifest 失败 projectID=\(projectID, privacy: .private): \(error.localizedDescription, privacy: .private)"
                     )
-                case .unreadable:
-                    Self.logger.error(
-                        "保存实体时读取 manifest 失败：密文损坏或不可读 projectID=\(projectID, privacy: .private)"
-                    )
-                case .missing:
-                    break
+                    decoded = nil
                 }
+                if var manifest = decoded, !manifest.entityIDs.contains(page.id) {
+                    manifest.entityIDs = (manifest.entityIDs + [page.id]).sorted()
+                    try fileStore.writeEncrypted(
+                        try encoder.encode(manifest),
+                        to: manifestFileURL
+                    )
+                }
+            case .keyUnavailable:
+                Self.logger.error(
+                    "保存实体时读取 manifest 失败：密钥不可用 projectID=\(projectID, privacy: .private)"
+                )
+            case .unreadable:
+                Self.logger.error(
+                    "保存实体时读取 manifest 失败：密文损坏或不可读 projectID=\(projectID, privacy: .private)"
+                )
+            case .missing:
+                break
             }
         } catch {
             Self.logger.error(

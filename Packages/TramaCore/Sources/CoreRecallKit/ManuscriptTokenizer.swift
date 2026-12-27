@@ -13,37 +13,12 @@ public enum ManuscriptTokenizer {
 
     public static let stopTokens: Set<String> = CJKTokenizerCore.baseStopTokens.union(instructionStopTokens)
 
-    private static let separators = CharacterSet.whitespacesAndNewlines
-        .union(.punctuationCharacters)
-
     /// 查询中的字面短语（按标点与空白切分），用于 BM25F 精确命中加分。
     public static func literalPhrases(in query: String) -> [String] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
-        var phrases: [String] = []
-        var seen: Set<String> = []
-        for segment in trimmed.components(separatedBy: separators) {
-            let clean = segment.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard clean.count >= 2 else { continue }
-            let key = clean.lowercased()
-            guard !stopTokens.contains(key), seen.insert(key).inserted else { continue }
-            phrases.append(clean)
-        }
-        return phrases.sorted {
-            if $0.count != $1.count { return $0.count > $1.count }
-            return $0 < $1
-        }
+        TextSearch.literalPhrases(in: query, stopTokens: stopTokens)
     }
 
     public static func weightedQueryTerms(for query: String) -> [BM25FEngine.QueryTerm] {
-        var terms: [BM25FEngine.QueryTerm] = []
-        for token in CJKTokenizerCore.tokenize(query, stopTokens: stopTokens)
-            where !stopTokens.contains(token.lowercased()) {
-            terms.append(BM25FEngine.QueryTerm(token: token, weight: 1.0))
-        }
-        for phrase in literalPhrases(in: query) {
-            terms.append(BM25FEngine.QueryTerm(token: phrase, weight: 1.35))
-        }
-        return BM25FEngine.deduplicateQueryTerms(terms)
+        TextSearch.weightedQueryTerms(for: query, stopTokens: stopTokens)
     }
 }

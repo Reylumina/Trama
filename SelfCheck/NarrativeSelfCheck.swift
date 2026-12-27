@@ -1,6 +1,6 @@
-import CoreNarrativeKit
 #if DEBUG
 import CoreContextKit
+import CoreNarrativeKit
 import Foundation
 
 extension SelfCheck {
@@ -150,14 +150,6 @@ extension SelfCheck {
                 return "JSON 存档叙事恢复 ok"
             }
         }
-
-
-        runNarrativeCacheAndToolsChecks()
-        runNarrativeLedgersAndMemoryChecks()
-        runNarrativePersistenceAndEventsChecks()
-        runNarrativeSyncAndPruningChecks()
-        runNarrativeOrchestratorAndHygieneChecks()
-        runNarrativeStyleAndRetrievalChecks()
     }
 }
 #endif

@@ -74,10 +74,11 @@ struct EntityPagesView: View {
             { "删除档案「\($0.name)」？" },
             item: $pendingDeletePage
         ) { target in
-            session.narrative.deleteEntityPage(
-                id: target.id
-            )
-            store.feedback.toast = "已删除档案"
+            if session.narrative.deleteEntityPage(id: target.id) {
+                store.feedback.toast = "已删除档案"
+            } else {
+                store.feedback.reportError("无法删除档案，当前账本不可写入或档案已不存在")
+            }
         }
         .task(id: session.narrative.revision) {
             reloadState()
@@ -132,7 +133,7 @@ struct EntityPagesView: View {
 
     private var sharedUniverseSection: some View {
         let enabledCount = store.settings.enabledUniverseEntries(
-            for: session.payload.enabledUniverseEntryIDs
+            for: session.enabledUniverseEntryIDs
         ).count
         let totalCount = store.settings.universeEntries.count
         let detail = totalCount == 0 ? "暂无词条" : "本书启用 \(enabledCount) / \(totalCount)"
@@ -174,7 +175,7 @@ struct EntityPagesView: View {
             Picker("按分类筛选", selection: kindSelectionBinding) {
                 Text("全部").tag(EntityKind?.none)
                 ForEach(allKinds, id: \.rawValue) { kind in
-                    Text(WorldViewSupport.entityKindLabel(kind))
+                    Text(WorldAuditTools.entityKindLabel(kind))
                         .tag(EntityKind?.some(kind))
                 }
             }
@@ -240,7 +241,7 @@ struct EntityPagesView: View {
         } header: {
             HStack {
                 AppSectionHeader(
-                    title: "\(WorldViewSupport.entityKindLabel(kind))（\(pages.count)）"
+                    title: "\(WorldAuditTools.entityKindLabel(kind))（\(pages.count)）"
                 )
                 Spacer(minLength: 0)
                 Button("显示全部") {
@@ -260,7 +261,7 @@ struct EntityPagesView: View {
                 entityRows(for: group)
             } header: {
                 AppSectionHeader(
-                    title: "\(WorldViewSupport.entityKindLabel(kind))（\(group.count)）"
+                    title: "\(WorldAuditTools.entityKindLabel(kind))（\(group.count)）"
                 )
             }
         }
@@ -331,11 +332,11 @@ struct EntityPagesView: View {
         var updated = page
         updated.enabled.toggle()
         updated.updatedAt = Date()
-        session.narrative.saveEntityPage(
-            updated,
-            isReplacement: true
-        )
-        store.feedback.showToast(updated.enabled ? "已启用「\(updated.name)」" : "已停用「\(updated.name)」")
+        if session.narrative.saveEntityPage(updated, isReplacement: true) {
+            store.feedback.showToast(updated.enabled ? "已启用「\(updated.name)」" : "已停用「\(updated.name)」")
+        } else {
+            store.feedback.reportError("保存失败，当前账本暂不可写入")
+        }
     }
 
     private func triggerExtractFromManuscript() {
@@ -360,7 +361,7 @@ struct EntityPagesView: View {
         isExtracting = true
         defer { isExtracting = false }
         do {
-            let result = try await WorldViewSupport.refreshEntitiesFromManuscript(
+            let result = try await WorldAuditTools.refreshEntitiesFromManuscript(
                 session: session,
                 store: store,
                 targetKind: activeSelectedKind
@@ -378,7 +379,7 @@ struct EntityPagesView: View {
 
     private func reloadState() {
         do {
-            let state = try WorldViewSupport.loadState(session: session, store: store)
+            let state = try WorldAuditTools.loadState(session: session, store: store)
 
             var factCounts: [String: Int] = [:]
             for fact in state.activeFacts.values where !fact.isRetracted {

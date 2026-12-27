@@ -113,7 +113,8 @@ enum ContextMenuSectionBuilder {
 }
 
 extension View {
-    /// 透明覆盖层挂载 `UIContextMenuInteraction`：原地弹出原生菜单且不展示抬起预览卡。
+    /// 透明覆盖层挂载 `UIContextMenuInteraction`：原地弹出原生菜单且不展示抬起预览卡，
+    /// 同时提供 VoiceOver 自定义动作以便无障碍用户触发全部菜单项。
     @ViewBuilder
     func writerContextMenu(
         enabled: Bool = true,
@@ -122,6 +123,15 @@ extension View {
         if enabled, let sections {
             overlay {
                 WriterContextMenuOverlay(buildSections: sections)
+            }
+            .accessibilityActions {
+                ForEach(
+                    Array(sections().flatMap(\.actions).enumerated()),
+                    id: \.offset
+                ) { _, item in
+                    Button(item.title, action: item.handler)
+                        .disabled(item.isDisabled)
+                }
             }
         } else {
             self

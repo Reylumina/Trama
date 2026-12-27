@@ -58,16 +58,20 @@ public struct POVBlindSpotFilter: Equatable, Sendable {
             let topic = belief.topic.trimmingCharacters(in: .whitespacesAndNewlines)
             guard topic.count >= 2 else { return false }
             let lowerTopic = topic.lowercased()
-            let sameSubject = belief.characterID == fact.entityID
-                || (!lowerPageName.isEmpty && lowerTopic.contains(lowerPageName))
-            guard sameSubject else { return false }
-
-            return lowerRawAttr.contains(lowerTopic)
+            let attributeMatches = lowerRawAttr.contains(lowerTopic)
                 || lowerLocalizedAttr.contains(lowerTopic)
                 || (localizedAttr.count >= 2 && lowerTopic.contains(lowerLocalizedAttr))
                 || (!lowerAttrBody.isEmpty && lowerAttrBody.contains(lowerTopic))
                 || (attrBody.count >= 2 && lowerTopic.contains(lowerAttrBody))
-                || lowerValue.contains(lowerTopic)
+            let valueMatches = lowerValue.contains(lowerTopic)
+            let sameSubject = belief.characterID == fact.entityID
+                || (!lowerPageName.isEmpty && lowerTopic.contains(lowerPageName))
+
+            // 跨实体事实若值或属性直接提及盲区主题，同样遮蔽以防旁路泄露。
+            if sameSubject {
+                return attributeMatches || valueMatches
+            }
+            return valueMatches || lowerRawAttr.contains(lowerTopic) || lowerLocalizedAttr.contains(lowerTopic)
         }
     }
 
@@ -76,10 +80,22 @@ public struct POVBlindSpotFilter: Equatable, Sendable {
         state.facts(for: page.id).filter { !masks(fact: $0, page: page) }
     }
 
-    /// 角色认知是否对当前 POV 可见：视角角色自身全可见，其余角色仅公开盲区/误认。
+    /// 角色认知是否对当前 POV 可见：视角角色自身全可见，其余角色仅公开且不触及 POV 盲区主题的误认。
     public func isBeliefVisible(_ belief: EpistemicBelief, pageID: String) -> Bool {
         guard let povCharacterID else { return true }
-        return pageID == povCharacterID || !belief.knowsSecret
+        if pageID == povCharacterID { return true }
+        return !belief.knowsSecret && !masks(text: belief.topic)
+    }
+
+    /// 返回剔除了命中 POV 盲区文本字段的只读档案副本。
+    public func redactedPage(for page: EntityPage) -> EntityPage {
+        guard !blindSpots.isEmpty else { return page }
+        var copy = page
+        if masks(text: copy.identity) { copy.identity = "" }
+        if masks(text: copy.summary) { copy.summary = "" }
+        copy.hardBoundaries = copy.hardBoundaries.filter { !masks(text: $0) }
+        copy.conflictWarnings = copy.conflictWarnings.filter { !masks(text: $0) }
+        return copy
     }
 
     /// 页面认知中当前 POV 可见的条目。

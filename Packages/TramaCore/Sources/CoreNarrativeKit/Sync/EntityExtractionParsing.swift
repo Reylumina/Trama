@@ -47,12 +47,12 @@ extension EntityExtractor {
         let lookupIndex = EntityResolver.EntityLookupIndex(pages: Array(mergedCatalog.values))
         var newEntityRefs: [String: EntityPage] = [:]
         for page in entityResult.upserts {
-            let nameKey = NarrativeTextUtilities.normalizeName(page.name)
+            let nameKey = NarrativeText.normalizeName(page.name)
             if !nameKey.isEmpty, newEntityRefs[nameKey] == nil {
                 newEntityRefs[nameKey] = page
             }
             for alias in page.aliases where !EntityResolver.isGenericRoleTerm(alias) {
-                let aliasKey = NarrativeTextUtilities.normalizeName(alias)
+                let aliasKey = NarrativeText.normalizeName(alias)
                 if !aliasKey.isEmpty, newEntityRefs[aliasKey] == nil {
                     newEntityRefs[aliasKey] = page
                 }
@@ -247,7 +247,7 @@ extension EntityExtractor {
                 kind: targetKind ?? parseKind(item.kind) ?? .character,
                 aliases: EntityResolver.sanitizedAliases(item.aliases, canonicalName: name),
                 triggerKeywords: item.triggerKeywords.filter {
-                    NarrativeTextUtilities.normalizeName($0) != NarrativeTextUtilities.normalizeName(name)
+                    NarrativeText.normalizeName($0) != NarrativeText.normalizeName(name)
                 },
                 activationMode: item.activationMode == "always" ? .always : .mentioned,
                 identity: item.identity,
@@ -288,8 +288,10 @@ extension EntityExtractor {
         state: inout EntityUpsertAccumulator
     ) {
         guard !input.name.isEmpty else { return }
-        if mode.isPlot, EntityResolver.isGenericRoleTerm(input.name) {
-            state.droppedCount += 1
+        if EntityResolver.isGenericRoleTerm(input.name) {
+            if mode.isPlot {
+                state.droppedCount += 1
+            }
             return
         }
 
@@ -363,7 +365,7 @@ extension EntityExtractor {
             merged.aliases + input.aliases + [input.name],
             canonicalName: merged.name
         )
-        let nextKeywords = NarrativeTextUtilities.deduplicatedNonEmptyStrings(
+        let nextKeywords = NarrativeText.deduplicatedNonEmptyStrings(
             merged.triggerKeywords + input.triggerKeywords
         )
         if input.changed == false,
@@ -398,7 +400,7 @@ extension EntityExtractor {
             )
         }
         if !input.hardBoundaries.isEmpty {
-            merged.hardBoundaries = NarrativeTextUtilities.deduplicatedNonEmptyStrings(
+            merged.hardBoundaries = NarrativeText.deduplicatedNonEmptyStrings(
                 merged.hardBoundaries + input.hardBoundaries
             )
         }
@@ -429,7 +431,7 @@ extension EntityExtractor {
             merged.aliases + input.aliases + [input.name],
             canonicalName: merged.name
         )
-        let nextKeywords = NarrativeTextUtilities.deduplicatedNonEmptyStrings(
+        let nextKeywords = NarrativeText.deduplicatedNonEmptyStrings(
             merged.triggerKeywords + input.triggerKeywords
         )
         let changed = nextAliases != merged.aliases
@@ -495,7 +497,6 @@ extension EntityExtractor {
         now: Date,
         state: inout EntityUpsertAccumulator
     ) -> EntityPage? {
-        guard !EntityResolver.isGenericRoleTerm(input.name) else { return nil }
         if let cleanGrounding = groundingText?.trimmingCharacters(in: .whitespacesAndNewlines),
            !cleanGrounding.isEmpty,
            !isEntityMentionedInGrounding(
@@ -516,11 +517,11 @@ extension EntityExtractor {
             maxLength: NarrativeConfig.EntityFieldLimit.identity,
             referenceTexts: []
         )
-        let dedupedSummary = NarrativeTextUtilities.deduplicateCrossFieldText(
+        let dedupedSummary = NarrativeText.deduplicateCrossFieldText(
             primary: input.summary,
             referenceTexts: [cleanIdentity]
         )
-        let cleanSummary = NarrativeTextUtilities.trimToSentenceBoundary(
+        let cleanSummary = NarrativeText.trimToSentenceBoundary(
             dedupedSummary.isEmpty ? input.summary : dedupedSummary,
             maxLength: NarrativeConfig.EntityFieldLimit.summary
         )
@@ -537,12 +538,12 @@ extension EntityExtractor {
             kind: input.kind,
             name: input.name,
             aliases: input.aliases,
-            triggerKeywords: NarrativeTextUtilities.deduplicatedNonEmptyStrings(input.triggerKeywords),
+            triggerKeywords: NarrativeText.deduplicatedNonEmptyStrings(input.triggerKeywords),
             activationMode: input.kind == .lore ? input.activationMode : .mentioned,
             summary: cleanSummary,
             identity: cleanIdentity,
             voiceProfile: cleanVoice,
-            hardBoundaries: NarrativeTextUtilities.deduplicatedNonEmptyStrings(input.hardBoundaries),
+            hardBoundaries: NarrativeText.deduplicatedNonEmptyStrings(input.hardBoundaries),
             updatedAt: now
         )
     }
@@ -577,7 +578,7 @@ extension EntityExtractor {
             name: input.name,
             aliases: input.aliases,
             triggerKeywords: input.triggerKeywords,
-            identity: NarrativeTextUtilities.trimToSentenceBoundary(
+            identity: NarrativeText.trimToSentenceBoundary(
                 incomingIdentity,
                 maxLength: NarrativeConfig.EntityFieldLimit.identity
             ),
@@ -592,16 +593,16 @@ extension EntityExtractor {
         page: EntityPage,
         into refs: inout [String: EntityPage]
     ) {
-        let nameKey = NarrativeTextUtilities.normalizeName(name)
+        let nameKey = NarrativeText.normalizeName(name)
         if !nameKey.isEmpty, refs[nameKey] == nil {
             refs[nameKey] = page
         }
-        let pageNameKey = NarrativeTextUtilities.normalizeName(page.name)
+        let pageNameKey = NarrativeText.normalizeName(page.name)
         if !pageNameKey.isEmpty, refs[pageNameKey] == nil {
             refs[pageNameKey] = page
         }
         for alias in aliases where !EntityResolver.isGenericRoleTerm(alias) {
-            let key = NarrativeTextUtilities.normalizeName(alias)
+            let key = NarrativeText.normalizeName(alias)
             if !key.isEmpty, refs[key] == nil {
                 refs[key] = page
             }

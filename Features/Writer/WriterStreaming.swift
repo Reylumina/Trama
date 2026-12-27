@@ -180,11 +180,13 @@ extension WriterController {
         outcome: StreamRoundOutcome,
         executions: [NarrativeToolExecution]
     ) {
+        request.hasContinuationTailTuple = false
         request.messages.append(
             .assistantToolCalls(
                 outcome.toolCalls,
                 content: outcome.text,
-                reasoningContent: outcome.reasoning.isEmpty ? nil : outcome.reasoning
+                reasoningContent: outcome.reasoning.isEmpty ? nil : outcome.reasoning,
+                reasoningSignature: outcome.reasoningSignature
             )
         )
         for exec in executions {
@@ -216,7 +218,7 @@ extension WriterController {
         let workspace = session.narrative.ensureState()
         let materializedState = workspace.currentState()
         let povCharacterID = workspace.activePOVCharacterID
-        let causalLimit = session.payload.continuationAnchor
+        let causalLimit = session.continuationAnchor
         let losslessHistory = calls.contains { $0.functionName == NarrativeReadTools.restoreTurnName }
             ? toolHistory
             : []

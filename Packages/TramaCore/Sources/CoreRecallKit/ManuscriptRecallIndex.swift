@@ -215,16 +215,13 @@ public struct ManuscriptRecallIndex: Sendable {
 
             let safeStart = max(0, min(chapterStart, ns.length))
             let safeEnd = max(safeStart, min(chapterEnd, ns.length))
-            let rawChapterText = ns.substring(with: NSRange(
-                location: safeStart,
-                length: safeEnd - safeStart
-            ))
+            let chapterCharacterCount = Self.characterCount(in: ns, range: NSRange(location: safeStart, length: safeEnd - safeStart))
             builtChapters.append(ChapterChunk(
                 id: chapterNumber,
                 title: def.title,
                 startParagraph: localParagraphs.first?.paragraphNumber ?? 0,
                 endParagraph: localParagraphs.last?.paragraphNumber ?? 0,
-                characterCount: rawChapterText.count,
+                characterCount: chapterCharacterCount,
                 utf16Range: NSRange(location: safeStart, length: safeEnd - safeStart),
                 paragraphs: localParagraphs
             ))
@@ -324,29 +321,20 @@ public struct ManuscriptRecallIndex: Sendable {
     private static func isSceneBreakSeparator(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        var hasDividerCharacter = false
-        for scalar in trimmed.unicodeScalars {
-            if CharacterSet.whitespacesAndNewlines.contains(scalar) {
-                continue
-            }
-            switch scalar.properties.generalCategory {
-            case .connectorPunctuation,
-                 .dashPunctuation,
-                 .openPunctuation,
-                 .closePunctuation,
-                 .initialPunctuation,
-                 .finalPunctuation,
-                 .otherPunctuation,
-                 .mathSymbol,
-                 .currencySymbol,
-                 .modifierSymbol,
-                 .otherSymbol:
-                hasDividerCharacter = true
-            default:
-                return false
-            }
+        let compact = trimmed.filter { !$0.isWhitespace }
+        guard !compact.isEmpty else { return false }
+        // 连续 4 个及以上省略号作为显式场景分隔线；短促省略号与对白标点保留在当前场景内。
+        if compact.count >= 4, compact.allSatisfy({ $0 == "…" }) {
+            return true
         }
-        return hasDividerCharacter
+        let narrativeBeatCharacters = Set("…—？！?!。，、；：\"'“”‘’「」『』()（）【】[]《》")
+        if compact.allSatisfy({ narrativeBeatCharacters.contains($0) }) {
+            return false
+        }
+        let dividerSymbols = Set("*-=_~·•・◇◆★☆✦✧※§#")
+        let nonDivider = compact.contains { !dividerSymbols.contains($0) }
+        guard !nonDivider else { return false }
+        return compact.count >= 3 || (compact.count >= 1 && Set(compact).count == 1 && "◇◆★☆✦✧※§".contains(compact.first!))
     }
 
     // MARK: - 因果截断与查询
@@ -426,6 +414,20 @@ public struct ManuscriptRecallIndex: Sendable {
 
     private static func isTrimmedWhitespace(_ unit: unichar) -> Bool {
         unit == 0x0009 || unit == 0x000A || unit == 0x000D || unit == 0x0020 || unit == 0x3000
+    }
+
+    private static func characterCount(in ns: NSString, range: NSRange) -> Int {
+        guard range.length > 0 else { return 0 }
+        var count = 0
+        var idx = range.location
+        let end = range.location + range.length
+        while idx < end {
+            let seq = ns.rangeOfComposedCharacterSequence(at: idx)
+            let next = seq.location + max(1, seq.length)
+            count += 1
+            idx = next
+        }
+        return count
     }
 
     public static func preview(of text: String, limit: Int) -> String {

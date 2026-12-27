@@ -56,11 +56,13 @@ private nonisolated func loadArchiveNarrative(
 /// 本块负责项目选择、导出打包及导入 / 导出按钮；导航和系统文件面板由 `SettingsArchivePage` 持有。
 struct ProjectArchiveSection: View {
     let store: AppStore
+    @Binding var isPreparingAnyExport: Bool
     let onPickFile: () -> Void
     let onExportReady: (Data, String) -> Void
 
     @State private var selectedProjectID: String?
     @State private var isPreparingExport = false
+    @State private var exportTask: Task<Void, Never>?
 
     var body: some View {
         Section {
@@ -79,7 +81,7 @@ struct ProjectArchiveSection: View {
                     isLoading: isPreparingExport
                 )
             }
-            .disabled(store.activeProjects.isEmpty || isPreparingExport)
+            .disabled(store.activeProjects.isEmpty || isPreparingAnyExport)
 
             Button(action: onPickFile) {
                 ArchiveActionRow(
@@ -88,6 +90,7 @@ struct ProjectArchiveSection: View {
                     isLoading: false
                 )
             }
+            .disabled(isPreparingAnyExport)
         } header: {
             AppSectionHeader(title: "书项目存档")
         }
@@ -95,6 +98,10 @@ struct ProjectArchiveSection: View {
             if selectedProjectID == nil {
                 selectedProjectID = store.activeProjects.first?.id
             }
+        }
+        .onDisappear {
+            exportTask?.cancel()
+            exportTask = nil
         }
     }
 
@@ -105,17 +112,24 @@ struct ProjectArchiveSection: View {
 
     @MainActor
     private func prepareExport() {
+        guard !isPreparingAnyExport else { return }
         guard let project = selectedProject else {
             store.feedback.errorMessage = "书架里还没有书项目"
             return
         }
         isPreparingExport = true
+        isPreparingAnyExport = true
         // 先将挂起的编辑变更同步落盘，再从磁盘读取全文，避免阻塞主线程并确保获取最新改动。
         let session = store.sessionRegistry.session(for: project.id)
         let files = store.fileStore
         let universeEntries = store.settings.universeEntries
-        Task { @MainActor in
-            defer { isPreparingExport = false }
+        exportTask?.cancel()
+        exportTask = Task { @MainActor in
+            defer {
+                isPreparingExport = false
+                isPreparingAnyExport = false
+                exportTask = nil
+            }
             do {
                 await session?.saveNowAndWait()
                 let data = try await Self.buildProjectArchiveData(
@@ -123,8 +137,10 @@ struct ProjectArchiveSection: View {
                     files: files,
                     universeEntries: universeEntries
                 )
+                guard !Task.isCancelled else { return }
                 onExportReady(data, Archive.filename(kind: .project))
             } catch {
+                guard !Task.isCancelled else { return }
                 store.feedback.errorMessage = error.localizedDescription
             }
         }
@@ -151,10 +167,12 @@ struct ProjectArchiveSection: View {
 /// 全量存档（JSON）：全部项目与设置（API Key 存 Keychain，不随存档导出）。
 struct FullArchiveSection: View {
     let store: AppStore
+    @Binding var isPreparingAnyExport: Bool
     let onPickFile: () -> Void
     let onExportReady: (Data, String) -> Void
 
     @State private var isPreparingExport = false
+    @State private var exportTask: Task<Void, Never>?
 
     var body: some View {
         Section {
@@ -170,7 +188,7 @@ struct FullArchiveSection: View {
                     isLoading: isPreparingExport
                 )
             }
-            .disabled(store.projects.isEmpty || isPreparingExport)
+            .disabled(store.projects.isEmpty || isPreparingAnyExport)
 
             Button(action: onPickFile) {
                 ArchiveActionRow(
@@ -179,24 +197,37 @@ struct FullArchiveSection: View {
                     isLoading: false
                 )
             }
+            .disabled(isPreparingAnyExport)
         } header: {
             AppSectionHeader(title: "全部项目")
+        }
+        .onDisappear {
+            exportTask?.cancel()
+            exportTask = nil
         }
     }
 
     @MainActor
     private func prepareExport() {
+        guard !isPreparingAnyExport else { return }
         guard !store.projects.isEmpty else {
             store.feedback.errorMessage = "书架里还没有书项目"
             return
         }
         isPreparingExport = true
+        isPreparingAnyExport = true
         let projects = store.projects
         let sessions = projects.compactMap { store.sessionRegistry.session(for: $0.id) }
         let files = store.fileStore
         let settings = store.settings
-        Task { @MainActor in
-            defer { isPreparingExport = false }
+        let activeProjectID = store.sessionRegistry.activeProjectID ?? ""
+        exportTask?.cancel()
+        exportTask = Task { @MainActor in
+            defer {
+                isPreparingExport = false
+                isPreparingAnyExport = false
+                exportTask = nil
+            }
             do {
                 for session in sessions {
                     await session.saveNowAndWait()
@@ -204,10 +235,13 @@ struct FullArchiveSection: View {
                 let data = try await Self.buildFullArchiveData(
                     projects: projects,
                     files: files,
-                    settings: settings
+                    settings: settings,
+                    activeProjectID: activeProjectID
                 )
+                guard !Task.isCancelled else { return }
                 onExportReady(data, Archive.filename(kind: .full))
             } catch {
+                guard !Task.isCancelled else { return }
                 store.feedback.errorMessage = error.localizedDescription
             }
         }
@@ -216,7 +250,8 @@ struct FullArchiveSection: View {
     private nonisolated static func buildFullArchiveData(
         projects: [Project],
         files: FileStore,
-        settings: AppSettings
+        settings: AppSettings,
+        activeProjectID: String
     ) async throws -> Data {
         // 宇宙条目随 settings.universeEntries 统一保存一次，不在每本书内重复写入。
         let backups = try projects.map { project -> Archive.ProjectBackup in
@@ -228,6 +263,10 @@ struct FullArchiveSection: View {
                 narrative: narrative
             )
         }
-        return try Archive.makeFullArchive(settings: settings, projects: backups)
+        return try Archive.makeFullArchive(
+            settings: settings,
+            projects: backups,
+            activeProjectID: activeProjectID
+        )
     }
 }

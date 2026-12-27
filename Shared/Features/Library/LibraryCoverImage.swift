@@ -4,6 +4,24 @@ import CoreModelKit
 import SwiftUI
 import UIKit
 
+private struct CoverPayloadKey: Equatable {
+    let count: Int
+    let prefix: String
+    let suffix: String
+
+    init(_ payload: String?) {
+        guard let payload else {
+            count = 0
+            prefix = ""
+            suffix = ""
+            return
+        }
+        count = payload.count
+        prefix = String(payload.prefix(32))
+        suffix = String(payload.suffix(32))
+    }
+}
+
 struct LibraryCoverImage: View {
     /// `Project.coverImagePayload`，base64 编码的 PNG，可能为空。
     let payload: String?
@@ -44,7 +62,7 @@ struct LibraryCoverImage: View {
         }
         .frame(width: width, height: height)
         .clipShape(shape)
-        .task(id: payload) { await loadThumbnail() }
+        .task(id: CoverPayloadKey(payload)) { await loadThumbnail() }
         // 书名就在同一行，封面属于重复信息，VoiceOver 只读行内容。
         .accessibilityHidden(true)
     }
@@ -69,29 +87,23 @@ struct LibraryCoverImage: View {
 
     @MainActor
     private func loadThumbnail() async {
-        guard let raw = payload?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty
-        else {
+        guard let payload, !payload.isEmpty else {
             image = nil
             return
         }
 
-        // 使用内容哈希作为缓存键，避免等长 PNG 文件头碰撞导致封面串图。
-        let key = ContentHash.of(raw)
-        if let cached = await CoverThumbnailCache.shared.image(for: key) {
-            image = cached
-            return
-        }
-
         image = nil
-        let decoded = await LibraryCoverImage.decodeThumbnail(raw: raw, key: key)
+        let decoded = await LibraryCoverImage.decodeThumbnail(payload: payload)
 
         guard !Task.isCancelled else { return }
         image = decoded
     }
 
-    /// 在后台将 Base64 解码为 240×320 缩略图；解码失败返回 nil 并降级显示书脊占位。
-    private nonisolated static func decodeThumbnail(raw: String, key: String) async -> UIImage? {
+    /// 在后台完成空白修剪、内容哈希与 Base64 解码为 240×320 缩略图；失败返回 nil 并降级显示书脊占位。
+    private nonisolated static func decodeThumbnail(payload: String) async -> UIImage? {
+        let raw = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        let key = ContentHash.of(raw)
         if let cached = await CoverThumbnailCache.shared.image(for: key) {
             return cached
         }

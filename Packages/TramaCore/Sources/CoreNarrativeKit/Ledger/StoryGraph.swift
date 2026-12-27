@@ -166,24 +166,13 @@ public struct StoryGraph: Codable, Hashable, Sendable {
         guard nodes[node.id] == nil else {
             throw StoryGraphError.duplicateNodeID(node.id)
         }
-        let parentID = node.parentID
-        if let parentID {
+        if let parentID = node.parentID {
             guard parentID != node.id else {
                 throw StoryGraphError.cycleDetected(nodeID: node.id, ancestorID: parentID)
             }
+            // 新节点不在图中，只需校验父节点存在即可保证不会引入环。
             guard nodes[parentID] != nil else {
                 throw StoryGraphError.missingParent(nodeID: node.id, parentID: parentID)
-            }
-            var visited: Set<String> = [node.id]
-            var cursor: String? = parentID
-            while let currentID = cursor {
-                guard visited.insert(currentID).inserted else {
-                    throw StoryGraphError.cycleDetected(nodeID: node.id, ancestorID: currentID)
-                }
-                guard let ancestor = nodes[currentID] else {
-                    throw StoryGraphError.missingParent(nodeID: node.id, parentID: currentID)
-                }
-                cursor = ancestor.parentID
             }
         }
         nodes[node.id] = node
@@ -281,27 +270,35 @@ public struct StoryGraph: Codable, Hashable, Sendable {
         return reversed.reversed()
     }
 
-    /// 沿线性时间线依次归约节点增量与修订补丁重建目标状态。
-    public func replay(to targetNodeID: String? = nil) throws -> NarrativeSnapshot {
+    /// 沿线性时间线依次归约节点增量与修订补丁重建目标状态，并返回已接受的实体合并指令链。
+    public func replayWithMerges(
+        to targetNodeID: String? = nil
+    ) throws -> (snapshot: NarrativeSnapshot, acceptedMerges: [EntityMergeDirective]) {
         let path = try lineage(to: targetNodeID ?? headNodeID)
         var state = StateReducer.emptyState(rootNodeID: rootNodeID)
+        var acceptedMerges: [EntityMergeDirective] = []
         for node in path {
-            StateReducer.apply(
+            acceptedMerges.append(contentsOf: StateReducer.apply(
                 delta: node.delta,
                 nodeID: node.id,
                 timestamp: node.createdAt,
                 to: &state
-            )
+            ))
             for amendment in node.amendments {
-                StateReducer.apply(
+                acceptedMerges.append(contentsOf: StateReducer.apply(
                     delta: amendment,
                     nodeID: node.id,
                     timestamp: node.createdAt,
                     to: &state
-                )
+                ))
             }
         }
-        return state
+        return (state, acceptedMerges)
+    }
+
+    /// 沿线性时间线依次归约节点增量与修订补丁重建目标状态。
+    public func replay(to targetNodeID: String? = nil) throws -> NarrativeSnapshot {
+        try replayWithMerges(to: targetNodeID).snapshot
     }
 
     /// 向指定节点原地追加账本修订补丁。

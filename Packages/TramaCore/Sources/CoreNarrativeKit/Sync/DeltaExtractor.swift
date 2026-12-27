@@ -442,7 +442,7 @@ public enum DeltaExtractor {
         now: Date,
         droppedSpeculativeCount: inout Int
     ) -> DeltaEntityContext {
-        let extraction = parseNewEntityItems(
+        let extraction = EntityExtractor.upsertNewEntitiesForPlot(
             dto.newEntities,
             excerpt: excerpt,
             pageIndex: pageIndex,

@@ -213,6 +213,7 @@ struct ManuscriptTextEditor: UIViewRepresentable {
         /// 当前防抖窗口内累积的编辑范围（原文本 UTF-16 坐标系）与替换长度。
         private var pendingEditRange: NSRange?
         private var pendingReplacementLength = 0
+        private var expectedTextLengthAfterPendingEdit: Int?
         private var editSpanUncertain = false
         private weak var lastReportedUndoManager: UndoManager?
 
@@ -260,16 +261,18 @@ struct ManuscriptTextEditor: UIViewRepresentable {
             hasPendingText = false
             pendingEditRange = nil
             pendingReplacementLength = 0
+            expectedTextLengthAfterPendingEdit = nil
             editSpanUncertain = false
         }
 
         private func commitText(from textView: UITextView) {
-            guard hasPendingText else { return }
+            guard hasPendingText, textView.markedTextRange == nil else { return }
             hasPendingText = false
             let range = editSpanUncertain ? nil : pendingEditRange
             let replacementLength = pendingReplacementLength
             pendingEditRange = nil
             pendingReplacementLength = 0
+            expectedTextLengthAfterPendingEdit = nil
             editSpanUncertain = false
             parent.onTextEdit?(textView.text ?? "", range, replacementLength)
         }
@@ -288,9 +291,12 @@ struct ManuscriptTextEditor: UIViewRepresentable {
         ) -> Bool {
             if textView.markedTextRange != nil {
                 editSpanUncertain = true
+                expectedTextLengthAfterPendingEdit = nil
                 return true
             }
+            let currentLength = (textView.text as NSString?)?.length ?? 0
             let replacementLength = (text as NSString).length
+            expectedTextLengthAfterPendingEdit = currentLength - range.length + replacementLength
             guard !editSpanUncertain else { return true }
             if !hasPendingText || pendingEditRange == nil {
                 pendingEditRange = range
@@ -321,6 +327,16 @@ struct ManuscriptTextEditor: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
+            if textView.markedTextRange != nil {
+                editSpanUncertain = true
+                expectedTextLengthAfterPendingEdit = nil
+                return
+            }
+            if let expected = expectedTextLengthAfterPendingEdit,
+               (textView.text as NSString?)?.length != expected {
+                pendingEditRange = nil
+                editSpanUncertain = true
+            }
             hasPendingText = true
             pendingCommit?.cancel()
             let delay = Duration.milliseconds(400)
@@ -350,7 +366,12 @@ struct ManuscriptTextEditor: UIViewRepresentable {
             if !parent.isEditable {
                 let location = textView.selectedRange.location
                 if parent.cursor != location {
-                    parent.cursor = location
+                    Task { @MainActor [weak self] in
+                        guard let self, !self.parent.isEditable else { return }
+                        if self.parent.cursor != location {
+                            self.parent.cursor = location
+                        }
+                    }
                 }
                 return
             }

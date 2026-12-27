@@ -39,6 +39,33 @@ extension DeltaExtractor {
         "\(nodeID)_\(prefix)_\(index)_\(ContentHash.of(seed).prefix(8))"
     }
 
+    public struct RelaxedAnchorIndex: Sendable {
+        fileprivate let haystack: String
+        fileprivate let utf16Starts: [Int]
+        fileprivate let utf16Ends: [Int]
+
+        fileprivate init(excerpt: String) {
+            var strippedChars: [Character] = []
+            var utf16Starts: [Int] = []
+            var utf16Ends: [Int] = []
+            var utf16Cursor = 0
+            for ch in excerpt {
+                let chLen = ch.utf16.count
+                if !DeltaExtractor.relaxedAnchorIgnoredChars.contains(ch) {
+                    for lowerChar in ch.lowercased() {
+                        strippedChars.append(lowerChar)
+                        utf16Starts.append(utf16Cursor)
+                        utf16Ends.append(utf16Cursor + chLen)
+                    }
+                }
+                utf16Cursor += chLen
+            }
+            self.haystack = String(strippedChars)
+            self.utf16Starts = utf16Starts
+            self.utf16Ends = utf16Ends
+        }
+    }
+
     public struct DeltaParsingContext {
         public let excerpt: String
         public let nodeID: String
@@ -49,6 +76,31 @@ extension DeltaExtractor {
         public let newEntityRefs: [String: EntityPage]
         public let shouldResolveEntities: Bool
         public let now: Date
+        public let relaxedIndex: RelaxedAnchorIndex
+
+        public init(
+            excerpt: String,
+            nodeID: String,
+            pageIndex: Int,
+            baseUTF16Offset: Int,
+            entityLookup: EntityResolver.EntityLookupIndex,
+            idMapping: EntityResolver.ExtractionIDMapping?,
+            newEntityRefs: [String: EntityPage],
+            shouldResolveEntities: Bool,
+            now: Date,
+            relaxedIndex: RelaxedAnchorIndex? = nil
+        ) {
+            self.excerpt = excerpt
+            self.nodeID = nodeID
+            self.pageIndex = pageIndex
+            self.baseUTF16Offset = baseUTF16Offset
+            self.entityLookup = entityLookup
+            self.idMapping = idMapping
+            self.newEntityRefs = newEntityRefs
+            self.shouldResolveEntities = shouldResolveEntities
+            self.now = now
+            self.relaxedIndex = relaxedIndex ?? RelaxedAnchorIndex(excerpt: excerpt)
+        }
     }
 
     public static func parseFactItems(
@@ -83,12 +135,13 @@ extension DeltaExtractor {
                 quote: item.quote,
                 in: context.excerpt,
                 pageIndex: context.pageIndex,
-                baseUTF16Offset: context.baseUTF16Offset
+                baseUTF16Offset: context.baseUTF16Offset,
+                relaxedIndex: context.relaxedIndex
             )
-            // 写前原文证据门控：未命中原文引用且非撤回事件的推测性事实拒绝写入活跃账本。
+            // 写前原文证据门控：未命中原文引用的事实拒绝写入活跃账本；无引号的显式撤回应经 negated_fact_ids 提交。
             if anchor == nil {
                 ungroundedCount += 1
-                if !item.retracted { continue }
+                continue
             }
             factEvents.append(
                 WorldFactEvent(
@@ -262,7 +315,8 @@ extension DeltaExtractor {
                 quote: item.quote,
                 in: context.excerpt,
                 pageIndex: context.pageIndex,
-                baseUTF16Offset: context.baseUTF16Offset
+                baseUTF16Offset: context.baseUTF16Offset,
+                relaxedIndex: context.relaxedIndex
             ) else {
                 droppedSpeculativeCount += 1
                 continue
@@ -354,8 +408,8 @@ extension DeltaExtractor {
         incomingTopic: String
     ) -> Bool {
         guard !existing.isRetracted else { return false }
-        let normTopic = NarrativeTextUtilities.normalizeName(incomingTopic)
-        let existingNorm = NarrativeTextUtilities.normalizeName(existing.topic)
+        let normTopic = NarrativeText.normalizeName(incomingTopic)
+        let existingNorm = NarrativeText.normalizeName(existing.topic)
         guard !normTopic.isEmpty, !existingNorm.isEmpty else { return false }
         if normTopic == existingNorm { return true }
         let shorter = min(normTopic.count, existingNorm.count)
@@ -379,7 +433,8 @@ extension DeltaExtractor {
         quote: String,
         in excerpt: String,
         pageIndex: Int,
-        baseUTF16Offset: Int
+        baseUTF16Offset: Int,
+        relaxedIndex: RelaxedAnchorIndex? = nil
     ) -> TextSpanAnchor? {
         let cleanQuote = quote.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanQuote.isEmpty else { return nil }
@@ -409,7 +464,8 @@ extension DeltaExtractor {
         }
 
         let relaxedQuote = stripped.isEmpty ? cleanQuote : stripped
-        guard let relaxedRange = relaxedAnchorRange(of: relaxedQuote, in: excerpt) else {
+        let index = relaxedIndex ?? RelaxedAnchorIndex(excerpt: excerpt)
+        guard let relaxedRange = relaxedAnchorRange(of: relaxedQuote, in: index) else {
             return nil
         }
         let matchedSlice = nsExcerpt.substring(with: relaxedRange)
@@ -471,39 +527,23 @@ extension DeltaExtractor {
     }
 
     /// 对空白与全半角标点容错的原文对齐：仅在去标点后不少于 4 个字符时启用，返回原始 `excerpt` 的 UTF-16 区间。
-    private static func relaxedAnchorRange(of quote: String, in excerpt: String) -> NSRange? {
+    private static func relaxedAnchorRange(of quote: String, in index: RelaxedAnchorIndex) -> NSRange? {
         let normalizedQuoteChars = quote.lowercased().filter { !relaxedAnchorIgnoredChars.contains($0) }
         guard normalizedQuoteChars.count >= 4 else { return nil }
         let normalizedQuote = String(normalizedQuoteChars)
 
-        var strippedChars: [Character] = []
-        var utf16Starts: [Int] = []
-        var utf16Ends: [Int] = []
-        var utf16Cursor = 0
-        for ch in excerpt {
-            let chLen = ch.utf16.count
-            if !relaxedAnchorIgnoredChars.contains(ch) {
-                for lowerChar in ch.lowercased() {
-                    strippedChars.append(lowerChar)
-                    utf16Starts.append(utf16Cursor)
-                    utf16Ends.append(utf16Cursor + chLen)
-                }
-            }
-            utf16Cursor += chLen
-        }
-
-        let haystack = String(strippedChars)
+        let haystack = index.haystack
         guard let found = haystack.range(of: normalizedQuote) else { return nil }
         let startIndex = haystack.distance(from: haystack.startIndex, to: found.lowerBound)
         let matchCount = haystack.distance(from: found.lowerBound, to: found.upperBound)
         let endIndex = startIndex + matchCount - 1
         guard startIndex >= 0,
               endIndex >= startIndex,
-              endIndex < utf16Starts.count else {
+              endIndex < index.utf16Starts.count else {
             return nil
         }
-        let startUTF16 = utf16Starts[startIndex]
-        let endUTF16 = utf16Ends[endIndex]
+        let startUTF16 = index.utf16Starts[startIndex]
+        let endUTF16 = index.utf16Ends[endIndex]
         guard endUTF16 > startUTF16 else { return nil }
         return NSRange(location: startUTF16, length: endUTF16 - startUTF16)
     }
@@ -527,6 +567,6 @@ extension DeltaExtractor {
                 newEntityRefs: newEntityRefs
             )?.id
         }
-        return NarrativeTextUtilities.deduplicatedNonEmptyStrings(mappedIDs)
+        return NarrativeText.deduplicatedNonEmptyStrings(mappedIDs)
     }
 }

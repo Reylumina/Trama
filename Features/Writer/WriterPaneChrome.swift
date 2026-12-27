@@ -71,6 +71,7 @@ extension WriterPane {
         } label: {
             Label("正文发送范围…", systemImage: "text.alignleft")
         }
+        .disabled(controller.isBusy)
         Button {
             openSheet(.sceneBoundary)
         } label: {
@@ -105,7 +106,7 @@ extension WriterPane {
 
         Divider()
 
-        if session.payload.continuationAnchor == nil {
+        if session.continuationAnchor == nil {
             Button {
                 setAnchor()
             } label: {
@@ -198,9 +199,10 @@ extension WriterPane {
     private func providerModelLabel(_ provider: ProviderSetting) -> String {
         let model = provider.resolvedModel
         let base = model.isEmpty ? provider.kind.displayName : model
-        let capability = provider.thinkingCapability
+        let cache = store.credentials.environment.thinkingCache
+        let capability = provider.thinkingCapability(cache: cache)
         guard capability.isSupported else { return base }
-        return "\(base) · \(capability.label(for: provider.effectiveThinkingLevel))"
+        return "\(base) · \(capability.label(for: provider.effectiveThinkingLevel(cache: cache)))"
     }
 
     private var modelLabel: String {
@@ -342,7 +344,8 @@ extension WriterPane {
             session: session,
             onFillInstruction: { instruction in
                 composer.text = instruction
-                session.payload.composerDraft = instruction
+                session.conversation.composerDraft = instruction
+                session.scheduleSave()
             },
             onSendInstruction: { instruction in
                 dismissKeyboard()

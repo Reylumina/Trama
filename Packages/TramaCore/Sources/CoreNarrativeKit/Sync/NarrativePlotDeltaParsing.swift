@@ -116,26 +116,6 @@ extension DeltaExtractor {
             .map(\.event)
     }
 
-    public static func parseNewEntityItems(
-        _ rawEntities: [ExtractionSchema.EntityItemDTO],
-        excerpt: String,
-        pageIndex: Int,
-        baseUTF16Offset: Int,
-        knownEntities: [EntityPage],
-        idMapping: EntityResolver.ExtractionIDMapping?,
-        now: Date
-    ) -> (upserts: [EntityPage], newEntityRefs: [String: EntityPage], droppedCount: Int) {
-        EntityExtractor.upsertNewEntitiesForPlot(
-            rawEntities,
-            excerpt: excerpt,
-            pageIndex: pageIndex,
-            baseUTF16Offset: baseUTF16Offset,
-            knownEntities: knownEntities,
-            idMapping: idMapping,
-            now: now
-        )
-    }
-
     public static func parseEventItems(
         _ rawEvents: [ExtractionSchema.EventItemDTO],
         activeEvents: [EpisodicEvent],

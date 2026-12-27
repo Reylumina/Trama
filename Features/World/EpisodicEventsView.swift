@@ -325,7 +325,7 @@ private struct EpisodicEventEditorSheet: View {
         _outcomeDraft = State(initialValue: existing?.outcome ?? "")
         _status = State(initialValue: existing?.status ?? .ongoing)
         _selectedEntityIDs = State(initialValue: Set(existing?.participantEntityIDs ?? []))
-        _availableEntities = State(initialValue: WorldViewSupport.sortedEnabledEntities(from: session))
+        _availableEntities = State(initialValue: WorldAuditTools.sortedEnabledEntities(from: session))
     }
 
     private var trimmedTitle: String {
@@ -353,7 +353,7 @@ private struct EpisodicEventEditorSheet: View {
             .narrativeErrorAlert($errorMessage)
             .task {
                 let workspace = session.narrative.ensureState()
-                availableEntities = WorldViewSupport.sortedEnabledEntities(from: workspace.currentState())
+                availableEntities = WorldAuditTools.sortedEnabledEntities(from: workspace.currentState())
             }
         }
     }
@@ -430,14 +430,11 @@ private struct EpisodicEventEditorSheet: View {
             status: status,
             authority: .authorDirective,
             quoteAnchor: existing?.quoteAnchor,
+            firstSeenUTF16Offset: existing?.firstSeenUTF16Offset,
             nodeID: headID,
             updatedAt: Date()
         )
-        let removedIDs = existing.map { [$0.id] } ?? []
-        let delta = PlotNodeDelta(
-            episodicEvents: [event],
-            removedEpisodicEventIDs: removedIDs
-        )
+        let delta = PlotNodeDelta(episodicEvents: [event])
         do {
             _ = try session.narrative.commitDelta(
                 delta,

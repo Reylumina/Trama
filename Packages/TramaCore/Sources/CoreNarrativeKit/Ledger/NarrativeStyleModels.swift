@@ -10,6 +10,7 @@ public struct CorpusEntry: Identifiable, Codable, Hashable, Sendable {
     public var text: String
     public var category: String
     public var tags: [String]
+    public var registerProfile: StyleDistiller.RegisterProfile?
     public var createdAt: Date
 
     public init(
@@ -19,6 +20,7 @@ public struct CorpusEntry: Identifiable, Codable, Hashable, Sendable {
         text: String,
         category: String = "",
         tags: [String] = [],
+        registerProfile: StyleDistiller.RegisterProfile? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -27,6 +29,7 @@ public struct CorpusEntry: Identifiable, Codable, Hashable, Sendable {
         self.text = text
         self.category = category
         self.tags = tags
+        self.registerProfile = registerProfile
         self.createdAt = createdAt
     }
 }

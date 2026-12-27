@@ -1,6 +1,6 @@
+#if DEBUG
 import CoreContextKit
 import CoreLLMKit
-#if DEBUG
 import CoreModelKit
 import CoreTextKit
 import Foundation
@@ -12,9 +12,9 @@ enum ArchiveChecks {
             try checkRoundTrip()
             return "项目与全量存档往返通过"
         }
-        SelfCheckRunner.check("archive.legacyRejected") {
-            try checkLegacyRejected()
-            return "旧格式存档拒绝通过"
+        SelfCheckRunner.check("archive.unsupportedFormatRejected") {
+            try checkUnsupportedFormatRejected()
+            return "不支持格式存档拒绝通过"
         }
         SelfCheckRunner.check("archive.restore") {
             try checkRestore()
@@ -81,15 +81,15 @@ enum ArchiveChecks {
         try SelfCheckRunner.expect(full.projects.count == 1 && full.activeProjectID == project.id, "全量备份项目列表往返不一致")
     }
 
-    private static func checkLegacyRejected() throws {
-        let legacy = """
+    private static func checkUnsupportedFormatRejected() throws {
+        let unsupported = """
         {"format":"trama-project-backup","version":2,"compression":"none","createdAt":0,"payload":{"formatVersion":2,"createdAt":0,"projects":[]}}
         """
-        try SelfCheckRunner.expectThrows(ArchiveError.self, "Trama 旧格式备份应被拒绝，不应兼容导入") {
-            try Archive.openAny(Data(legacy.utf8))
+        try SelfCheckRunner.expectThrows(ArchiveError.self, "Trama 格式备份应被拒绝") {
+            try Archive.openAny(Data(unsupported.utf8))
         } validate: { error in
             guard case .unsupportedFormat = error else {
-                throw SelfCheckRunner.Failure(message: "旧格式拒绝原因应为 unsupportedFormat，实际 \(error)")
+                throw SelfCheckRunner.Failure(message: "拒绝原因应为 unsupportedFormat，实际 \(error)")
             }
         }
     }
@@ -133,6 +133,12 @@ enum ArchiveChecks {
 
         let merged = Archive.mergeSettings(imported, into: local)
         try SelfCheckRunner.expectEqual(merged.providers.map(\.id), [localProvider.id], "合并后本机 providers 丢失")
+        var importedWithForeign = imported
+        importedWithForeign.providers = [ProviderSetting(id: "foreign-provider", kind: .openRouter)]
+        importedWithForeign.activeProviderID = "foreign-provider"
+        let mergedForeign = Archive.mergeSettings(importedWithForeign, into: local)
+        try SelfCheckRunner.expectEqual(mergedForeign.providers.map(\.id), [localProvider.id], "存档非空 providers 不得覆盖本机供应方")
+        try SelfCheckRunner.expectEqual(mergedForeign.activeProviderID, localProvider.id, "合并后 activeProviderID 应保持有效")
         try SelfCheckRunner.expectEqual(merged.theme, .dark, "合并后本机 theme 被覆盖")
         try SelfCheckRunner.expectEqual(merged.lightPaperTheme, .ochreGazette, "合并后本机 lightPaperTheme 被覆盖")
         try SelfCheckRunner.expectEqual(merged.bodyFontSize, 22, "合并后本机 bodyFontSize 被覆盖")

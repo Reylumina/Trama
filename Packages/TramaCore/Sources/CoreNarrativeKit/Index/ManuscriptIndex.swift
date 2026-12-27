@@ -192,6 +192,7 @@ public enum ManuscriptIndex {
             let windows: [SentenceWindow]
             let windowBodyTokens: [[String]]
             let windowEntityTokens: [[String]]
+            let tokenToWindows: [String: [Int]]
             let pageDF: [String: Int]
             let pageBodyTokenCount: Int
             let pageEntityTokenCount: Int
@@ -247,6 +248,7 @@ public enum ManuscriptIndex {
                 windows: baseData.windows,
                 windowBodyTokens: baseData.windowBodyTokens,
                 windowEntityTokens: stats.windowEntityTokens,
+                tokenToWindows: stats.tokenToWindows,
                 pageDF: stats.pageDF,
                 pageBodyTokenCount: baseData.pageBodyTokenCount,
                 pageEntityTokenCount: stats.pageEntityTokenCount,
@@ -261,13 +263,10 @@ public enum ManuscriptIndex {
             let windows = ManuscriptIndex.buildSentenceWindows(from: text).map {
                 SentenceWindow(text: $0.text, utf16Start: $0.utf16Start, utf16Length: $0.utf16Length)
             }
-            var bodies: [[String]] = []
-            bodies.reserveCapacity(windows.count)
+            let bodies = CJKTokenizerCore.tokenizeBatch(windows.map(\.text))
             var bodyCount = 0
-            for window in windows {
-                let bodyTokens = ManuscriptIndex.tokenize(window.text, includeDomainMatches: false)
-                bodies.append(bodyTokens)
-                bodyCount += bodyTokens.count
+            for tokens in bodies {
+                bodyCount += tokens.count
             }
             return (windows, bodies, bodyCount)
         }
@@ -278,12 +277,14 @@ public enum ManuscriptIndex {
             sortedTerms: [String]
         ) -> (
             windowEntityTokens: [[String]],
+            tokenToWindows: [String: [Int]],
             pageDF: [String: Int],
             pageEntityTokenCount: Int,
             pageNonEmptyEntityWindows: Int
         ) {
             var windowEntityTokens: [[String]] = []
             windowEntityTokens.reserveCapacity(windows.count)
+            var tokenToWindows: [String: [Int]] = [:]
             var pageDF: [String: Int] = [:]
             var pageEntityTokenCount = 0
             var pageNonEmptyEntityWindows = 0
@@ -299,9 +300,10 @@ public enum ManuscriptIndex {
                 let seenInWindow = Set(windowBodyTokens[localIdx]).union(entityTokens)
                 for token in seenInWindow {
                     pageDF[token, default: 0] += 1
+                    tokenToWindows[token, default: []].append(localIdx)
                 }
             }
-            return (windowEntityTokens, pageDF, pageEntityTokenCount, pageNonEmptyEntityWindows)
+            return (windowEntityTokens, tokenToWindows, pageDF, pageEntityTokenCount, pageNonEmptyEntityWindows)
         }
 
         public mutating func removePages(from startIndex: Int) {
@@ -410,16 +412,19 @@ public enum ManuscriptIndex {
                 totalEntityTokens += page.pageEntityTokenCount
                 nonEmptyEntityDocs += page.pageNonEmptyEntityWindows
 
-                var pageHasHit = false
+                var hitWindowIndices = Set<Int>()
                 for token in queryTokenSet {
                     if let count = page.pageDF[token], count > 0 {
                         globalDF[token, default: 0] += count
-                        pageHasHit = true
+                        if let indices = page.tokenToWindows[token] {
+                            hitWindowIndices.formUnion(indices)
+                        }
                     }
                 }
-                // 页级 DF 剪枝：整页未命中任何查询词时直接跳过窗口扫描。
-                guard pageHasHit else { return }
-                for (localIdx, window) in page.windows.enumerated() {
+                // 倒排窗口索引剪枝：仅收集至少命中一个查询词的窗口。
+                guard !hitWindowIndices.isEmpty else { return }
+                for localIdx in hitWindowIndices.sorted() {
+                    let window = page.windows[localIdx]
                     matchedCandidates.append((
                         globalIndex: pageBaseIndex + localIdx,
                         text: window.text,
@@ -531,15 +536,15 @@ public enum ManuscriptIndex {
 
         let sortedTerms = sortedDomainTerms(domainTerms)
         let totalWindows = windows.count
+        let bodyTokenLists = CJKTokenizerCore.tokenizeBatch(windows.map(\.text))
         let documents: [BM25FEngine.Document<Int>] = windows.enumerated().map { idx, window in
             let entityTokens = extractDomainTermMatches(in: window.text, sortedTerms: sortedTerms)
-            let bodyTokens = tokenize(window.text, includeDomainMatches: false)
             let recency = totalWindows > 1 ? Double(idx) / Double(totalWindows - 1) : 0.0
             return BM25FEngine.Document(
                 id: idx,
                 fields: [
                     "entities": entityTokens,
-                    "body": bodyTokens,
+                    "body": bodyTokenLists[idx],
                 ],
                 recencyBias: recency
             )
@@ -707,6 +712,9 @@ public enum ManuscriptIndex {
         let fullCount = causalText.count
         let activeCount = activeWindowText.count
         guard fullCount > activeCount + Config.minUncoveredHistoryChars else { return "" }
+        guard activeCount == 0 || causalText.hasSuffix(activeWindowText) else {
+            return causalText.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         let endIndex = causalText.index(causalText.endIndex, offsetBy: -activeCount)
         return String(causalText[..<endIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
     }

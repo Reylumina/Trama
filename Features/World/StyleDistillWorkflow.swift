@@ -39,6 +39,7 @@ enum StyleDistillWorkflow {
                 messages,
                 errorPrefix: "提炼文风失败"
             ).trimmingCharacters(in: .whitespacesAndNewlines)
+            try Task.checkCancellation()
 
             if !distilled.isEmpty {
                 distilledTemplate = distilled
@@ -61,21 +62,22 @@ enum StyleDistillWorkflow {
                     strict: true
                 )
             )) ?? ""
+            try Task.checkCancellation()
             let inferredRegisters = StyleDistiller.parseExemplarRegisters(promptRaw, count: exemplars.count)
 
             let entries = exemplars.enumerated().map { idx, text in
-                let inferred = idx < inferredRegisters.count ? inferredRegisters[idx].displayLabel : ""
+                let profile = idx < inferredRegisters.count ? inferredRegisters[idx] : nil
+                let inferred = profile?.displayLabel ?? ""
                 let title = inferred.isEmpty ? "原著节选 \(idx + 1)" : inferred
                 return CorpusEntry(
                     source: "distill-\(idx + 1)",
                     title: title,
                     text: text,
-                    category: "仿写样本"
+                    category: "仿写样本",
+                    registerProfile: profile
                 )
             }
             distilledEntries = entries
-            store.settings.corpusEnabled = true
-            store.saveSettings()
             if updatedTemplate {
                 summaryMessage = existingTemplate.isEmpty
                     ? "已提炼仿写模板，并写入 \(exemplars.count) 段示例片段"
@@ -90,6 +92,7 @@ enum StyleDistillWorkflow {
         }
 
         try await ProjectPersistenceRuntime.withLock(projectID: session.project.id) {
+            try Task.checkCancellation()
             guard distilledTemplate != nil || distilledEntries != nil || trimmed.count >= 400 else {
                 return
             }
@@ -105,6 +108,10 @@ enum StyleDistillWorkflow {
                 workspace.preservedStyle.baselineDialogueRatio = fingerprint.dialogueRatio
             }
             session.narrative.noteUpdated(workspace)
+        }
+        if distilledEntries != nil {
+            store.settings.corpusEnabled = true
+            store.saveSettings()
         }
         return summaryMessage
     }

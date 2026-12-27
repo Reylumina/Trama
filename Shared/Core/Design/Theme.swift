@@ -240,7 +240,7 @@ extension View {
     /// iOS 26 起用系统的 Liquid Glass；更早的版本回落到材质。
     /// 只用在「浮在内容之上」的元素：输入条、浮层、工具栏按钮。
     func glassSurface(radius: CGFloat = Theme.Radius.large) -> some View {
-        modifier(GlassSurfaceModifier(radius: radius))
+        modifier(GlassShapeModifier(shape: RoundedRectangle(cornerRadius: radius, style: .continuous)))
     }
 
     /// 任意形状的玻璃表面，用于胶囊类的浮层。
@@ -300,19 +300,6 @@ struct CardSurfaceModifier: ViewModifier {
                     shape.strokeBorder(Theme.separator, lineWidth: 1)
                 }
             }
-    }
-}
-
-struct GlassSurfaceModifier: ViewModifier {
-    var radius: CGFloat
-
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: .rect(cornerRadius: radius))
-        } else {
-            content
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-        }
     }
 }
 

@@ -1,8 +1,8 @@
-import CoreLLMKit
-import CoreNarrativeKit
 #if DEBUG
 import CoreContextKit
+import CoreLLMKit
 import CoreModelKit
+import CoreNarrativeKit
 import CoreTextKit
 import Foundation
 
@@ -203,7 +203,7 @@ extension SelfCheck {
                 try expect(bodyLoaded.manuscript == "BODY_MARKER 正文", "正文文件读回不一致")
                 try expect(bodyLoaded.chapters.first?.title == "第一章", "章节索引读回不一致")
 
-                // 缺正文文件时按正文缺失处理，不再从 payload.json 回退旧正文。
+                // 缺正文文件时直接按正文缺失处理。
                 try FileManager.default.removeItem(at: pagesURL)
                 try FileManager.default.removeItem(at: metaURL)
                 if case .missing = files.loadBodyResult(projectID) {
@@ -235,7 +235,7 @@ extension SelfCheck {
                 )
 
                 let before = try Data(contentsOf: payloadURL)
-                session.payload.composerDraft = "不应落盘"
+                session.conversation.composerDraft = "不应落盘"
                 session.saveNow()
                 let after = try Data(contentsOf: payloadURL)
                 try expect(before == after, "只读会话不应覆盖 payload.json")
@@ -277,6 +277,79 @@ extension SelfCheck {
             try expect(decoded.manuscript.count == body.count,
                        "编解码后正文长度不一致")
             return "20 万字 payload 编解码 \(milliseconds)ms，\(data.count / 1024)KB"
+        }
+
+        // 文本解码、密钥读取边界、分页长度校验与只读窗口折叠
+        check("store.codecCipherAndPagedBodyIntegrity") {
+            let utf32LEBytes: [UInt8] = [
+                0xFF, 0xFE, 0x00, 0x00,
+                0x41, 0x00, 0x00, 0x00,
+                0x42, 0x00, 0x00, 0x00,
+            ]
+            let decodedUTF32 = try TextFileCodec.decode(Data(utf32LEBytes))
+            try expect(decodedUTF32 == "AB", "UTF-32 LE BOM 解码异常：\(decodedUTF32)")
+
+            let utf32BEBytes: [UInt8] = [
+                0x00, 0x00, 0xFE, 0xFF,
+                0x00, 0x00, 0x00, 0x41,
+                0x00, 0x00, 0x00, 0x42,
+            ]
+            let decodedUTF32BE = try TextFileCodec.decode(Data(utf32BEBytes))
+            try expect(decodedUTF32BE == "AB", "UTF-32 BE BOM 解码异常：\(decodedUTF32BE)")
+
+            // PayloadCipher.open 在缺失主密钥时不得创建或写入新密钥。
+            let sealed = try PayloadCipher.seal(Data("hello".utf8))
+            let previousConfig = StorageRuntime.config
+            let isolatedService = "com.reylumina.trama.selfcheck.missing.\(UUID().uuidString)"
+            var isolatedConfig = previousConfig
+            isolatedConfig.keychainPayloadService = isolatedService
+            StorageRuntime.configure(isolatedConfig)
+            defer { StorageRuntime.configure(previousConfig) }
+            var sawKeyUnavailable = false
+            do {
+                _ = try PayloadCipher.open(sealed)
+            } catch PayloadCipherError.keyUnavailable {
+                sawKeyUnavailable = true
+            }
+            try expect(sawKeyUnavailable, "PayloadCipher.open 缺失密钥时应抛 keyUnavailable")
+            try expect(Keychain.payloadKey() == nil, "PayloadCipher.open 不应创建新主密钥")
+            StorageRuntime.configure(previousConfig)
+
+            return try SelfCheckRunner.withTempDirectory("store-integrity") { root in
+                let files = FileStore(root: root)
+                let projectID = "length-mismatch"
+                let meta = try files.saveBody("第一章 正文", chapters: [], projectID: projectID)
+                var tamperedMeta = meta
+                tamperedMeta.utf16Length += 1
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .iso8601
+                let metaURL = files.projectDirectory(projectID).appendingPathComponent("body.meta.json")
+                try files.writeEncrypted(try encoder.encode(tamperedMeta), to: metaURL)
+                if case .corrupted = files.loadBodyResult(projectID) {
+                    // 预期：长度不一致应判定为损坏
+                } else {
+                    throw Failure(message: "正文拼回长度不一致时应返回 .corrupted")
+                }
+
+                // 验证只读折叠窗口不会将文档标脏。
+                let windowProjectID = "window-collapse"
+                let savedMeta = try files.saveBody("第一段\n\n第二段", chapters: [], projectID: windowProjectID)
+                let doc = ManuscriptDocument(
+                    projectID: windowProjectID,
+                    projectTitle: "窗口测试",
+                    store: files,
+                    initialManuscript: "",
+                    initialChapters: savedMeta.chapters,
+                    projectBodyCharacterCount: savedMeta.characterCount,
+                    projectBodyUTF16Length: savedMeta.utf16Length,
+                    meta: savedMeta
+                )
+                doc.beginWindowedEditing()
+                doc.collapseEditorWindow()
+                try expect(!doc.bodyDirty, "collapseEditorWindow 不应将未修改正文标脏")
+                try expect(doc.bodyLoaded, "collapseEditorWindow 后 bodyLoaded 应为 true")
+                return "UTF-32 BOM / open 不建密钥 / 页长度校验 / 窗口只读折叠 均通过"
+            }
         }
 
         // 宇宙条目：全局启用与本书勾选，缺一不可

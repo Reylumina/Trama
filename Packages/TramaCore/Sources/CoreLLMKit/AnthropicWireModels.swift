@@ -13,9 +13,16 @@ extension AnthropicClient {
     }
 
     public static func isUnsupportedThinking(status: Int, body: String) -> Bool {
-        guard status == 400 else { return false }
+        guard status == 400 || status == 422 else { return false }
         let lower = body.lowercased()
-        return lower.contains("thinking") || lower.contains("output_config")
+        if lower.contains("output_config.format")
+            || lower.contains("json_schema")
+            || lower.contains("structured") {
+            return false
+        }
+        return lower.contains("thinking")
+            || lower.contains("effort")
+            || lower.contains("output_config")
     }
 
     // MARK: - 消息与工具编码
@@ -33,7 +40,12 @@ extension AnthropicClient {
                 continue
             }
             if message.role == .assistant, let toolCalls = message.toolCalls, !toolCalls.isEmpty {
-                let blocks = encodeAssistantToolUseBlocks(content: message.content, toolCalls: toolCalls)
+                let blocks = encodeAssistantToolUseBlocks(
+                    content: message.content,
+                    reasoningContent: message.reasoningContent,
+                    reasoningSignature: message.reasoningSignature,
+                    toolCalls: toolCalls
+                )
                 appendContentBlocks(blocks, role: "assistant", to: &chatMessages)
                 continue
             }
@@ -51,9 +63,15 @@ extension AnthropicClient {
 
     private static func encodeAssistantToolUseBlocks(
         content: String,
+        reasoningContent: String?,
+        reasoningSignature: String?,
         toolCalls: [LLMToolCall]
     ) -> [AnthropicContentBlock] {
         var blocks: [AnthropicContentBlock] = []
+        if let reasoning = reasoningContent, !reasoning.isEmpty,
+           let signature = reasoningSignature, !signature.isEmpty {
+            blocks.append(.thinking(thinking: reasoning, signature: signature))
+        }
         if !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             blocks.append(.text(text: content, cacheControl: nil))
         }
@@ -147,6 +165,8 @@ extension AnthropicClient {
         switch block {
         case .text(let text, _):
             return text.isEmpty ? 0 : TokenEstimator.estimate(text)
+        case .thinking(let thinking, _):
+            return thinking.isEmpty ? 0 : TokenEstimator.estimate(thinking)
         case .toolResult(_, let content, _):
             return content.isEmpty ? 0 : TokenEstimator.estimate(content)
         case .toolUse(_, let name, let input, _):
@@ -192,6 +212,7 @@ extension AnthropicClient {
             let type: String?
             let text: String?
             let thinking: String?
+            let signature: String?
             let partial_json: String?
             let stop_reason: String?
         }
@@ -266,11 +287,12 @@ enum AnthropicMessageContent: Encodable {
 
 enum AnthropicContentBlock: Encodable {
     case text(text: String, cacheControl: AnthropicCacheControl? = nil)
+    case thinking(thinking: String, signature: String)
     case toolUse(id: String, name: String, input: JSONValue, cacheControl: AnthropicCacheControl? = nil)
     case toolResult(toolUseID: String, content: String, cacheControl: AnthropicCacheControl? = nil)
 
     private enum CodingKeys: String, CodingKey {
-        case type, text, cache_control, id, name, input, tool_use_id, content
+        case type, text, thinking, signature, cache_control, id, name, input, tool_use_id, content
     }
 
     func encode(to encoder: Encoder) throws {
@@ -280,6 +302,10 @@ enum AnthropicContentBlock: Encodable {
             try container.encode("text", forKey: .type)
             try container.encode(text, forKey: .text)
             try container.encodeIfPresent(cacheControl, forKey: .cache_control)
+        case .thinking(let thinking, let signature):
+            try container.encode("thinking", forKey: .type)
+            try container.encode(thinking, forKey: .thinking)
+            try container.encode(signature, forKey: .signature)
         case .toolUse(let id, let name, let input, let cacheControl):
             try container.encode("tool_use", forKey: .type)
             try container.encode(id, forKey: .id)
@@ -298,6 +324,8 @@ enum AnthropicContentBlock: Encodable {
         switch self {
         case .text(let text, _):
             return .text(text: text, cacheControl: cacheControl)
+        case .thinking:
+            return self
         case .toolUse(let id, let name, let input, _):
             return .toolUse(id: id, name: name, input: input, cacheControl: cacheControl)
         case .toolResult(let toolUseID, let content, _):

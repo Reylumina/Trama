@@ -57,11 +57,25 @@ extension ProjectSession {
             return offset
         }
 
-        if let anchor = payload.continuationAnchor, anchor > globalPrefix {
-            payload.continuationAnchor = shift(anchor)
+        if let anchor = continuationAnchor, anchor > globalPrefix {
+            continuationAnchor = shift(anchor)
         }
-        if let boundary = payload.sceneBoundaryOffset, boundary > globalPrefix {
-            payload.sceneBoundaryOffset = shift(boundary)
+        if let boundary = sceneBoundaryOffset, boundary > globalPrefix {
+            sceneBoundaryOffset = shift(boundary)
+        }
+        if !bodyAppendReceipts.isEmpty {
+            bodyAppendReceipts = bodyAppendReceipts.compactMap { receipt in
+                let receiptEnd = receipt.location + (receipt.text as NSString).length
+                if receipt.location >= globalOldEnd {
+                    var shifted = receipt
+                    shifted.location = max(0, receipt.location + delta)
+                    return shifted
+                }
+                if receiptEnd <= globalPrefix {
+                    return receipt
+                }
+                return nil
+            }
         }
 
         guard var workspace = narrative.state else { return }
@@ -91,8 +105,9 @@ extension ProjectSession {
             workspace.anchorIndex.adjustForEdit(
                 range: NSRange(location: globalPrefix, length: oldEditLength),
                 replacementUTF16Length: newEditLength,
-                updatedText: baseOffset == 0 ? newText : "",
-                knownEntities: Array(workspace.currentState().entityPages.values)
+                updatedText: newText,
+                knownEntities: Array(workspace.currentState().entityPages.values),
+                baseUTF16Offset: baseOffset
             )
             workspaceChanged = true
         }
@@ -113,14 +128,14 @@ extension ProjectSession {
         guard !isReadOnly, !manuscriptDoc.isWindowEditing else {
             return BodyAppendReceipt(location: max(0, offset), text: "")
         }
-        let previousText = payload.manuscript
+        let previousText = manuscriptDoc.storedManuscript
         let ns = previousText as NSString
         let safe = max(0, min(offset, ns.length))
         let updated = ns.replacingCharacters(
             in: NSRange(location: safe, length: 0),
             with: text
         )
-        payload.manuscript = updated
+        manuscriptDoc.replaceStoredManuscript(updated)
         let insertedUTF16 = (text as NSString).length
         adjustOffsetsForManuscriptEdit(
             oldText: previousText,
@@ -141,7 +156,7 @@ extension ProjectSession {
     @discardableResult
     func undoLastBodyAppend() -> BodyAppendReceipt? {
         guard !isReadOnly else { return nil }
-        guard let receipt = payload.bodyAppendReceipts.popLast() else { return nil }
+        guard let receipt = bodyAppendReceipts.popLast() else { return nil }
         if let handledInWindow = manuscriptDoc.undoReceiptPreservingWindow(receipt) {
             if handledInWindow {
                 scheduleSave()
@@ -150,24 +165,24 @@ extension ProjectSession {
         }
         loadManuscriptIfNeeded()
         guard !isReadOnly, !manuscriptDoc.isWindowEditing else {
-            payload.bodyAppendReceipts.append(receipt)
+            bodyAppendReceipts.append(receipt)
             return nil
         }
-        let ns = payload.manuscript as NSString
+        let ns = manuscriptDoc.storedManuscript as NSString
         let start = max(0, min(receipt.location, ns.length))
         let length = (receipt.text as NSString).length
         let safeLength = max(0, min(length, ns.length - start))
         let current = ns.substring(with: NSRange(location: start, length: safeLength))
         guard current == receipt.text else {
-            payload.bodyAppendReceipts.append(receipt)
+            bodyAppendReceipts.append(receipt)
             return nil
         }
-        let previousText = payload.manuscript
+        let previousText = manuscriptDoc.storedManuscript
         let updated = ns.replacingCharacters(
             in: NSRange(location: start, length: safeLength),
             with: ""
         )
-        payload.manuscript = updated
+        manuscriptDoc.replaceStoredManuscript(updated)
         adjustOffsetsForManuscriptEdit(
             oldText: previousText,
             newText: updated,
@@ -180,7 +195,7 @@ extension ProjectSession {
         return receipt
     }
 
-    /// 追加到正文末尾：已处于尾部窗口编辑态时原地追加，不再坍缩编辑器窗口。
+    /// 追加到正文末尾：处于尾部窗口编辑态时原地追加，保持当前编辑器窗口范围。
     @discardableResult
     func appendToManuscript(_ text: String) -> BodyAppendReceipt {
         if let receipt = manuscriptDoc.appendTextPreservingWindow(text) {
@@ -190,30 +205,27 @@ extension ProjectSession {
         }
         loadManuscriptIfNeeded()
         let paragraph = text.trimmingCharacters(in: .newlines)
-        let body = payload.manuscript
+        let body = manuscriptDoc.storedManuscript
         let separator = ManuscriptDocument.paragraphSeparator(for: body, paragraph: paragraph)
         let end = (body as NSString).length
         return insertIntoManuscript(separator + paragraph, at: end)
     }
 
     private func recordBodyAppendReceipt(_ receipt: BodyAppendReceipt) {
-        payload.bodyAppendReceipts.append(receipt)
-        if payload.bodyAppendReceipts.count > 100 {
-            payload.bodyAppendReceipts.removeFirst(payload.bodyAppendReceipts.count - 100)
+        bodyAppendReceipts.append(receipt)
+        if bodyAppendReceipts.count > 100 {
+            bodyAppendReceipts.removeFirst(bodyAppendReceipts.count - 100)
         }
     }
 
     /// 整段替换正文（用于「导入正文」），同步重置阅读定位、窗口状态与叙事索引。
     func replaceManuscript(_ text: String) {
-        payload.continuationAnchor = nil
-        payload.sceneBoundaryOffset = nil
+        guard !isReadOnly else { return }
+        continuationAnchor = nil
+        sceneBoundaryOffset = nil
+        bodyAppendReceipts = []
         PreferencesStore.shared.clearReaderState(projectID: project.id)
-        narrative.updateStyleLint(nil)
-        if var workspace = narrative.state {
-            workspace.anchorIndex = AnchorIndex()
-            workspace.syncedManuscriptUTF16Offset = 0
-            narrative.noteUpdated(workspace)
-        }
+        narrative.resetSyncAfterBodyReplace()
         manuscriptDoc.prepareForFullReplacement(with: text)
         scheduleSave()
     }
@@ -227,32 +239,53 @@ extension ProjectSession {
         isDirty = false
 
         self.project = project
+        manuscriptDoc.projectTitle = project.title
+        let loadedPayload: ProjectPayload
+        let loadedMetaResult = fileStore.loadBodyMetaResult(project.id)
         switch fileStore.loadPayloadResult(project.id) {
         case .loaded(let loaded):
-            payload = loaded
+            loadedPayload = loaded
         case .missing:
-            payload = ProjectPayload()
+            loadedPayload = ProjectPayload()
         case .corrupted, .keyUnavailable:
-            payload = ProjectPayload()
+            loadedPayload = ProjectPayload()
             isReadOnly = true
         }
+        let loadedMeta: FileStore.BodyMeta?
+        switch loadedMetaResult {
+        case .loaded(let meta):
+            loadedMeta = meta
+        case .missing:
+            loadedMeta = nil
+        case .corrupted, .keyUnavailable:
+            loadedMeta = nil
+            isReadOnly = true
+        }
+        continuationAnchor = loadedPayload.continuationAnchor
+        sceneBoundaryOffset = loadedPayload.sceneBoundaryOffset
+        bodyAppendReceipts = loadedPayload.bodyAppendReceipts
+        bodyPromptSendWhole = loadedPayload.bodyPromptSendWhole
+        bodyPromptTailCodePoints = loadedPayload.bodyPromptTailCodePoints
+        enabledUniverseEntryIDs = loadedPayload.enabledUniverseEntryIDs
         narrative.reloadAfterImport(using: fileStore)
         conversation.reload(
-            from: payload,
+            from: loadedPayload,
             requestSnapshots: fileStore.loadRequestSnapshots(project.id)
         )
         manuscriptDoc.resetAfterImport(
-            manuscript: payload.manuscript,
-            meta: fileStore.loadBodyMeta(project.id)
+            manuscript: loadedPayload.manuscript,
+            chapters: loadedPayload.chapters,
+            meta: loadedMeta,
+            isReadOnly: isReadOnly
         )
     }
 
     func setContinuationAnchor(_ offset: Int?) {
         let length = manuscriptLength
         if let offset, offset >= 0, offset <= length {
-            payload.continuationAnchor = offset
+            continuationAnchor = offset
         } else {
-            payload.continuationAnchor = nil
+            continuationAnchor = nil
         }
         scheduleSave()
     }
@@ -260,9 +293,9 @@ extension ProjectSession {
     func setSceneBoundaryOffset(_ offset: Int?) {
         let length = manuscriptLength
         if let offset, offset >= 0, offset <= length {
-            payload.sceneBoundaryOffset = offset
+            sceneBoundaryOffset = offset
         } else {
-            payload.sceneBoundaryOffset = nil
+            sceneBoundaryOffset = nil
         }
         scheduleSave()
     }

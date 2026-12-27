@@ -90,6 +90,10 @@ extension NarrativeSyncPipeline {
             commitGeneration: commitGeneration
         )
         Task { @MainActor in
+            guard ProjectPersistenceRuntime.isCurrentCommitGeneration(
+                job.commitGeneration,
+                for: job.projectID
+            ) else { return }
             await ProjectPersistenceRuntime.scheduleDebouncedTask(
                 projectID: job.projectID,
                 delay: NarrativeConfig.Sync.debounceInterval,
@@ -217,7 +221,7 @@ extension NarrativeSyncPipeline {
             return
         }
         var didPrune = false
-        if baseUTF16Offset > (session.payload.sceneBoundaryOffset ?? 0) {
+        if baseUTF16Offset > (session.sceneBoundaryOffset ?? 0) {
             session.setSceneBoundaryOffset(baseUTF16Offset)
             didPrune = true
         }

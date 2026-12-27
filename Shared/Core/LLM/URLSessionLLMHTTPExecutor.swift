@@ -12,10 +12,14 @@ final class URLSessionLLMHTTPExecutor: LLMHTTPExecutor {
     private let session: URLSession
     private let delegate: StreamSessionDelegate
 
-    init(configuration: URLSessionConfiguration = URLSessionLLMHTTPExecutor.makeDefaultConfiguration()) {
+    private init(configuration: URLSessionConfiguration = URLSessionLLMHTTPExecutor.makeDefaultConfiguration()) {
         let delegate = StreamSessionDelegate()
         self.delegate = delegate
         self.session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+    }
+
+    func invalidate() {
+        session.finishTasksAndInvalidate()
     }
 
     private static func makeDefaultConfiguration() -> URLSessionConfiguration {

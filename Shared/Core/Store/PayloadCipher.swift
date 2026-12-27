@@ -22,9 +22,8 @@ enum PayloadCipher {
         }
     }
 
-    /// 主密钥在进程内单例缓存；Keychain 读写涉及跨进程系统调用，
-    /// 缓存可避免高频自动保存任务产生不必要的系统调用开销。
-    private static let cachedKey = OSAllocatedUnfairLock<SymmetricKey?>(initialState: nil)
+    /// 主密钥按 `keychainPayloadService` 隔离缓存；避免配置切换后误读旧服务密钥。
+    private static let cachedKey = OSAllocatedUnfairLock<(service: String, key: SymmetricKey)?>(initialState: nil)
 
     static func isEncrypted(_ data: Data) -> Bool {
         data.starts(with: magic)
@@ -32,42 +31,69 @@ enum PayloadCipher {
 
     /// AES-256-GCM 加密，返回可直接落盘的字节。
     static func seal(_ plaintext: Data) throws -> Data {
-        let sealed = try AES.GCM.seal(plaintext, using: try masterKey())
+        let sealed = try AES.GCM.seal(plaintext, using: try getOrCreateMasterKey())
         guard let combined = sealed.combined else {
             throw PayloadCipherError.sealFailed
         }
         return magic + combined
     }
 
-    /// 解密带魔数的密文；缺少魔数视为损坏密文。
+    /// 解密带魔数的密文；缺少魔数视为损坏密文。解密路径不会生成或写入新密钥。
     static func open(_ data: Data) throws -> Data {
         guard isEncrypted(data) else { throw PayloadCipherError.invalidCiphertext }
         let combined = data.dropFirst(magic.count)
         guard let box = try? AES.GCM.SealedBox(combined: combined) else {
             throw PayloadCipherError.invalidCiphertext
         }
-        return try AES.GCM.open(box, using: try masterKey())
+        return try AES.GCM.open(box, using: try existingMasterKey())
     }
 
     #if DEBUG
     /// 自检/模拟器没有 Keychain 权限时使用进程内密钥。
     /// 只影响带 `-runSelfCheck` 的调试进程，生产保存仍要求 Keychain 写入成功。
     static func useSelfCheckKey() {
-        cachedKey.withLock { key in
-            if key == nil {
-                key = SymmetricKey(size: .bits256)
+        let service = StorageRuntime.config.keychainPayloadService
+        cachedKey.withLock { entry in
+            if entry?.service != service {
+                entry = (service, SymmetricKey(size: .bits256))
             }
         }
     }
     #endif
 
-    /// 获取主密钥；若不存在则生成并持久化至 Keychain。
+    /// 只读查找已有主密钥；密钥不存在或不可访问时抛出 `.keyUnavailable`，绝不创建新密钥。
+    private static func existingMasterKey() throws -> SymmetricKey {
+        let service = StorageRuntime.config.keychainPayloadService
+        if let entry = cachedKey.withLock({ $0 }), entry.service == service {
+            return entry.key
+        }
+
+        let resolved: SymmetricKey
+        switch Keychain.readPayloadKey() {
+        case .found(let stored):
+            guard stored.count == SymmetricKeySize.bits256.bitCount / 8 else {
+                throw PayloadCipherError.keyUnavailable
+            }
+            resolved = SymmetricKey(data: stored)
+        case .notFound, .failed:
+            throw PayloadCipherError.keyUnavailable
+        }
+
+        return cachedKey.withLock { cached in
+            if let cached, cached.service == service { return cached.key }
+            cached = (service, resolved)
+            return resolved
+        }
+    }
+
+    /// 获取主密钥；若不存在则生成并持久化至 Keychain（仅用于加密写入路径）。
     ///
     /// Keychain IPC 在锁外执行，避免跨进程调用阻塞其余加密读取；
     /// 写入后执行回读校验，防止写入失败而仅使用内存临时密钥加密。
-    private static func masterKey() throws -> SymmetricKey {
-        if let existing = cachedKey.withLock({ $0 }) {
-            return existing
+    private static func getOrCreateMasterKey() throws -> SymmetricKey {
+        let service = StorageRuntime.config.keychainPayloadService
+        if let entry = cachedKey.withLock({ $0 }), entry.service == service {
+            return entry.key
         }
 
         let resolved: SymmetricKey
@@ -99,8 +125,8 @@ enum PayloadCipher {
         }
 
         return cachedKey.withLock { cached in
-            if let cached { return cached }
-            cached = resolved
+            if let cached, cached.service == service { return cached.key }
+            cached = (service, resolved)
             return resolved
         }
     }

@@ -1,41 +1,7 @@
-// 提示词块模型：分类、块与装配结果。
+// 提示词块模型：装配结果（共享分类与块模型见 Shared/Core/Prompts/PromptPrimitives.swift）。
 
+import CoreNarrativeKit
 import Foundation
-
-// MARK: - 块模型
-
-/// 提示词块的 6 个分类。
-///
-/// 分类决定块落在哪一侧：智能体指令 / 全局预设 / 技能是 system 侧固定提示词；
-/// 对话历史是真正的历史 messages；世界资料 / 正文是随请求附带的只读数据块。
-enum PromptCategory: String {
-    case preset = "全局预设"
-    case agentPrompt = "智能体指令"
-    case chatHistory = "对话历史"
-    case authoritativeBody = "正文"
-    case worldbook = "世界资料"
-    case skill = "技能"
-}
-
-/// 单条提示词块，包含唯一键、分类、标题、正文与锁定标记。
-struct PromptBlock {
-    var key: String
-    var category: PromptCategory
-    var title: String
-    var body: String
-    var locked: Bool = false
-    /// 正文自带 `# <名称>` 标题，渲染时不再补一行 `# <标题>`。
-    var hasOwnHeading: Bool = false
-
-    /// 块的渲染形态：`# <标题>` 与换行与正文。
-    ///
-    /// 标题行使用 `# ` 前缀，与技能、世界资料类块的 `# <名称>\n<内容>` 写法保持一致。
-    var rendered: String {
-        if body.isEmpty { return "" }
-        if hasOwnHeading || title.isEmpty { return body }
-        return "# " + title + "\n" + body
-    }
-}
 
 /// 提示词块预览与装配输入，空字段对应的块不会生成。
 struct PromptAssembly {
@@ -58,6 +24,7 @@ struct PromptAssembly {
         var entryName: String
         var category: String
         var text: String
+        var registerProfile: StyleDistiller.RegisterProfile? = nil
     }
 
     struct Worldbook {

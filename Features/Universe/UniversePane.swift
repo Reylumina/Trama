@@ -171,7 +171,12 @@ struct UniversePane: View {
 
     private func saveDraftEntry() {
         guard !trimmedDraftTitle.isEmpty else { return }
-        upsert(UniverseEntry(title: trimmedDraftTitle, body: draftBody, kind: draftKind))
+        let entry = UniverseEntry(title: trimmedDraftTitle, body: draftBody, kind: draftKind)
+        upsert(entry)
+        if let session, !session.enabledUniverseEntryIDs.contains(entry.id) {
+            session.enabledUniverseEntryIDs.append(entry.id)
+            session.scheduleSave()
+        }
         isCreating = false
     }
 
@@ -205,7 +210,7 @@ struct UniversePane: View {
             settings.enabledUniverseEntryIDs.removeAll { $0 == entry.id }
         }
         if let session {
-            session.payload.enabledUniverseEntryIDs.removeAll { $0 == entry.id }
+            session.enabledUniverseEntryIDs.removeAll { $0 == entry.id }
             session.scheduleSave()
         }
         store.feedback.toast = "已删除"
@@ -213,20 +218,20 @@ struct UniversePane: View {
 
     private func isEnabled(_ entry: UniverseEntry) -> Bool {
         if let session {
-            return session.payload.enabledUniverseEntryIDs.contains(entry.id)
+            return session.enabledUniverseEntryIDs.contains(entry.id)
         }
         return store.settings.enabledUniverseEntryIDs.contains(entry.id)
     }
 
     private func toggle(_ entry: UniverseEntry, on: Bool) {
         if let session {
-            var ids = session.payload.enabledUniverseEntryIDs
+            var ids = session.enabledUniverseEntryIDs
             if on {
                 if !ids.contains(entry.id) { ids.append(entry.id) }
             } else {
                 ids.removeAll { $0 == entry.id }
             }
-            session.payload.enabledUniverseEntryIDs = ids
+            session.enabledUniverseEntryIDs = ids
             session.scheduleSave()
             return
         }

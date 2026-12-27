@@ -27,15 +27,23 @@ public enum ModelFamilyDialect: Equatable, Sendable {
             self = .gemini
         } else if name.contains("claude") {
             self = .claude
-        } else if name.contains("gpt-4.1") || name.contains("gpt-5") || name.contains("gpt-4o") || name.contains("gpt-4-turbo") {
+        } else if name.contains("gpt-4.1") || name.contains("gpt-5") || name.contains("gpt-6") || name.contains("gpt-4o") || name.contains("gpt-4-turbo") {
             self = .openAIGenerative
-        } else if name.contains("o1") || name.contains("o3") || name.contains("o4") {
+        } else if Self.matchesOpenAIReasoning(name) {
             self = .openAIReasoning
         } else if name.contains("minimax") {
             self = .minimax
         } else {
             self = .unknown
         }
+    }
+
+    private static var openAIReasoningRegex: Regex<Substring> {
+        #/(?:^|[^a-z0-9])o[134](?:$|[^a-z0-9]|-mini|-pro|-preview)/#
+    }
+
+    private static func matchesOpenAIReasoning(_ lowerName: String) -> Bool {
+        lowerName.contains(openAIReasoningRegex)
     }
 
     public var supportsReasoningContent: Bool {
@@ -62,7 +70,7 @@ public enum ModelContextCatalog {
         case .claude:
             return 200_000
         case .openAIGenerative:
-            if name.contains("gpt-4.1") || name.contains("gpt-5") {
+            if name.contains("gpt-4.1") || name.contains("gpt-5") || name.contains("gpt-6") {
                 return 400_000
             }
             return 128_000

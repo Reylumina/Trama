@@ -78,8 +78,13 @@ enum ContextOrchestrator {
     ) -> OrchestratedPrompt {
         let state = workspace.currentState()
         let enabledUniverses = settings.enabledUniverseEntries(for: enabledUniverseEntryIDs)
-        let bookIndex = enableTools ? state.bookIndexLines(maxLines: 80) : []
-        let alwaysOnLorePages = state.entityPages.values.filter {
+        let resolvedPOVID = povCharacterID.flatMap {
+            state.entityPages[$0]?.enabled == true ? $0 : nil
+        }
+        let povFilter = POVBlindSpotFilter(povCharacterID: resolvedPOVID, state: state)
+        let effectiveState = povFilteredSnapshot(state, povCharacterID: resolvedPOVID)
+        let bookIndex = enableTools ? effectiveState.bookIndexLines(maxLines: 80) : []
+        let alwaysOnLorePages = effectiveState.entityPages.values.filter {
             $0.enabled && $0.kind == .lore && $0.activationMode == .always
         }
         let effectiveStyle = resolveEffectiveStyle(workspace: workspace, settings: settings)
@@ -103,19 +108,17 @@ enum ContextOrchestrator {
         let cleanInstruction = userInstruction?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let scanText = [cleanInstruction, tailSlice.tailText].filter { !$0.isEmpty }.joined(separator: "\n")
 
-        let resolvedPOVID = povCharacterID.flatMap {
-            state.entityPages[$0]?.enabled == true ? $0 : nil
-        }
-        let effectiveState = povFilteredSnapshot(state, povCharacterID: resolvedPOVID)
-        let plannedBeat = workspace.storyGraph.plannedBeatSummary()
+        let rawPlannedBeat = workspace.storyGraph.plannedBeatSummary()
+        let plannedBeat = rawPlannedBeat.flatMap { povFilter.masks(text: $0) ? nil : $0 }
+        let causalAncestors = workspace.storyGraph.causalAncestorSummaries(
+            of: workspace.storyGraph.headNodeID,
+            limit: 6
+        ).filter { !povFilter.masks(text: $0) }
         let queryCone = buildQueryConeBlock(
             state: effectiveState,
             scanText: scanText,
             povCharacterID: resolvedPOVID,
-            causalAncestors: workspace.storyGraph.causalAncestorSummaries(
-                of: workspace.storyGraph.headNodeID,
-                limit: 6
-            ),
+            causalAncestors: causalAncestors,
             plannedBeat: plannedBeat,
             includeInternalID: enableTools,
             includePlannedBeat: false
@@ -138,7 +141,7 @@ enum ContextOrchestrator {
         )
 
         var tailSections = buildOutlineAndIndexSections(
-            rawState: state,
+            effectiveState: effectiveState,
             bookIndex: bookIndex,
             enableTools: enableTools
         )
@@ -208,7 +211,15 @@ enum ContextOrchestrator {
             assembled.append(.system(frozenSystemPrefix))
         }
         assembled.append(contentsOf: reFoldPlan.messages)
-        let tailBody = tailWorkspace.sections.joined(separator: "\n\n")
+        let fixedOverhead = TokenEstimator.estimate(messages: assembled)
+            + (cleanInstruction.isEmpty ? 0 : TokenEstimator.estimate(cleanInstruction))
+            + (tailWorkspace.ephemeralTailInstruction.map { TokenEstimator.estimate($0) } ?? 0)
+        let maxTailWorkspaceTokens = max(256, inputBudget - fixedOverhead)
+        let fittedTailSections = fitTailSectionsToBudget(
+            tailWorkspace.sections,
+            maxTokens: maxTailWorkspaceTokens
+        )
+        let tailBody = fittedTailSections.joined(separator: "\n\n")
         if !tailBody.isEmpty {
             assembled.append(.user(tailBody))
         }
@@ -216,7 +227,9 @@ enum ContextOrchestrator {
             assembled.append(.user(cleanInstruction))
         }
 
-        let finalMessages = enableTools ? assembled : mergeConsecutiveNonSystemRoles(assembled)
+        let finalMessages = enableTools
+            ? mergeConsecutiveUserMessages(assembled)
+            : mergeConsecutiveNonSystemRoles(assembled)
         return OrchestratedPrompt(
             messages: finalMessages,
             frozenSystemPrefix: frozenSystemPrefix,
@@ -263,14 +276,12 @@ enum ContextOrchestrator {
 
     private static func applyReFoldBudget(_ input: ReFoldBudgetInput) -> ReFoldPlan {
         let systemTokens = input.frozenSystemPrefix.isEmpty ? 0 : TokenEstimator.estimate(input.frozenSystemPrefix)
-        // 预留尾部动态工作区（Query-Cone、卷纲、视角约束、预检与指令）的 token 开销，防止 ReFold 漏算导致超预算死锁。
-        let estimatedDynamicOverhead = TokenEstimator.estimate(input.queryConeBlock)
-            + (input.povConstraint.map { TokenEstimator.estimate($0) } ?? 0)
-            + TokenEstimator.estimate(input.cleanInstruction)
-            + (input.enableTools ? 900 : 1_600)
+        // 基于稳定预算份额计算历史窗口，避免单轮尾部或指令字数抖动导致 ReFold 边界频繁失效。
+        let remainingAfterSystem = max(0, input.inputBudget - systemTokens)
+        let stableTailReserve = max(1_600, remainingAfterSystem * 35 / 100)
         let historyBudget = max(
             1_024,
-            input.inputBudget - systemTokens - TokenEstimator.estimate(input.tailText) - estimatedDynamicOverhead
+            remainingAfterSystem - stableTailReserve
         )
         return ReFoldManager.apply(
             history: input.history,
@@ -280,14 +291,31 @@ enum ContextOrchestrator {
         )
     }
 
+    private static func fitTailSectionsToBudget(
+        _ sections: [String],
+        maxTokens: Int
+    ) -> [String] {
+        guard !sections.isEmpty else { return [] }
+        let total = TokenEstimator.estimate(sections.joined(separator: "\n\n"))
+        guard total > maxTokens else { return sections }
+        var kept = sections
+        while kept.count > 1, TokenEstimator.estimate(kept.joined(separator: "\n\n")) > maxTokens {
+            kept.removeFirst()
+        }
+        if kept.count == 1, TokenEstimator.estimate(kept[0]) > maxTokens {
+            kept[0] = TokenEstimator.trimTail(kept[0], toTokens: maxTokens)
+        }
+        return kept
+    }
+
     private static func buildOutlineAndIndexSections(
-        rawState: NarrativeSnapshot,
+        effectiveState: NarrativeSnapshot,
         bookIndex: [String],
         enableTools: Bool
     ) -> [String] {
         // 参考资料前置，随后是当前场次正文与续写锚点；文风例证、视角约束、尾部锚定、节奏纠偏与本幕目标依次靠近用户指令。
         var sections: [String] = []
-        let cleanVolumes = rawState.pyramid.volumeOneLiners
+        let cleanVolumes = effectiveState.pyramid.volumeOneLiners
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         if !cleanVolumes.isEmpty {
@@ -355,13 +383,8 @@ enum ContextOrchestrator {
         cleanInstruction: String,
         inputBudget: Int
     ) -> String? {
-        let centroidID = effectiveStyle.centroidExemplar?.id
-        let sceneEntries = effectiveStyle.exemplars.filter { entry in
-            guard let centroidID else { return true }
-            return entry.id != centroidID
-        }
         if let rendered = renderStyleBlock(
-            entries: sceneEntries,
+            entries: effectiveStyle.exemplars,
             libraryID: "preserved-exemplars",
             libraryName: "场景示范",
             tailText: tailText,
@@ -405,7 +428,8 @@ enum ContextOrchestrator {
                 entryID: entry.id,
                 entryName: entry.title,
                 category: "仿写样本",
-                text: entry.text
+                text: entry.text,
+                registerProfile: entry.registerProfile
             )
         }
         let reference = StyleDistiller.styleReferenceBlock(
@@ -461,15 +485,13 @@ enum ContextOrchestrator {
             .filter { !$0.isEmpty }
             .joined(separator: "\n\n")
 
-        let nsManuscript = manuscript as NSString
-        let safeStart = UTF16Boundary.alignComposedBackward(range.location, in: nsManuscript)
-        let rawEnd = safeStart + min(nsManuscript.length - safeStart, max(0, range.length))
-        let safeEnd = UTF16Boundary.alignComposedBackward(rawEnd, in: nsManuscript)
-        let beforeContext = UTF16Boundary.codePointTail(nsManuscript.substring(to: safeStart), limit: 500)
-        let afterContext = String(nsManuscript.substring(from: safeEnd).prefix(300))
+        let (beforeContext, afterContext) = PromptPrimitives.rewriteContext(
+            manuscript: manuscript,
+            range: range
+        )
         let cleanInstruction = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        var userSections: [String] = []
+        var leadingSections: [String] = []
         if let workspace {
             let rawState = workspace.currentState()
             let resolvedPOVID = workspace.activePOVCharacterID.flatMap {
@@ -485,38 +507,34 @@ enum ContextOrchestrator {
                 povCharacterID: resolvedPOVID
             )
             if let povConstraint = buildPOVConstraintBlock(state: state, povCharacterID: resolvedPOVID) {
-                userSections.append(povConstraint)
+                leadingSections.append(povConstraint)
             }
             if !cone.block.isEmpty {
-                userSections.append(cone.block)
+                leadingSections.append(cone.block)
             }
         }
 
-        if !beforeContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            userSections.append(PromptComposer.section("上文衔接（仅作定位参考）", beforeContext))
-        }
-        userSections.append(PromptComposer.section("待改写片段", selection))
-        if !afterContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            userSections.append(PromptComposer.section("下文衔接（仅作定位参考）", afterContext))
-        }
-        let finalRequirement = cleanInstruction.isEmpty
-            ? "保留原意和人物视角，让文字更自然、更有画面感。"
-            : cleanInstruction
-        userSections.append(PromptComposer.section("改写要求", finalRequirement))
+        let userMessage = PromptPrimitives.rewriteUserMessage(
+            beforeContext: beforeContext,
+            selection: selection,
+            afterContext: afterContext,
+            instruction: instruction,
+            leadingSections: leadingSections
+        )
 
         return [
             .system(systemPrompt),
-            .user(userSections.joined(separator: "\n\n")),
+            .user(userMessage),
         ]
     }
 
-    /// 无工具路径下合并连续同角色非 system 消息，满足严格角色交替的兼容网关要求。
-    private static func mergeConsecutiveNonSystemRoles(_ messages: [LLMMessage]) -> [LLMMessage] {
+    /// 工具路径下仅合并相邻 `.user` 消息，完整保留 `.assistant(toolCalls)` 与 `.tool` 配对。
+    private static func mergeConsecutiveUserMessages(_ messages: [LLMMessage]) -> [LLMMessage] {
         var result: [LLMMessage] = []
         for msg in messages {
-            if msg.role != .system,
+            if msg.role == .user,
                var last = result.last,
-               last.role == msg.role,
+               last.role == .user,
                msg.toolCalls == nil,
                last.toolCalls == nil {
                 last.content = last.content.isEmpty
@@ -528,6 +546,11 @@ enum ContextOrchestrator {
             }
         }
         return result
+    }
+
+    /// 无工具路径下合并连续同角色非 system 消息，满足严格角色交替的兼容网关要求。
+    private static func mergeConsecutiveNonSystemRoles(_ messages: [LLMMessage]) -> [LLMMessage] {
+        PromptPrimitives.mergeConsecutiveNonSystemRoles(messages)
     }
 
 }

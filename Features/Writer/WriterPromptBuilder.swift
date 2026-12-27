@@ -4,11 +4,8 @@
 
 import CoreTextKit
 import CoreContextKit
-import CoreTextKit
 import CoreModelKit
-import CoreTextKit
 import Foundation
-import CoreTextKit
 import CoreNarrativeKit
 
 /// 一次写作请求的动作。
@@ -262,24 +259,9 @@ enum WriterPromptBuilder {
 }
 
 /// 将正文裁剪至 token 预算内，保留末尾部分。
-///
-/// 基于预算九成字符量初始化探测窗口并二分折半，最后由 `TokenEstimator.trimTail` 执行精确截断。
 enum WriterBudgeting {
     static func trimTail(_ text: String, toTokens budget: Int) throws -> String {
-        guard budget > 0 else { return "" }
-        guard TokenEstimator.estimate(text) > budget else { return text }
-
-        var chars = min(text.count, max(64, budget * 9 / 10))
-        while chars >= 64 {
-            try Task.checkCancellation()
-            let start = text.index(text.endIndex, offsetBy: -chars)
-            let slice = String(text[start...])
-            let trimmed = TokenEstimator.trimTail(slice, toTokens: budget)
-            if TokenEstimator.estimate(trimmed) <= budget {
-                return trimmed
-            }
-            chars /= 2
-        }
-        return ""
+        try Task.checkCancellation()
+        return TokenEstimator.trimTail(text, toTokens: budget)
     }
 }

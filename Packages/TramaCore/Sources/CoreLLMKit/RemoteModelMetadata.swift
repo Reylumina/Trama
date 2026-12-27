@@ -94,37 +94,27 @@ public final class ModelThinkingCache: Sendable {
     ) {
         let prefix = "\(providerID)|"
         let snapshotToWrite: PersistedSnapshot? = state.withLock { state in
-            var changed = false
-            if replaceProvider {
-                let previousSpecCount = state.specs.count
-                state.specs = state.specs.filter { !$0.key.hasPrefix(prefix) }
-                if state.specs.count != previousSpecCount {
-                    changed = true
-                }
-                let previousWindowCount = state.contextWindows.count
-                state.contextWindows = state.contextWindows.filter { !$0.key.hasPrefix(prefix) }
-                if state.contextWindows.count != previousWindowCount {
-                    changed = true
-                }
+            let nextSpecs = Self.updatedSlice(
+                existing: state.specs,
+                prefix: prefix,
+                incoming: specs,
+                replaceProvider: replaceProvider
+            )
+            let filteredWindows = contextWindows.filter { $0.value >= 1024 }
+            let nextWindows = Self.updatedSlice(
+                existing: state.contextWindows,
+                prefix: prefix,
+                incoming: filteredWindows,
+                replaceProvider: replaceProvider
+            )
+            guard nextSpecs != state.specs || nextWindows != state.contextWindows else {
+                return nil
             }
-            for (model, spec) in specs {
-                let key = Self.cacheKey(providerID: providerID, model: model)
-                if state.specs[key] != spec {
-                    state.specs[key] = spec
-                    changed = true
-                }
-            }
-            for (model, window) in contextWindows where window >= 1024 {
-                let key = Self.cacheKey(providerID: providerID, model: model)
-                if state.contextWindows[key] != window {
-                    state.contextWindows[key] = window
-                    changed = true
-                }
-            }
-            guard changed else { return nil }
+            state.specs = nextSpecs
+            state.contextWindows = nextWindows
             return PersistedSnapshot(
-                specs: state.specs,
-                contextWindows: state.contextWindows
+                specs: nextSpecs,
+                contextWindows: nextWindows
             )
         }
         if let snapshotToWrite {
@@ -138,6 +128,22 @@ public final class ModelThinkingCache: Sendable {
                 previous = next
             }
         }
+    }
+
+    private static func updatedSlice<V: Equatable>(
+        existing: [String: V],
+        prefix: String,
+        incoming: [String: V],
+        replaceProvider: Bool
+    ) -> [String: V] {
+        var next = replaceProvider
+            ? existing.filter { !$0.key.hasPrefix(prefix) }
+            : existing
+        for (model, value) in incoming {
+            let key = "\(prefix)\(model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+            next[key] = value
+        }
+        return next
     }
 
     /// 等待所有挂起的缓存写盘完成，供测试与生命周期收尾使用。
@@ -218,15 +224,33 @@ public enum RemoteModelMetadataExtractor {
     // MARK: - 轻量 Decodable 线格式（避免 JSONValue 多分支试错解码抛错）
 
     private struct OpenAIModelsEnvelope: Decodable {
-        let data: [ModelRecord]
+        let data: [LenientModelRecord]
     }
 
     private struct GeminiModelsEnvelope: Decodable {
-        let models: [ModelRecord]
+        let models: [LenientModelRecord]
+    }
+
+    /// 容错包裹器：单条模型记录存在非预期字段类型时仅跳过该条，避免整份 `/models` 列表解码失败。
+    private struct LenientModelRecord: Decodable {
+        let value: ModelRecord?
+
+        init(from decoder: Decoder) throws {
+            self.value = try? ModelRecord(from: decoder)
+        }
     }
 
     private struct TopProviderRecord: Decodable {
         let context_length: Int?
+
+        private enum CodingKeys: String, CodingKey {
+            case context_length
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.context_length = try? c.decodeIfPresent(Int.self, forKey: .context_length)
+        }
     }
 
     private struct EffortSupportValue: Decodable {
@@ -260,15 +284,43 @@ public enum RemoteModelMetadataExtractor {
 
     private struct CapThinkingDisabledRecord: Decodable {
         let supported: Bool?
+
+        private enum CodingKeys: String, CodingKey {
+            case supported
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.supported = try? c.decodeIfPresent(Bool.self, forKey: .supported)
+        }
     }
 
     private struct CapThinkingTypesRecord: Decodable {
         let disabled: CapThinkingDisabledRecord?
+
+        private enum CodingKeys: String, CodingKey {
+            case disabled
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.disabled = try? c.decodeIfPresent(CapThinkingDisabledRecord.self, forKey: .disabled)
+        }
     }
 
     private struct CapThinkingRecord: Decodable {
         let supported: Bool?
         let types: CapThinkingTypesRecord?
+
+        private enum CodingKeys: String, CodingKey {
+            case supported, types
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.supported = try? c.decodeIfPresent(Bool.self, forKey: .supported)
+            self.types = try? c.decodeIfPresent(CapThinkingTypesRecord.self, forKey: .types)
+        }
     }
 
     private struct CapabilitiesRecord: Decodable, EffortListProviding {
@@ -281,10 +333,30 @@ public enum RemoteModelMetadataExtractor {
         let supported_reasoning_efforts: [String]?
         let levels: [String]?
         let efforts: [String]?
+
+        private enum CodingKeys: String, CodingKey {
+            case context_window, thinking, effort
+            case supported_efforts, thinking_levels, reasoning_efforts, supported_reasoning_efforts
+            case levels, efforts
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.context_window = try? c.decodeIfPresent(Int.self, forKey: .context_window)
+            self.thinking = try? c.decodeIfPresent(CapThinkingRecord.self, forKey: .thinking)
+            self.effort = try? c.decodeIfPresent([String: EffortSupportValue].self, forKey: .effort)
+            self.supported_efforts = try? c.decodeIfPresent([String].self, forKey: .supported_efforts)
+            self.thinking_levels = try? c.decodeIfPresent([String].self, forKey: .thinking_levels)
+            self.reasoning_efforts = try? c.decodeIfPresent([String].self, forKey: .reasoning_efforts)
+            self.supported_reasoning_efforts = try? c.decodeIfPresent([String].self, forKey: .supported_reasoning_efforts)
+            self.levels = try? c.decodeIfPresent([String].self, forKey: .levels)
+            self.efforts = try? c.decodeIfPresent([String].self, forKey: .efforts)
+        }
     }
 
     private struct ReasoningFlagOrObject: Decodable, EffortListProviding {
         let boolValue: Bool?
+        let isJSONObject: Bool
         let supported: Bool?
         let enabled: Bool?
         let mandatory: Bool?
@@ -308,6 +380,7 @@ public enum RemoteModelMetadataExtractor {
             if let single = try? decoder.singleValueContainer(),
                let flag = try? single.decode(Bool.self) {
                 self.boolValue = flag
+                self.isJSONObject = false
                 self.supported = nil
                 self.enabled = nil
                 self.mandatory = nil
@@ -324,6 +397,7 @@ public enum RemoteModelMetadataExtractor {
             }
             if let keyed = try? decoder.container(keyedBy: CodingKeys.self) {
                 self.boolValue = nil
+                self.isJSONObject = true
                 self.supported = try? keyed.decodeIfPresent(Bool.self, forKey: .supported)
                 self.enabled = try? keyed.decodeIfPresent(Bool.self, forKey: .enabled)
                 self.mandatory = try? keyed.decodeIfPresent(Bool.self, forKey: .mandatory)
@@ -339,6 +413,7 @@ public enum RemoteModelMetadataExtractor {
                 return
             }
             self.boolValue = nil
+            self.isJSONObject = false
             self.supported = nil
             self.enabled = nil
             self.mandatory = nil
@@ -353,7 +428,7 @@ public enum RemoteModelMetadataExtractor {
             self.efforts = nil
         }
 
-        var isObjectPresent: Bool { boolValue == nil }
+        var isObjectPresent: Bool { isJSONObject }
 
         var hasRichReasoningKeys: Bool {
             supported_efforts != nil
@@ -389,6 +464,40 @@ public enum RemoteModelMetadataExtractor {
         let levels: [String]?
         let efforts: [String]?
 
+        private enum CodingKeys: String, CodingKey {
+            case id, name, context_length, context_window, max_context_length, max_input_tokens
+            case inputTokenLimit, input_token_limit, top_provider, capabilities
+            case thinking, reasoning, supports_thinking, supports_reasoning, supported_parameters
+            case mandatory, supported_efforts, thinking_levels, reasoning_efforts
+            case supported_reasoning_efforts, levels, efforts
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.id = try? c.decodeIfPresent(String.self, forKey: .id)
+            self.name = try? c.decodeIfPresent(String.self, forKey: .name)
+            self.context_length = try? c.decodeIfPresent(Int.self, forKey: .context_length)
+            self.context_window = try? c.decodeIfPresent(Int.self, forKey: .context_window)
+            self.max_context_length = try? c.decodeIfPresent(Int.self, forKey: .max_context_length)
+            self.max_input_tokens = try? c.decodeIfPresent(Int.self, forKey: .max_input_tokens)
+            self.inputTokenLimit = try? c.decodeIfPresent(Int.self, forKey: .inputTokenLimit)
+            self.input_token_limit = try? c.decodeIfPresent(Int.self, forKey: .input_token_limit)
+            self.top_provider = try? c.decodeIfPresent(TopProviderRecord.self, forKey: .top_provider)
+            self.capabilities = try? c.decodeIfPresent(CapabilitiesRecord.self, forKey: .capabilities)
+            self.thinking = try? c.decodeIfPresent(ReasoningFlagOrObject.self, forKey: .thinking)
+            self.reasoning = try? c.decodeIfPresent(ReasoningFlagOrObject.self, forKey: .reasoning)
+            self.supports_thinking = try? c.decodeIfPresent(Bool.self, forKey: .supports_thinking)
+            self.supports_reasoning = try? c.decodeIfPresent(Bool.self, forKey: .supports_reasoning)
+            self.supported_parameters = try? c.decodeIfPresent([String].self, forKey: .supported_parameters)
+            self.mandatory = try? c.decodeIfPresent(Bool.self, forKey: .mandatory)
+            self.supported_efforts = try? c.decodeIfPresent([String].self, forKey: .supported_efforts)
+            self.thinking_levels = try? c.decodeIfPresent([String].self, forKey: .thinking_levels)
+            self.reasoning_efforts = try? c.decodeIfPresent([String].self, forKey: .reasoning_efforts)
+            self.supported_reasoning_efforts = try? c.decodeIfPresent([String].self, forKey: .supported_reasoning_efforts)
+            self.levels = try? c.decodeIfPresent([String].self, forKey: .levels)
+            self.efforts = try? c.decodeIfPresent([String].self, forKey: .efforts)
+        }
+
         var extractedContextWindow: Int? {
             let candidates: [Int?] = [
                 context_length,
@@ -410,14 +519,14 @@ public enum RemoteModelMetadataExtractor {
         guard let envelope = try? JSONDecoder().decode(OpenAIModelsEnvelope.self, from: data) else {
             throw LLMError.decoding("模型列表结构不符合预期")
         }
-        return extractList(envelope.data, idTransform: { $0.id })
+        return extractList(envelope.data.compactMap(\.value), idTransform: { $0.id })
     }
 
     public static func parseGeminiModels(from data: Data) throws(LLMError) -> ExtractedModelList {
         guard let envelope = try? JSONDecoder().decode(GeminiModelsEnvelope.self, from: data) else {
             throw LLMError.decoding("模型列表结构不符合预期")
         }
-        return extractList(envelope.models) { item in
+        return extractList(envelope.models.compactMap(\.value)) { item in
             guard let name = item.name else { return nil }
             return name.hasPrefix("models/") ? String(name.dropFirst("models/".count)) : name
         }

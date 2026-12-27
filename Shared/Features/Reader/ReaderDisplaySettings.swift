@@ -158,6 +158,7 @@ private struct DisplaySliderSection: View {
 }
 
 private struct IconSliderRow: View {
+    @Environment(AppStore.self) private var store
     @Binding var value: Double
     let range: ClosedRange<Double>
     let step: Double
@@ -172,7 +173,12 @@ private struct IconSliderRow: View {
                 .font(leadingFont)
                 .foregroundStyle(.tertiary)
                 .accessibilityHidden(true)
-            TactileSlider(value: $value, in: range, step: step)
+            TactileSlider(
+                value: $value,
+                in: range,
+                step: step,
+                hapticsEnabled: store.settings.hapticsEnabled
+            )
             Image(systemName: trailingSymbol)
                 .font(trailingFont)
                 .foregroundStyle(.tertiary)

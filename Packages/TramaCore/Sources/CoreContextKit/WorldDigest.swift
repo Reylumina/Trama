@@ -30,11 +30,13 @@ public enum WorldDigest {
         var start = text.startIndex
         var startCodePoint = 0
 
+        let rawWeightBudget = max(1.0, Double(max(0, tokenBudget - 6)) / 1.2)
+        let rawOverlapWeight = max(0.0, Double(overlapTokens) / 1.2)
+
         while start < text.endIndex {
             var cursor = start
-            var tokens = 0.0
-            let budget = Double(tokenBudget)
-            let softLimit = budget * 0.58
+            var weightTotal = 0.0
+            let softLimit = rawWeightBudget * 0.58
             var newlineBreak: String.Index?
 
             while cursor < text.endIndex {
@@ -42,10 +44,10 @@ public enum WorldDigest {
                 let weight = character.unicodeScalars.reduce(0.0) {
                     $0 + TokenEstimator.weight(of: $1)
                 }
-                if tokens + weight > budget { break }
-                tokens += weight
+                if weightTotal + weight > rawWeightBudget { break }
+                weightTotal += weight
                 let after = text.index(after: cursor)
-                if character == "\n", tokens >= softLimit {
+                if character == "\n", weightTotal >= softLimit {
                     newlineBreak = after
                 }
                 cursor = after
@@ -77,7 +79,7 @@ public enum WorldDigest {
                     $0 + TokenEstimator.weight(of: $1)
                 }
                 back = previous
-                if overlap >= Double(overlapTokens) { break }
+                if overlap >= rawOverlapWeight { break }
             }
             if let newline = text[back..<end].firstIndex(of: "\n") {
                 back = text.index(after: newline)

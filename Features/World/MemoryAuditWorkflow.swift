@@ -41,14 +41,27 @@ enum MemoryAuditWorkflow {
         pageCount: Int,
         fallbackManuscript: String
     ) async throws -> MemoryAuditReport {
+        try Task.checkCancellation()
+        let needsManuscriptPages = !workspace.currentState().epistemicBeliefs.isEmpty
         let pages: [String]
-        if canReadByPage {
-            pages = (0..<pageCount).compactMap { fileStore.loadBodyPage(projectID, index: $0) }
+        if !needsManuscriptPages {
+            pages = []
+        } else if canReadByPage {
+            var loadedPages: [String] = []
+            loadedPages.reserveCapacity(pageCount)
+            for index in 0..<pageCount {
+                try Task.checkCancellation()
+                if let page = fileStore.loadBodyPage(projectID, index: index) {
+                    loadedPages.append(page)
+                }
+            }
+            pages = loadedPages
         } else {
             pages = fallbackManuscript
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .isEmpty ? [] : [fallbackManuscript]
         }
+        try Task.checkCancellation()
         return try MemoryAuditor.audit(
             workspace: workspace,
             manuscriptPages: pages

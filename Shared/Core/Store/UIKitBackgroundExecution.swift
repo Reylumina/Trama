@@ -5,13 +5,14 @@ struct UIKitBackgroundExecutionProvider: BackgroundExecutionProvider {
     @MainActor
     func beginTask(
         name: String,
-        onExpire: @escaping @MainActor () -> Void
+        onExpire: @escaping @MainActor (_ finish: @escaping @MainActor () -> Void) -> Void
     ) -> any BackgroundTaskLease {
         let lease = UIKitBackgroundTaskLease()
         lease.identifier = UIApplication.shared.beginBackgroundTask(withName: name) {
-            MainActor.assumeIsolated {
-                onExpire()
-                lease.end()
+            Task { @MainActor in
+                onExpire {
+                    lease.end()
+                }
             }
         }
         return lease

@@ -81,7 +81,7 @@ struct EntityPageEditorSheet: View {
         Section {
             Picker("分类", selection: $kind) {
                 ForEach(allKinds, id: \.rawValue) { item in
-                    Text(WorldViewSupport.entityKindLabel(item)).tag(item)
+                    Text(WorldAuditTools.entityKindLabel(item)).tag(item)
                 }
             }
 
@@ -196,13 +196,14 @@ struct EntityPageEditorSheet: View {
             triggerKeywordsText.components(separatedBy: DelimitedStringList.delimiters)
         )
 
-        let boundaries = NarrativeTextUtilities.deduplicatedNonEmptyStrings(
+        let boundaries = NarrativeText.deduplicatedNonEmptyStrings(
             hardBoundariesText
                 .split(whereSeparator: \.isNewline)
                 .map(String.init)
         )
 
-        let pageID = existingPage?.id
+        let latestExisting = existingPage.flatMap { session.narrative.state?.entityPages[$0.id] } ?? existingPage
+        let pageID = latestExisting?.id
             ?? "\(kind.rawValue)_\(UUID().uuidString.prefix(8).lowercased())"
 
         let page = EntityPage(
@@ -216,17 +217,17 @@ struct EntityPageEditorSheet: View {
             identity: identity.trimmingCharacters(in: .whitespacesAndNewlines),
             voiceProfile: kind == .character ? voiceProfile.trimmingCharacters(in: .whitespacesAndNewlines) : "",
             hardBoundaries: boundaries,
-            currentFactIDs: existingPage?.currentFactIDs ?? [],
-            conflictWarnings: existingPage?.conflictWarnings ?? [],
+            currentFactIDs: latestExisting?.currentFactIDs ?? [],
+            conflictWarnings: latestExisting?.conflictWarnings ?? [],
             enabled: enabled,
             isLocked: isLocked,
             updatedAt: Date()
         )
-        session.narrative.saveEntityPage(
-            page,
-            isReplacement: true
-        )
-        store.feedback.showToast(existingPage == nil ? "已添加档案" : "已保存修改")
-        dismiss()
+        if session.narrative.saveEntityPage(page, isReplacement: true) {
+            store.feedback.showToast(existingPage == nil ? "已添加档案" : "已保存修改")
+            dismiss()
+        } else {
+            store.feedback.reportError("保存档案失败，当前账本暂不可写入")
+        }
     }
 }

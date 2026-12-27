@@ -33,15 +33,7 @@ struct PlainTextFileDocument: FileDocument {
 extension View {
     /// 分组表单页底：随当前纸感主题（浅色纸底 / 深色暗展墙）动态刷新，与内容页保持统一视觉基调。
     func groupedPageBackground() -> some View {
-        modifier(GroupedPageBackground())
-    }
-}
-
-private struct GroupedPageBackground: ViewModifier {
-    @Environment(\.editorialPalette) private var palette
-
-    func body(content: Content) -> some View {
-        content.background(palette.page.ignoresSafeArea())
+        modifier(PageBackgroundModifier())
     }
 }
 
@@ -366,9 +358,17 @@ struct AppValueRow: View {
 
     private var vertical: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-            Text(title)
-                .font(.body)
-                .foregroundStyle(.primary)
+            HStack(spacing: Theme.Spacing.s) {
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.footnote)
+                        .foregroundStyle(tone.resolvedColor(with: palette))
+                        .frame(width: iconColumn)
+                }
+                Text(title)
+                    .font(.body)
+                    .foregroundStyle(.primary)
+            }
             Text(value)
                 .font(Theme.label)
                 .foregroundStyle(.secondary)

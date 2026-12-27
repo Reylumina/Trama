@@ -16,32 +16,77 @@ public protocol LLMHTTPExecutor: Sendable {
     ) async throws -> (AsyncThrowingStream<Data, Error>, HTTPURLResponse)
 }
 
-/// 纯同步字节行解码器：按 LF 分行并剥离行尾可选 CR，跨 chunk 保留未完成行与 UTF-8 字节。
+/// 纯同步字节行解码器：按 LF/CR/CRLF 分行，跨 chunk 保留未完成行与 UTF-8 字节，并限制单行上限。
 public struct ByteLineDecoder: Sendable {
+    public static let maxLineBufferBytes = 4 * 1024 * 1024
+
     private var lineBuffer: [UInt8] = []
+    private var pendingCR = false
 
     public init() {}
 
     public mutating func push(_ chunk: Data) -> [String] {
         var lines: [String] = []
-        for byte in chunk {
+        let bytes = Array(chunk)
+        var sliceStart = 0
+        var idx = 0
+
+        if pendingCR {
+            pendingCR = false
+            lines.append(String(decoding: lineBuffer, as: UTF8.self))
+            lineBuffer.removeAll(keepingCapacity: true)
+            if !bytes.isEmpty, bytes[0] == 0x0A {
+                sliceStart = 1
+                idx = 1
+            }
+        }
+
+        while idx < bytes.count {
+            let byte = bytes[idx]
             if byte == 0x0A {
-                if lineBuffer.last == 0x0D { lineBuffer.removeLast() }
+                appendCapped(bytes[sliceStart..<idx])
                 lines.append(String(decoding: lineBuffer, as: UTF8.self))
                 lineBuffer.removeAll(keepingCapacity: true)
-            } else {
-                lineBuffer.append(byte)
+                sliceStart = idx + 1
+            } else if byte == 0x0D {
+                appendCapped(bytes[sliceStart..<idx])
+                if idx + 1 < bytes.count {
+                    lines.append(String(decoding: lineBuffer, as: UTF8.self))
+                    lineBuffer.removeAll(keepingCapacity: true)
+                    if bytes[idx + 1] == 0x0A {
+                        idx += 1
+                    }
+                    sliceStart = idx + 1
+                } else {
+                    pendingCR = true
+                    sliceStart = bytes.count
+                }
             }
+            idx += 1
+        }
+        if sliceStart < bytes.count {
+            appendCapped(bytes[sliceStart..<bytes.count])
         }
         return lines
     }
 
     public mutating func finish() -> String? {
+        pendingCR = false
         guard !lineBuffer.isEmpty else { return nil }
-        if lineBuffer.last == 0x0D { lineBuffer.removeLast() }
         let line = String(decoding: lineBuffer, as: UTF8.self)
         lineBuffer.removeAll(keepingCapacity: true)
         return line
+    }
+
+    private mutating func appendCapped(_ slice: ArraySlice<UInt8>) {
+        guard !slice.isEmpty else { return }
+        let remaining = Self.maxLineBufferBytes - lineBuffer.count
+        guard remaining > 0 else { return }
+        if slice.count <= remaining {
+            lineBuffer.append(contentsOf: slice)
+        } else {
+            lineBuffer.append(contentsOf: slice.prefix(remaining))
+        }
     }
 }
 
@@ -93,6 +138,7 @@ public protocol LLMWireCodec: Sendable {
     var requiresEndMarkerOnUndecodable: Bool { get }
     var supportsStreamOptionsFallback: Bool { get }
     var supportsToolsFallback: Bool { get }
+    var usesThinkTagSplitter: Bool { get }
 
     func makeStreamRequest(for request: LLMRequest) throws -> URLRequest
     func makeCompleteRequest(for request: LLMRequest) throws -> URLRequest
@@ -120,6 +166,7 @@ public extension LLMWireCodec {
     var requiresEndMarkerOnUndecodable: Bool { true }
     var supportsStreamOptionsFallback: Bool { false }
     var supportsToolsFallback: Bool { false }
+    var usesThinkTagSplitter: Bool { true }
 
     func shouldRetryWithoutThinking(status: Int, body: String) -> Bool {
         LLMHTTPTransport.isUnsupportedReasoning(status: status, body: body)
@@ -226,7 +273,11 @@ public enum LLMHTTPTransport {
             suffix = hasPrefix ? path : prefix + path
         }
         let target = normalizedBase + suffix
-        guard let components = URLComponents(string: target), let url = components.url else {
+        guard let components = URLComponents(string: target),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty,
+              let url = components.url else {
             throw LLMError.badURL(target)
         }
         return url
@@ -250,7 +301,9 @@ public enum LLMHTTPTransport {
         if let authHeader, !authHeader.value.isEmpty {
             request.setValue(authHeader.value, forHTTPHeaderField: authHeader.field)
         }
-        request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        if body != nil {
+            request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        }
         request.setValue(accept, forHTTPHeaderField: "Accept")
         for (field, value) in extraHeaders {
             request.setValue(value, forHTTPHeaderField: field)
@@ -367,11 +420,18 @@ public enum LLMHTTPTransport {
     public struct SSEFrameParser: Sendable {
         private var eventName: String?
         private var dataLines: [String] = []
+        private var isFirstLine = true
 
         public init() {}
 
         public mutating func consume(_ rawLine: String) -> SSEFrame? {
             var line = rawLine
+            if isFirstLine {
+                isFirstLine = false
+                if line.hasPrefix("\u{FEFF}") {
+                    line.removeFirst()
+                }
+            }
             if line.hasSuffix("\r") { line.removeLast() }
             if line.isEmpty { return flush() }
             if line.hasPrefix(":") { return nil }
@@ -482,7 +542,7 @@ public enum LLMHTTPTransport {
     }
 
     public static func isUnsupportedReasoning(status: Int, body: String) -> Bool {
-        guard (400..<500).contains(status) else { return false }
+        guard status == 400 || status == 422 else { return false }
         let lower = body.lowercased()
         let mandatoryPhrases = [
             "reasoning is mandatory",
@@ -574,7 +634,8 @@ public struct LLMTransportClient<Codec: LLMWireCodec>: LLMClient {
         request: LLMRequest,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) async throws {
-        var collector = LLMStreamCollector()
+        let splitProse = codec.usesThinkTagSplitter && request.responseFormat == nil
+        var collector = LLMStreamCollector(useThinkTagSplitter: splitProse)
         var state = codec.makeStreamState()
         var parser = LLMHTTPTransport.SSEFrameParser()
         var decoder = ByteLineDecoder()
@@ -691,14 +752,10 @@ public struct LLMTransportClient<Codec: LLMWireCodec>: LLMClient {
             )
             return try self.codec.decodeCompletion(from: data)
         }
-        if req.failOnLength, payload.finishReason == "length" {
-            throw LLMError.truncated(detail: "finish_reason=length")
-        }
-
-        let split = ThinkTagStreamSplitter.stripThinkTags(
-            from: payload.text,
-            startsInsideThink: false
-        )
+        let shouldSplitThinkTags = codec.usesThinkTagSplitter && req.responseFormat == nil
+        let split: (prose: String, reasoning: String) = shouldSplitThinkTags
+            ? ThinkTagStreamSplitter.stripThinkTags(from: payload.text)
+            : (payload.text, "")
         let reasoning = payload.reasoning + split.reasoning
         let hasPayload = !payload.text.isEmpty
             || !reasoning.isEmpty
@@ -719,6 +776,10 @@ public struct LLMTransportClient<Codec: LLMWireCodec>: LLMClient {
             emittedAnything: hasPayload,
             onUsage: onUsage
         )
+
+        if req.failOnLength, payload.finishReason == "length" {
+            throw LLMError.truncated(detail: "finish_reason=length")
+        }
 
         guard !split.prose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             if !reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -805,6 +866,11 @@ public struct LLMTransportClient<Codec: LLMWireCodec>: LLMClient {
                 }
                 if !retriedThinking,
                    !current.omitThinking,
+                   status == 400 || status == 422,
+                   current.resolveThinking(
+                       for: codec.provider,
+                       thinkingCache: environment.thinkingCache
+                   ).wireFormat != .none,
                    codec.shouldRetryWithoutThinking(status: status, body: body) {
                     retriedThinking = true
                     current.omitThinking = true

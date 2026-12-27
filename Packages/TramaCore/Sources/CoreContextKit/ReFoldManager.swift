@@ -23,8 +23,12 @@ public struct ReFoldPlan: Equatable, Sendable {
 
 /// 对话历史分块可逆折叠边界：保留前部前缀稳定性并记录按步恢复存根。
 public struct ReFoldBoundary: Codable, Hashable, Sendable {
+    public enum StrideDefault: DefaultValueProvider {
+        public static let defaultValue = 4
+    }
+
     @DefaultZero public var boundaryTurnIndex: Int
-    @DefaultOneInt public var stride: Int
+    @Default<StrideDefault> public var stride: Int
     @DefaultEmptyIntStringMap public var foldedStepNotes: [Int: String]
     @DefaultEmptyIntStringMap public var deduplicatedStubs: [Int: String]
 
@@ -47,7 +51,7 @@ public struct ReFoldBoundary: Codable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let decodedBoundary = try c.decode(Default<ZeroIntDefault>.self, forKey: .boundaryTurnIndex).wrappedValue
-        let decodedStride = try c.decode(Default<OneIntDefault>.self, forKey: .stride).wrappedValue
+        let decodedStride = try c.decode(Default<StrideDefault>.self, forKey: .stride).wrappedValue
         let decodedNotes = try c.decode(Default<EmptyIntStringMapDefault>.self, forKey: .foldedStepNotes).wrappedValue
         let decodedStubs = try c.decode(Default<EmptyIntStringMapDefault>.self, forKey: .deduplicatedStubs).wrappedValue
         self.init(
@@ -136,29 +140,46 @@ public enum ReFoldManager {
             }
         }
 
-        // 避免滑窗边界切在孤立 tool 结果处，保持 assistant(toolCalls) -> tool 配对完整。
-        while boundaryIdx > 0 && boundaryIdx < working.count && working[boundaryIdx].role == .tool {
+        let maxBoundary = max(0, working.count - 1)
+        // 避免滑窗边界切在孤立 tool 结果处，保持 assistant(toolCalls) -> tool 配对完整，且至少保留最后一条消息。
+        while boundaryIdx > 0 && boundaryIdx < maxBoundary && working[boundaryIdx].role == .tool {
             boundaryIdx += 1
         }
-        // 跳过边界首位的孤立 assistant/tool，让活跃窗口从完整 user 轮次开始，至少保留一条消息。
+        // 跳过边界首位的孤立 assistant/tool，让活跃窗口从完整 user 轮次开始；若推进到末尾则回退至当前 tool 组起点或 maxBoundary。
         while boundaryIdx > 0,
-              boundaryIdx + 1 < working.count,
+              boundaryIdx < maxBoundary,
               working[boundaryIdx].role == .assistant || working[boundaryIdx].role == .tool {
             boundaryIdx += 1
+        }
+        if boundaryIdx > maxBoundary {
+            boundaryIdx = maxBoundary
+        }
+        while boundaryIdx > 0, working[boundaryIdx].role == .tool {
+            boundaryIdx -= 1
         }
 
         nextBoundary.deduplicatedStubs = [:]
         var seenToolOutputs: [String: Int] = [:]
-        // 仅在活跃窗口内去重，避免活跃步骤引用已被折叠出窗口的早期步骤。
-        for idx in working.indices where idx >= boundaryIdx && working[idx].role == .tool {
+        var toolContextByCallID: [String: String] = [:]
+        // 仅在活跃窗口内去重，避免活跃步骤引用已被折叠出窗口的早期步骤；短通用输出不去重。
+        for idx in working.indices where idx >= boundaryIdx {
+            if working[idx].role == .assistant, let calls = working[idx].toolCalls {
+                for call in calls {
+                    toolContextByCallID[call.id] = "\(call.functionName)\u{1F}\(call.arguments)"
+                }
+                continue
+            }
+            guard working[idx].role == .tool else { continue }
             let normalized = working[idx].content.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !normalized.isEmpty else { continue }
-            if let firstIdx = seenToolOutputs[normalized] {
+            guard normalized.count >= 12 else { continue }
+            let contextKey = working[idx].toolCallID.flatMap { toolContextByCallID[$0] } ?? ""
+            let dedupKey = "\(contextKey)\u{1E}\(normalized)"
+            if let firstIdx = seenToolOutputs[dedupKey] {
                 working[idx].content = "[重复工具结果，内容同步骤 #\(firstIdx)]"
                 nextBoundary.deduplicatedStubs[idx] = "step:\(firstIdx)"
                 deduplicatedToolCount += 1
             } else {
-                seenToolOutputs[normalized] = idx
+                seenToolOutputs[dedupKey] = idx
             }
         }
 
@@ -232,7 +253,12 @@ public enum ReFoldManager {
         var lines = ["【恢复的历史步骤 \(clampedStart)-\(clampedEnd)（按需追加于上下文末尾）】"]
         for idx in clampedStart...clampedEnd {
             let msg = losslessHistory[idx]
-            lines.append("[步骤 #\(idx) · \(msg.role)]\n\(msg.content)")
+            var body = msg.content
+            if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let calls = msg.toolCalls, !calls.isEmpty {
+                body = calls.map { "工具调用 \($0.functionName)(\($0.arguments))" }.joined(separator: "\n")
+            }
+            lines.append("[步骤 #\(idx) · \(msg.role)]\n\(body)")
         }
         return lines.joined(separator: "\n\n")
     }

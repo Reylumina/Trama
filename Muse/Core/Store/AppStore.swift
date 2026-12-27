@@ -83,6 +83,7 @@ final class AppStore {
             return project
         } catch {
             try? fileStore.deleteProject(project.id)
+            ProjectPersistenceRuntime.remove(projectID: project.id)
             feedback.reportError("创建失败：\(error.localizedDescription)")
             return nil
         }
@@ -92,23 +93,23 @@ final class AppStore {
         if let existing = sessionRegistry.session(for: project.id) {
             return existing
         }
-        let decoded = decodedPayload(
-            fileStore.loadPayloadResult(project.id, as: ProjectPayload.self),
-            project: project
-        )
+        let (payloadResult, metaResult) = fileStore.loadPayloadAndMeta(project.id, as: ProjectPayload.self)
+        let decoded = decodedPayload(payloadResult, bodyMeta: metaResult, project: project)
         let session = attachSaveErrorHandler(ProjectSession(
             project: project,
             payload: decoded.payload,
             store: fileStore,
-            readOnly: decoded.readOnly
+            readOnly: decoded.readOnly,
+            hasPreloadedBodyMeta: true,
+            preloadedBodyMeta: decoded.bodyMeta
         ))
         sessionRegistry.store(session, for: project.id)
         return session
     }
 
     func loadedSessionManuscriptIfAvailable(for projectID: String) -> String? {
-        guard let session = sessionRegistry.session(for: projectID), !session.canReadByPage else { return nil }
-        return session.payload.manuscript
+        guard let session = sessionRegistry.session(for: projectID), session.bodyLoaded else { return nil }
+        return session.manuscriptDoc.loadedManuscript
     }
 
     func openSessionAsync(for project: Project) async -> ProjectSession {
@@ -118,21 +119,21 @@ final class AppStore {
         let store = fileStore
         let id = project.id
         let preloaded = await Task.detached(priority: .userInitiated) {
-            let (payloadResult, bodyMeta) = store.loadPayloadAndMeta(id, as: ProjectPayload.self)
+            let (payloadResult, bodyMetaResult) = store.loadPayloadAndMeta(id, as: ProjectPayload.self)
             let snapshots = store.loadRequestSnapshots(id)
-            return (payloadResult, bodyMeta, snapshots)
+            return (payloadResult, bodyMetaResult, snapshots)
         }.value
         if let existing = sessionRegistry.session(for: project.id) {
             return existing
         }
-        let decoded = decodedPayload(preloaded.0, project: project)
+        let decoded = decodedPayload(preloaded.0, bodyMeta: preloaded.1, project: project)
         let session = attachSaveErrorHandler(ProjectSession(
             project: project,
             payload: decoded.payload,
             store: fileStore,
             readOnly: decoded.readOnly,
             hasPreloadedBodyMeta: true,
-            preloadedBodyMeta: preloaded.1,
+            preloadedBodyMeta: decoded.bodyMeta,
             preloadedSnapshots: preloaded.2
         ))
         sessionRegistry.store(session, for: project.id)
@@ -148,19 +149,33 @@ final class AppStore {
 
     private func decodedPayload(
         _ state: FileStore.PayloadLoadResult<ProjectPayload>,
+        bodyMeta: FileStore.BodyMetaLoadResult,
         project: Project
-    ) -> (payload: ProjectPayload, readOnly: Bool) {
-        switch state {
-        case .loaded(let payload):
-            return (payload, false)
+    ) -> (payload: ProjectPayload, bodyMeta: FileStore.BodyMeta?, readOnly: Bool) {
+        let resolvedMeta: FileStore.BodyMeta?
+        switch bodyMeta {
+        case .loaded(let meta):
+            resolvedMeta = meta
         case .missing:
-            return (ProjectPayload(), false)
+            resolvedMeta = nil
         case .corrupted:
-            feedback.reportError("「\(project.title)」的数据无法解密或解析，已按只读打开。请从备份恢复；当前编辑不会写回磁盘。")
-            return (ProjectPayload(), true)
+            feedback.reportError("「\(project.title)」的正文元数据无法解密或解析，已按只读打开。请从备份恢复；当前编辑不会写回磁盘。")
+            return (ProjectPayload(), nil, true)
         case .keyUnavailable:
             feedback.reportError("系统钥匙串暂时不可用（设备可能处于锁定状态），「\(project.title)」已按只读打开。请解锁后重新打开。")
-            return (ProjectPayload(), true)
+            return (ProjectPayload(), nil, true)
+        }
+        switch state {
+        case .loaded(let payload):
+            return (payload, resolvedMeta, false)
+        case .missing:
+            return (ProjectPayload(), resolvedMeta, false)
+        case .corrupted:
+            feedback.reportError("「\(project.title)」的数据无法解密或解析，已按只读打开。请从备份恢复；当前编辑不会写回磁盘。")
+            return (ProjectPayload(), nil, true)
+        case .keyUnavailable:
+            feedback.reportError("系统钥匙串暂时不可用（设备可能处于锁定状态），「\(project.title)」已按只读打开。请解锁后重新打开。")
+            return (ProjectPayload(), nil, true)
         }
     }
 
@@ -170,7 +185,10 @@ final class AppStore {
         mutate(&updated)
         projects[index] = updated
         persistProject(updated)
-        sessionRegistry.session(for: updated.id)?.project = updated
+        if let session = sessionRegistry.session(for: updated.id) {
+            session.project = updated
+            session.manuscriptDoc.projectTitle = updated.title
+        }
     }
 
     func touch(_ project: Project) {
@@ -197,11 +215,13 @@ final class AppStore {
 
     func trash(_ project: Project) {
         guard let index = projects.firstIndex(where: { $0.id == project.id }) else { return }
+        sessionRegistry.session(for: project.id)?.invalidatePendingSaves()
         var updated = projects[index]
         updated.trashedAt = Date()
         projects[index] = updated
         persistProject(updated)
         sessionRegistry.remove(for: project.id)
+        ProjectPersistenceRuntime.remove(projectID: project.id)
     }
 
     func restore(_ project: Project) {
@@ -209,12 +229,15 @@ final class AppStore {
     }
 
     func deleteForever(_ project: Project) {
+        sessionRegistry.session(for: project.id)?.invalidatePendingSaves()
+        ProjectPersistenceRuntime.remove(projectID: project.id)
         do {
             try fileStore.deleteProject(project.id)
         } catch {
             feedback.reportError("删除失败：\(error.localizedDescription)")
             return
         }
+        PreferencesStore.shared.clearReaderState(projectID: project.id)
         sessionRegistry.remove(for: project.id)
         reload()
     }
@@ -276,6 +299,7 @@ final class AppStore {
             return copy
         } catch {
             try? fileStore.deleteProject(copy.id)
+            ProjectPersistenceRuntime.remove(projectID: copy.id)
             feedback.reportError("创建分支失败：\(error.localizedDescription)")
             return project
         }
@@ -312,7 +336,7 @@ final class AppStore {
         includeManuscript: Bool,
         copy: inout Project
     ) -> ProjectPayload? {
-        var payload = session.payload
+        var payload = session.makePayloadSnapshot()
         payload.bodyAppendReceipts = []
         payload.generatingMessageID = nil
         payload.interruptedMessageIDs = nil
@@ -330,10 +354,10 @@ final class AppStore {
             feedback.reportError("当前书稿正文未加载完成，暂无法带正文创建分支。")
             return nil
         }
-        let manuscript = session.payload.manuscript
-        let chapters = session.payload.chapters.isEmpty && !manuscript.isEmpty
+        let manuscript = session.manuscript
+        let chapters = session.chapters.isEmpty && !manuscript.isEmpty
             ? ChapterScanner.scan(manuscript)
-            : session.payload.chapters
+            : session.chapters
         payload.manuscript = manuscript
         payload.chapters = chapters
         copy.bodyCharacterCount = manuscript.count
@@ -384,9 +408,15 @@ final class AppStore {
         saveSettings()
     }
 
-    /// 切换当前活跃服务商并落盘。
+    /// 切换当前活跃服务商并落盘；若目标服务商处于停用态则一并重新启用。
     func selectActiveProvider(id: String) {
-        updateSettings { $0.activeProviderID = id }
+        updateSettings { settings in
+            settings.activeProviderID = id
+            if let index = settings.providers.firstIndex(where: { $0.id == id }),
+               !settings.providers[index].enabled {
+                settings.providers[index].enabled = true
+            }
+        }
     }
 
     /// 新增或覆盖指定服务商配置并落盘。

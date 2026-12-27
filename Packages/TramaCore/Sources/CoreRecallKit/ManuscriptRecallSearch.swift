@@ -17,9 +17,11 @@ extension ManuscriptRecallIndex {
         return paragraphs.filter { $0.chapterNumber == chapterIndex }
     }
 
-    private func matchingPhrases(in haystack: String, phrases: [String]) -> [String] {
-        let lower = haystack.lowercased()
-        return phrases.filter { !$0.isEmpty && lower.contains($0.lowercased()) }
+    private func matchingPhrases(inLowercased haystack: String, phrases: [(raw: String, lower: String)]) -> [String] {
+        phrases.compactMap { phrase in
+            guard !phrase.lower.isEmpty, haystack.contains(phrase.lower) else { return nil }
+            return phrase.raw
+        }
     }
 
     private func rankedSearchEntries(
@@ -68,22 +70,21 @@ extension ManuscriptRecallIndex {
         }
 
         if !phrases.isEmpty {
+            let loweredPhrases = phrases.map { (raw: $0, lower: $0.lowercased()) }
             for paragraph in scoped {
-                let chapterTitle = chapterByNumber[paragraph.chapterNumber]?.title ?? ""
-                let displayTitle = chapterByNumber[paragraph.chapterNumber]?.displayTitle ?? ""
-                let haystack = (paragraph.text + "\n" + displayTitle + "\n" + chapterTitle).lowercased()
+                let bodyLower = lowercasedBodyByParagraph[paragraph.paragraphNumber] ?? paragraph.text.lowercased()
+                let titleLower = lowercasedTitleByChapter[paragraph.chapterNumber] ?? ""
                 var bonus = 0.0
-                for phrase in phrases {
-                    let needle = phrase.lowercased()
-                    guard !needle.isEmpty, haystack.contains(needle) else { continue }
-                    bonus += 3.0 + min(2.0, Double(needle.count) * 0.12)
+                for phrase in loweredPhrases {
+                    guard !phrase.lower.isEmpty,
+                          bodyLower.contains(phrase.lower) || titleLower.contains(phrase.lower) else {
+                        continue
+                    }
+                    bonus += 3.0 + min(2.0, Double(phrase.lower.count) * 0.12)
                 }
                 guard bonus > 0 else { continue }
-                let bodyHits = matchingPhrases(in: paragraph.text, phrases: phrases)
-                let titleHits = matchingPhrases(
-                    in: displayTitle + "\n" + chapterTitle,
-                    phrases: phrases
-                )
+                let bodyHits = matchingPhrases(inLowercased: bodyLower, phrases: loweredPhrases)
+                let titleHits = matchingPhrases(inLowercased: titleLower, phrases: loweredPhrases)
                 if var entry = entries[paragraph.paragraphNumber] {
                     entry.score += bonus
                     entry.bodyPhrases = bodyHits

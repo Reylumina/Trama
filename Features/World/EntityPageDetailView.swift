@@ -71,9 +71,12 @@ struct EntityPageDetailView: View {
                 "删除档案「\(page?.name ?? "")」？",
                 isPresented: $showingDeleteConfirm
             ) {
-                session.narrative.deleteEntityPage(id: entityID)
-                store.feedback.toast = "已删除档案"
-                dismiss()
+                if session.narrative.deleteEntityPage(id: entityID) {
+                    store.feedback.toast = "已删除档案"
+                    dismiss()
+                } else {
+                    errorMessage = "无法删除档案，当前账本不可写入或档案已不存在。"
+                }
             }
             .task(id: session.narrative.revision) {
                 _ = session.narrative.ensureState()
@@ -173,7 +176,7 @@ struct EntityPageDetailView: View {
                     StatusPill(text: "常驻", tone: .accent)
                 }
             }
-            Text(subtitle.isEmpty ? WorldViewSupport.entityKindLabel(page.kind) : subtitle)
+            Text(subtitle.isEmpty ? WorldAuditTools.entityKindLabel(page.kind) : subtitle)
                 .font(Theme.labelSmall)
                 .foregroundStyle(.secondary)
                 .lineLimit(subtitle.isEmpty ? nil : 2)
@@ -187,7 +190,7 @@ struct EntityPageDetailView: View {
         return Section {
             AppValueRow(
                 title: "分类",
-                value: WorldViewSupport.entityKindLabel(page.kind)
+                value: WorldAuditTools.entityKindLabel(page.kind)
             )
             if page.kind == .lore {
                 AppValueRow(title: "生效方式", value: page.activationMode.displayName)
@@ -426,13 +429,13 @@ private struct EntityFactRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
             HStack(spacing: Theme.Spacing.s) {
-                Text("\(WorldViewSupport.humanFactLabel(for: fact.attribute))：\(fact.value)")
+                Text("\(WorldAuditTools.humanFactLabel(for: fact.attribute))：\(fact.value)")
                     .font(Theme.label)
                     .foregroundStyle(.primary)
                 Spacer(minLength: 0)
                 StatusPill(
-                    text: WorldViewSupport.authorityLabel(fact.authority),
-                    tone: WorldViewSupport.authorityTone(fact.authority)
+                    text: WorldAuditTools.authorityLabel(fact.authority),
+                    tone: WorldAuditTools.authorityTone(fact.authority)
                 )
             }
             if let quote = fact.quoteAnchor?.quote, !quote.isEmpty {

@@ -2,13 +2,13 @@ import Foundation
 
 /// 中文旁白去 AI 味密度检查的每千字阈值基线（严格豁免对白引号内部文字）。
 public struct StyleLintThresholds: Codable, Hashable, Sendable {
-    public var hollowPronounsPer1K: Double = 4.0
-    public var demonstrativeClutterPer1K: Double = 6.0
-    public var contrastiveNegationPer1K: Double = 1.5
-    public var narrationEmDashPer1K: Double = 3.0
+    public var hollowPronounsPer1K: Double
+    public var demonstrativeClutterPer1K: Double
+    public var contrastiveNegationPer1K: Double
+    public var narrationEmDashPer1K: Double
     /// MUSE App. F 跨句式族替代检测：抑制表面词汇后若裸代词高频连续出现也会暴露 AI 味。
-    public var barePronounChainPer1K: Double = 4.5
-    public var minimumNarrationChars: Int = 40
+    public var barePronounChainPer1K: Double
+    public var minimumNarrationChars: Int
 
     public static let literaryP90 = StyleLintThresholds()
     public static let webFictionP90 = StyleLintThresholds(

@@ -63,9 +63,20 @@ public enum TokenEstimator {
         return Int((sum * 1.2).rounded(.up)) + 6
     }
 
-    /// 一组消息的估算 = 每条各自的 `tokens(content)` 之和。
+    /// 一组消息的估算 = 每条消息正文、推理链与工具调用 token 之和。
     public static func estimate<C: Collection>(messages: C) -> Int where C.Element == LLMMessage {
-        messages.reduce(0) { $0 + estimate($1.content) }
+        messages.reduce(0) { total, msg in
+            var count = estimate(msg.content)
+            if let reasoning = msg.reasoningContent, !reasoning.isEmpty {
+                count += estimate(reasoning)
+            }
+            if let calls = msg.toolCalls, !calls.isEmpty {
+                for call in calls {
+                    count += estimate(call.functionName + "\n" + call.arguments)
+                }
+            }
+            return total + count
+        }
     }
 
     /// 从正文末尾向前截断至指定 token 预算。单遍 O(N) 反向累加码点权重，避免反复切片。
@@ -91,7 +102,8 @@ public enum TokenEstimator {
         }
         let safeStart: String.Index
         if idx < text.endIndex {
-            safeStart = text.rangeOfComposedCharacterSequence(at: idx).lowerBound
+            let composed = text.rangeOfComposedCharacterSequence(at: idx)
+            safeStart = composed.lowerBound < idx ? composed.upperBound : composed.lowerBound
         } else {
             safeStart = idx
         }

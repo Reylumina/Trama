@@ -5,15 +5,11 @@ public struct ThinkTagStreamSplitter: Sendable {
     private static let openTag = "<think>"
     private static let closeTag = "</think>"
 
-    private var insideThink: Bool
+    private var insideThink = false
     private var buffer: String = ""
     private var trimLeadingNewlineAfterClose: Bool = false
-    private var checkDuplicateOpenTag: Bool
 
-    public init(startsInsideThink: Bool = false) {
-        self.insideThink = startsInsideThink
-        self.checkDuplicateOpenTag = startsInsideThink
-    }
+    public init() {}
 
     public mutating func push(_ chunk: String) -> [LLMStreamEvent] {
         guard !chunk.isEmpty else { return [] }
@@ -22,8 +18,6 @@ public struct ThinkTagStreamSplitter: Sendable {
 
         while !buffer.isEmpty {
             if !consumePostCloseNewlineIfNeeded() { break }
-            if buffer.isEmpty { break }
-            if insideThink && !consumeDuplicateOpenTagIfNeeded() { break }
             if buffer.isEmpty { break }
 
             let targetTag = insideThink ? Self.closeTag : Self.openTag
@@ -44,21 +38,6 @@ public struct ThinkTagStreamSplitter: Sendable {
             buffer.removeFirst(1)
         }
         trimLeadingNewlineAfterClose = false
-        return true
-    }
-
-    private mutating func consumeDuplicateOpenTagIfNeeded() -> Bool {
-        guard checkDuplicateOpenTag else { return true }
-        if buffer.count < Self.openTag.count && Self.openTag.hasPrefix(buffer) {
-            return false
-        }
-        if buffer.hasPrefix(Self.openTag) {
-            buffer.removeFirst(Self.openTag.count)
-            if buffer.hasPrefix("\r\n") || buffer.hasPrefix("\n") {
-                buffer.removeFirst(1)
-            }
-        }
-        checkDuplicateOpenTag = false
         return true
     }
 
@@ -95,11 +74,8 @@ public struct ThinkTagStreamSplitter: Sendable {
     }
 
     /// 一次性文本（非流式 `complete`）剥离 `<think>...</think>`。
-    public static func stripThinkTags(
-        from text: String,
-        startsInsideThink: Bool = false
-    ) -> (prose: String, reasoning: String) {
-        var splitter = ThinkTagStreamSplitter(startsInsideThink: startsInsideThink)
+    public static func stripThinkTags(from text: String) -> (prose: String, reasoning: String) {
+        var splitter = ThinkTagStreamSplitter()
         let events = splitter.push(text) + splitter.finish()
         var prose = ""
         var reasoning = ""
@@ -109,7 +85,7 @@ public struct ThinkTagStreamSplitter: Sendable {
                 prose += chunk
             case .reasoning(let chunk):
                 reasoning += chunk
-            case .toolCalls, .finished:
+            case .reasoningSignature, .toolCalls, .finished:
                 break
             }
         }

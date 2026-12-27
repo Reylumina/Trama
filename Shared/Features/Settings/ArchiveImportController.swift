@@ -177,6 +177,7 @@ final class ArchiveImportController {
                 backup.settings,
                 into: controller.store.settings
             )
+            controller.store.credentials.refresh(providers: controller.store.settings.providers)
             controller.store.saveSettings()
             controller.outcome = ArchiveImportOutcome(
                 isFull: true,
@@ -302,6 +303,8 @@ final class ArchiveImportController {
             try Task.checkCancellation()
             stage = .restoring(index: index, total: backups.count, title: backup.title)
             let existingSession = store.sessionRegistry.session(for: backup.projectId)
+            store.sessionRegistry.cancelWorldTask(for: backup.projectId)
+            existingSession?.cancelBackgroundWork()
             await existingSession?.quiesceSaves()
 
             let restoredProject: Project?
@@ -313,6 +316,8 @@ final class ArchiveImportController {
             }
 
             if let project = restoredProject {
+                PreferencesStore.shared.clearReaderState(projectID: project.id)
+                PreferencesStore.shared.clearDismissedAuditFindings(projectID: project.id)
                 // 磁盘已写入新数据：需同步更新内存会话，防止后续编辑将旧数据回写。
                 existingSession?.replaceLoadedState(project: project, fileStore: files)
             } else {

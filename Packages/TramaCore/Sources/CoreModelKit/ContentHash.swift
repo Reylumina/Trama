@@ -1,7 +1,38 @@
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 
-/// 纯 Swift 实现的 SHA-256 内容哈希，零平台框架依赖，可在 Linux 与 Apple 平台生成完全一致的摘要。
+/// SHA-256 内容哈希：Apple 平台优先走 CryptoKit 硬件加速，Linux 平台使用纯 Swift 等价实现。
 public enum ContentHash {
+    /// 生成文本 UTF-8 字节的完整 SHA-256 小写十六进制字符串。
+    public static func of(_ text: String) -> String {
+        #if canImport(CryptoKit)
+        var textCopy = text
+        let digest = textCopy.withUTF8 { buffer -> SHA256.Digest in
+            var hasher = SHA256()
+            hasher.update(bufferPointer: UnsafeRawBufferPointer(buffer))
+            return hasher.finalize()
+        }
+        return hexString(digest)
+        #else
+        return pureSwiftSHA256(text)
+        #endif
+    }
+
+    #if canImport(CryptoKit)
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
+    private static func hexString(_ digest: SHA256.Digest) -> String {
+        var chars = [UInt8]()
+        chars.reserveCapacity(64)
+        for byte in digest {
+            chars.append(hexDigits[Int(byte >> 4)])
+            chars.append(hexDigits[Int(byte & 0x0f)])
+        }
+        return String(decoding: chars, as: UTF8.self)
+    }
+    #else
     private static let k: [UInt32] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
         0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -13,8 +44,7 @@ public enum ContentHash {
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
     ]
 
-    /// 生成文本 UTF-8 字节的完整 SHA-256 小写十六进制字符串。
-    public static func of(_ text: String) -> String {
+    private static func pureSwiftSHA256(_ text: String) -> String {
         let bytes = Array(text.utf8)
         let bitLength = UInt64(bytes.count) &* 8
 
@@ -103,4 +133,5 @@ public enum ContentHash {
     private static func rightRotate(_ value: UInt32, by count: UInt32) -> UInt32 {
         (value >> count) | (value << (32 - count))
     }
+    #endif
 }

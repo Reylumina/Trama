@@ -1,8 +1,6 @@
 import CoreTextKit
 import CoreModelKit
-import CoreTextKit
 import SwiftUI
-import CoreTextKit
 import CoreLLMKit
 
 /// 单条对话消息的上下文摘要编辑浮层：将敏感或高感官细节压成客观摘要发给模型，原对话完整保留。
@@ -167,7 +165,7 @@ struct SceneBoundarySheet: View {
     let cursorPlaced: Bool
 
     private var boundaryLabel: String {
-        guard let boundary = session.payload.sceneBoundaryOffset, boundary > 0 else {
+        guard let boundary = session.sceneBoundaryOffset, boundary > 0 else {
             return "不限（按正文窗口发送）"
         }
         return "第 \(boundary.formatted()) 字起"
@@ -207,7 +205,7 @@ struct SceneBoundarySheet: View {
             }
             .disabled(
                 session.manuscriptLength == 0
-                    || session.payload.sceneBoundaryOffset == session.manuscriptLength
+                    || session.sceneBoundaryOffset == session.manuscriptLength
             )
 
             if canSetCursorBoundary {
@@ -215,10 +213,10 @@ struct SceneBoundarySheet: View {
                     session.setSceneBoundaryOffset(cursorOffset)
                     store.feedback.toast = "已将光标处设为本场起点"
                 }
-                .disabled(session.payload.sceneBoundaryOffset == cursorOffset)
+                .disabled(session.sceneBoundaryOffset == cursorOffset)
             }
 
-            if session.payload.sceneBoundaryOffset != nil {
+            if session.sceneBoundaryOffset != nil {
                 Button("取消换场起点") {
                     session.setSceneBoundaryOffset(nil)
                     store.feedback.toast = "已取消换场起点"

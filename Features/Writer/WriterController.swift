@@ -9,8 +9,7 @@ import Observation
 
 /// 码字机单本书的写作准备与预算编排控制器。
 ///
-/// 流式缓冲、节流任务与后台租约已收敛至 `session.streaming: StreamingRunEngine`，
-/// 本类不再持有任何流式内部缓冲或实现 `WriterStreamingHost`。
+/// 流式缓冲、节流任务与后台租约由 `session.streaming: StreamingRunEngine` 承担。
 @MainActor
 @Observable
 final class WriterController {
@@ -225,14 +224,14 @@ final class WriterController {
         let canReadByPage = session.canReadByPage
         let bodyPageCount = session.bodyPageCount
         let needsFullInBackground = canReadByPage && bodyPageCount > 0
-            && (session.payload.continuationAnchor != nil
-                || session.payload.bodyPromptSendWhole
-                || (session.payload.sceneBoundaryOffset ?? 0) > 0)
+            && (session.continuationAnchor != nil
+                || session.bodyPromptSendWhole
+                || (session.sceneBoundaryOffset ?? 0) > 0)
         let inlineManuscript: String
         if needsFullInBackground {
             inlineManuscript = ""
         } else if canReadByPage && bodyPageCount > 0 {
-            let tailLimit = max(12_000, session.payload.bodyPromptTailCodePoints * 2)
+            let tailLimit = max(12_000, session.bodyPromptTailCodePoints * 2)
             inlineManuscript = session.readManuscriptTail(maxUTF16: tailLimit)
         } else {
             inlineManuscript = session.manuscript
@@ -425,7 +424,11 @@ final class WriterController {
         provider: ProviderSetting,
         excludingMessageID: String? = nil
     ) throws -> WriterPromptSnapshot {
-        let plan = try WriterFlowSupport.budget(for: provider, settings: store.settings)
+        let plan = try WriterFlowSupport.budget(
+            for: provider,
+            settings: store.settings,
+            thinkingCache: store.credentials.environment.thinkingCache
+        )
         let workspace = session.narrative.ensureState()
         let enableToolsOverride: Bool? = provider.stream ? nil : false
 
@@ -435,11 +438,11 @@ final class WriterController {
             messages: session.conversation.messages.filter { $0.id != excludingMessageID },
             settings: store.settings,
             projectID: session.project.id,
-            enabledUniverseEntryIDs: session.payload.enabledUniverseEntryIDs,
-            bodyPromptSendWhole: session.payload.bodyPromptSendWhole,
-            bodyPromptTailCodePoints: session.payload.bodyPromptTailCodePoints,
-            continuationAnchor: session.payload.continuationAnchor,
-            sceneBoundaryOffset: session.payload.sceneBoundaryOffset,
+            enabledUniverseEntryIDs: session.enabledUniverseEntryIDs,
+            bodyPromptSendWhole: session.bodyPromptSendWhole,
+            bodyPromptTailCodePoints: session.bodyPromptTailCodePoints,
+            continuationAnchor: session.continuationAnchor,
+            sceneBoundaryOffset: session.sceneBoundaryOffset,
             explicitBodyRange: bodyRange,
             inputBudget: plan.effectiveInputBudget,
             narrativeState: workspace,
@@ -456,7 +459,11 @@ final class WriterController {
     ) {
         let plan: PromptBudget
         do {
-            plan = try WriterFlowSupport.budget(for: preparation.provider, settings: store.settings)
+            plan = try WriterFlowSupport.budget(
+                for: preparation.provider,
+                settings: store.settings,
+                thinkingCache: store.credentials.environment.thinkingCache
+            )
         } catch {
             abortPreparation(preparation, session: session, store: store, message: error.localizedDescription)
             return

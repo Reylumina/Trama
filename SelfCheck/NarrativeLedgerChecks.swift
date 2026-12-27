@@ -1,8 +1,8 @@
-import CoreLLMKit
-import CoreNarrativeKit
 #if DEBUG
 import CoreContextKit
+import CoreLLMKit
 import CoreModelKit
+import CoreNarrativeKit
 import Foundation
 
 extension SelfCheck {

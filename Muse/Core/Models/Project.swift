@@ -7,7 +7,7 @@ import Foundation
 ///
 /// 正文按页存储；`payload.json` 只保留对话、请求快照与书级配置。
 struct ProjectPayload: Codable {
-    /// 内存中的正文；正文页落盘后 `payload.json` 不再重复写入。
+    /// 内存中的正文；落盘时写入分页文件，`payload.json` 仅保存会话与配置。
     var manuscript: String
     var chapters: [Chapter]
     var messages: [ChatMessage]
@@ -55,6 +55,21 @@ struct ProjectPayload: Codable {
         self.bodyAppendReceipts = bodyAppendReceipts
         self.generatingMessageID = generatingMessageID
         self.interruptedMessageIDs = interruptedMessageIDs
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        manuscript = try container.decodeIfPresent(String.self, forKey: .manuscript) ?? ""
+        chapters = try container.decodeIfPresent([Chapter].self, forKey: .chapters) ?? []
+        messages = try container.decodeIfPresent([ChatMessage].self, forKey: .messages) ?? []
+        continuationAnchor = try container.decodeIfPresent(Int.self, forKey: .continuationAnchor)
+        bodyPromptSendWhole = try container.decodeIfPresent(Bool.self, forKey: .bodyPromptSendWhole) ?? false
+        bodyPromptTailCodePoints = try container.decodeIfPresent(Int.self, forKey: .bodyPromptTailCodePoints) ?? Self.defaultBodyPromptTailCodePoints
+        reFoldBoundary = try container.decodeIfPresent(ReFoldBoundary.self, forKey: .reFoldBoundary) ?? ReFoldBoundary()
+        composerDraft = try container.decodeIfPresent(String.self, forKey: .composerDraft) ?? ""
+        bodyAppendReceipts = try container.decodeIfPresent([BodyAppendReceipt].self, forKey: .bodyAppendReceipts) ?? []
+        generatingMessageID = try container.decodeIfPresent(String.self, forKey: .generatingMessageID)
+        interruptedMessageIDs = try container.decodeIfPresent([String].self, forKey: .interruptedMessageIDs)
     }
 
     /// 上次进程在生成过程中异常终止：将 `generatingMessageID` 转换为中断标记。

@@ -1,8 +1,7 @@
-import CoreNarrativeKit
 import Foundation
 
 /// 从 AI 返回的 JSON 文本中提取结构化语料条目。
-enum CorpusExtractParser {
+public enum CorpusExtractParser {
     private struct ExtractedCorpusResponse: Decodable {
         let entries: [ExtractedCorpusItem]?
     }
@@ -32,17 +31,12 @@ enum CorpusExtractParser {
         }
     }
 
-    static func parseEntries(from raw: String) -> [CorpusEntry] {
-        guard let json = JSONExtract.extractJSON(from: raw),
-              let data = json.data(using: .utf8) else {
-            return []
-        }
-        let decoder = JSONDecoder()
+    public static func parseEntries(from raw: String) -> [CorpusEntry] {
         let items: [ExtractedCorpusItem]
-        if let wrapped = try? decoder.decode(ExtractedCorpusResponse.self, from: data),
+        if let wrapped = JSONExtract.decode(ExtractedCorpusResponse.self, from: raw, allowArrays: false),
            let list = wrapped.entries {
             items = list
-        } else if let list = try? decoder.decode([ExtractedCorpusItem].self, from: data) {
+        } else if let list = JSONExtract.decode([ExtractedCorpusItem].self, from: raw, allowArrays: true) {
             items = list
         } else {
             return []

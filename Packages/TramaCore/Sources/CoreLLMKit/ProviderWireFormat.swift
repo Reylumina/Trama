@@ -241,7 +241,6 @@ public struct ProviderRequestStyle: Sendable {
     public var sendsSessionAffinity: Bool
     /// Messages 协议使用的鉴权头。
     public var messagesAuth: MessagesAuth
-    public var thinkingCapability: ThinkingCapability
 }
 
 /// 服务商会话标识存储；由应用层注入具体持久化实现。
@@ -284,15 +283,11 @@ public enum ProviderSession {
 
 public extension ProviderSetting {
     /// 思考能力档案（优先使用 `/models` 拉取到的模型能力，未返回时按服务商与协议基线）。
-    var thinkingCapability: ThinkingCapability {
-        thinkingCapability(for: resolvedModel)
-    }
-
     func thinkingCapability(
-        for model: String,
-        cache: ModelThinkingCache = .shared
+        for model: String? = nil,
+        cache: ModelThinkingCache
     ) -> ThinkingCapability {
-        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = (model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveModel = trimmed.isEmpty ? resolvedModel : trimmed
         var capability: ThinkingCapability
         switch kind {
@@ -329,8 +324,7 @@ public extension ProviderSetting {
             sendsStreamOptions: !deepSeek,
             sessionHeader: nil,
             sendsSessionAffinity: !deepSeek,
-            messagesAuth: bearerMessages ? .bearer : .xApiKey,
-            thinkingCapability: thinkingCapability
+            messagesAuth: bearerMessages ? .bearer : .xApiKey
         )
 
         if preset == .openCodeGo {

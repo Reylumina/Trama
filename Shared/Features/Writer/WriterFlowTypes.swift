@@ -67,10 +67,10 @@ enum WriterFlowSupport {
         return (client, provider)
     }
 
-    static func budget(for provider: ProviderSetting, settings: AppSettings) throws -> PromptBudget {
+    static func budget(for provider: ProviderSetting, settings: AppSettings, thinkingCache: ModelThinkingCache) throws -> PromptBudget {
         let window = settings.contextWindowTokens > 0
             ? settings.contextWindowTokens
-            : provider.resolvedContextWindow
+            : provider.resolvedContextWindow(cache: thinkingCache)
         return try PromptBudget.make(
             settings: settings,
             model: provider.resolvedModel,

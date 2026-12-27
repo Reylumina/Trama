@@ -1,5 +1,5 @@
 import CoreContextKit
-import CoreLLMKit
+@testable import CoreLLMKit
 import CoreModelKit
 import Foundation
 import Testing
@@ -368,5 +368,105 @@ struct CoreLLMWireCodecTests {
         #expect(toolObj["thinking"] == nil)
         #expect(toolObj["tool_choice"]?["name"]?.stringValue == "create_character_card")
         #expect(ModelCatalog.latest(for: .anthropic) == "claude-opus-5-6")
+    }
+
+    @Test("Anthropic 在 tool_use 之前保留带 signature 的 thinking 块")
+    func anthropicThinkingSignatureRoundTrip() throws {
+        let provider = ProviderSetting(
+            kind: .anthropic,
+            model: "claude-opus-5-6",
+            thinkingLevel: .high
+        )
+        let call = LLMToolCall(id: "toolu_1", functionName: "read_entity_page", arguments: "{\"entity_id\":\"e1\"}")
+        let request = LLMRequest(
+            model: "claude-opus-5-6",
+            messages: [
+                .user("请查阅档案"),
+                .assistantToolCalls(
+                    [call],
+                    content: "",
+                    reasoningContent: "先查档案",
+                    reasoningSignature: "sig_abc123"
+                ),
+                .toolResult(callID: "toolu_1", content: "档案内容"),
+            ],
+            stream: false,
+            maxTokens: 1024
+        )
+        let body = AnthropicClient.requestBody(for: request, provider: provider)
+        let root = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let messages = try #require(root["messages"] as? [[String: Any]])
+        let assistantBlocks = try #require(messages[1]["content"] as? [[String: Any]])
+        #expect(assistantBlocks.first?["type"] as? String == "thinking")
+        #expect(assistantBlocks.first?["signature"] as? String == "sig_abc123")
+        #expect(assistantBlocks.last?["type"] as? String == "tool_use")
+    }
+
+    @Test("Anthropic isUnsupportedThinking 忽略 output_config.format 错误")
+    func anthropicUnsupportedThinkingDiscrimination() {
+        #expect(!AnthropicClient.isUnsupportedThinking(status: 400, body: "Invalid output_config.format schema"))
+        #expect(AnthropicClient.isUnsupportedThinking(status: 400, body: "thinking parameter is not supported"))
+        #expect(AnthropicClient.isUnsupportedThinking(status: 422, body: "output_config.effort unsupported"))
+    }
+
+    @Test("OpenAIResponsesClient 在无工具时省略 tool_choice 与 parallel_tool_calls")
+    func responsesClientEmptyTools() throws {
+        let provider = ProviderSetting(
+            kind: .openAICompatible,
+            baseURL: "https://api.openai.com/v1",
+            model: "gpt-6-sol",
+            preset: .openAI,
+            wireProtocol: .responses
+        )
+        let request = LLMRequest(
+            model: "gpt-6-sol",
+            messages: [.user("你好")],
+            stream: false,
+            maxTokens: 128,
+            tools: nil,
+            toolChoiceName: "search",
+            parallelToolCalls: false
+        )
+        let body = OpenAIResponsesClient.requestBody(for: request, provider: provider)
+        let root = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(root["tool_choice"] == nil)
+        #expect(root["parallel_tool_calls"] == nil)
+    }
+
+    @Test("OpenAIResponsesClient 流式收尾将空工具参数规范为 {}")
+    func responsesClientEmptyArgsFinalized() throws {
+        let provider = ProviderSetting(
+            kind: .openAICompatible,
+            baseURL: "https://api.openai.com/v1",
+            model: "gpt-6-sol",
+            preset: .openAI,
+            wireProtocol: .responses
+        )
+        let client = OpenAIResponsesClient(
+            baseURL: "https://api.openai.com/v1",
+            apiKey: "test",
+            provider: provider
+        )
+        var state = client.makeStreamState()
+        var collector = LLMStreamCollector(useThinkTagSplitter: false)
+        let event = """
+        {"type":"response.output_item.done","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"ping","arguments":""}}
+        """
+        let stream = AsyncThrowingStream<LLMStreamEvent, Error> { continuation in
+            let handled = try? client.consumeStreamPayload(
+                Data(event.utf8),
+                event: nil,
+                state: &state,
+                collector: &collector,
+                continuation: continuation
+            )
+            #expect(handled == true)
+            continuation.finish()
+        }
+        _ = stream
+        let calls = client.finalizedToolCalls(state: state)
+        #expect(calls.count == 1)
+        #expect(calls[0].id == "call_1")
+        #expect(calls[0].arguments == "{}")
     }
 }

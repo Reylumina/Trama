@@ -24,6 +24,7 @@ public struct OpenAIResponsesClient: LLMWireCodec {
 
     public var probeMaxTokens: Int { 16 }
     public var emptyResponseDetail: String { "Responses API 返回空内容" }
+    public var usesThinkTagSplitter: Bool { false }
 
     public init(
         baseURL: String,
@@ -105,11 +106,11 @@ public struct OpenAIResponsesClient: LLMWireCodec {
         let mappedTools = encodeTools(from: request.tools)
         if !mappedTools.isEmpty {
             body.tools = mappedTools
+            if let choiceName = request.toolChoiceName, !choiceName.isEmpty {
+                body.tool_choice = ResponsesToolChoice(type: "function", name: choiceName)
+            }
+            body.parallel_tool_calls = request.parallelToolCalls
         }
-        if let choiceName = request.toolChoiceName, !choiceName.isEmpty {
-            body.tool_choice = ResponsesToolChoice(type: "function", name: choiceName)
-        }
-        body.parallel_tool_calls = request.parallelToolCalls
         if let format = request.responseFormat {
             body.text = ResponsesTextConfig(format: encodeResponseFormat(format))
         }
@@ -236,6 +237,7 @@ public struct OpenAIResponsesClient: LLMWireCodec {
 
     fileprivate struct ResponsesToolCallAccumulator {
         private var order: [String] = []
+        private var callIDToKey: [String: String] = [:]
         private var pending: [String: (callID: String, name: String, arguments: String)] = [:]
 
         mutating func applyOutputItem(
@@ -245,9 +247,19 @@ public struct OpenAIResponsesClient: LLMWireCodec {
             arguments: String?,
             isDone: Bool
         ) {
-            let key = id ?? callID ?? UUID().uuidString
+            let key: String
+            if let id, !id.isEmpty, pending[id] != nil {
+                key = id
+            } else if let callID, !callID.isEmpty, let mapped = callIDToKey[callID] {
+                key = mapped
+            } else {
+                key = id ?? callID ?? UUID().uuidString
+            }
             var entry = ensureEntry(for: key)
-            if let cid = callID, !cid.isEmpty { entry.callID = cid }
+            if let cid = callID, !cid.isEmpty {
+                entry.callID = cid
+                callIDToKey[cid] = key
+            }
             if let name, !name.isEmpty { entry.name = name }
             if let args = arguments, !args.isEmpty, (isDone || entry.arguments.isEmpty) {
                 entry.arguments = args
@@ -256,14 +268,14 @@ public struct OpenAIResponsesClient: LLMWireCodec {
         }
 
         mutating func appendArguments(_ delta: String, itemID: String?) {
-            let key = itemID ?? order.last ?? "call_0"
+            let key = resolveKey(for: itemID)
             var entry = ensureEntry(for: key)
             entry.arguments += delta
             pending[key] = entry
         }
 
         mutating func replaceArguments(_ args: String, itemID: String?) {
-            let key = itemID ?? order.last ?? "call_0"
+            let key = resolveKey(for: itemID)
             var entry = ensureEntry(for: key)
             entry.arguments = args
             pending[key] = entry
@@ -272,12 +284,22 @@ public struct OpenAIResponsesClient: LLMWireCodec {
         func finalizedCalls() -> [LLMToolCall] {
             order.compactMap { key in
                 guard let entry = pending[key], !entry.name.isEmpty else { return nil }
+                let trimmedArgs = entry.arguments.trimmingCharacters(in: .whitespacesAndNewlines)
                 return LLMToolCall(
                     id: entry.callID.isEmpty ? key : entry.callID,
                     functionName: entry.name,
-                    arguments: entry.arguments
+                    arguments: trimmedArgs.isEmpty ? "{}" : entry.arguments
                 )
             }
+        }
+
+        private func resolveKey(for itemID: String?) -> String {
+            if let itemID, !itemID.isEmpty {
+                if pending[itemID] != nil { return itemID }
+                if let mapped = callIDToKey[itemID] { return mapped }
+                return itemID
+            }
+            return order.last ?? "call_0"
         }
 
         private mutating func ensureEntry(

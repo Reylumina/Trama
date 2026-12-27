@@ -45,7 +45,7 @@ extension MusePromptBuilder {
         }
         let flavor = settings.aiFlavorRules.trimmingCharacters(in: .whitespacesAndNewlines)
         if !flavor.isEmpty {
-            parts.append(PromptLibrary.render(PromptLibrary.stylePreferenceTemplate, [
+            parts.append("# 全局审查规则\n" + PromptLibrary.render(PromptLibrary.stylePreferenceTemplate, [
                 "aiFlavorRules": settings.aiFlavorRules,
             ]))
         }
@@ -73,38 +73,19 @@ extension MusePromptBuilder {
             settings: settings,
             leading: PromptLibrary.rewriteBaseInstruction
         )
-        let nsManuscript = manuscript as NSString
-        let rawStart = max(0, min(range.location, nsManuscript.length))
-        let safeStart = rawStart < nsManuscript.length
-            ? nsManuscript.rangeOfComposedCharacterSequence(at: rawStart).location
-            : rawStart
-        let rawEnd = safeStart + min(nsManuscript.length - safeStart, max(0, range.length))
-        let safeEnd = rawEnd < nsManuscript.length
-            ? nsManuscript.rangeOfComposedCharacterSequence(at: rawEnd).location
-            : rawEnd
-        let beforeContext = UTF16Boundary.codePointTail(
-            nsManuscript.substring(to: safeStart),
-            limit: 500
+        let (beforeContext, afterContext) = PromptPrimitives.rewriteContext(
+            manuscript: manuscript,
+            range: range
         )
-        let afterContext = String(nsManuscript.substring(from: safeEnd).prefix(300))
-        let cleanInstruction = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        var userSections: [String] = []
-        if !beforeContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            userSections.append("【上文衔接（仅作定位参考）】\n\(beforeContext)")
-        }
-        userSections.append("【待改写片段】\n\(selection)")
-        if !afterContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            userSections.append("【下文衔接（仅作定位参考）】\n\(afterContext)")
-        }
-        let finalRequirement = cleanInstruction.isEmpty
-            ? "保留原意和人物视角，让文字更自然、更有画面感。"
-            : cleanInstruction
-        userSections.append("【改写要求】\n\(finalRequirement)")
-
+        let userMessage = PromptPrimitives.rewriteUserMessage(
+            beforeContext: beforeContext,
+            selection: selection,
+            afterContext: afterContext,
+            instruction: instruction
+        )
         return [
             .system(system),
-            .user(userSections.joined(separator: "\n\n")),
+            .user(userMessage),
         ]
     }
 
@@ -203,19 +184,19 @@ extension MusePromptBuilder {
         guard TokenEstimator.estimate(text) > safeBudget else { return text }
         let lines = text.components(separatedBy: "\n")
         guard let first = lines.first else { return "" }
-        let firstTokens = TokenEstimator.estimate(first)
-        if firstTokens > safeBudget {
+        if TokenEstimator.estimate(first) > safeBudget {
             return TokenEstimator.trimTail(first, toTokens: safeBudget)
         }
+        let maxWeight = Double(max(0, safeBudget - 6)) / 1.2
         let truncationLine = "…（章节目录已按上下文预算截断）"
-        let reserve = TokenEstimator.estimate(truncationLine)
-        var usedTokens = firstTokens
+        let reserveWeight = lineWeight(truncationLine) + 0.2
+        var usedWeight = lineWeight(first)
         var kept: [String] = [first]
         for line in lines.dropFirst() {
-            let lineTokens = TokenEstimator.estimate(line)
-            if usedTokens + lineTokens + reserve <= safeBudget {
+            let weight = lineWeight(line) + 0.2
+            if usedWeight + weight + reserveWeight <= maxWeight {
                 kept.append(line)
-                usedTokens += lineTokens
+                usedWeight += weight
             } else {
                 kept.append(truncationLine)
                 break
@@ -224,24 +205,15 @@ extension MusePromptBuilder {
         return kept.joined(separator: "\n")
     }
 
-    static func mergeConsecutiveNonSystemRoles(_ messages: [LLMMessage]) -> [LLMMessage] {
-        var result: [LLMMessage] = []
-        for message in messages {
-            guard message.role != .system,
-                  var last = result.last,
-                  last.role == message.role,
-                  message.toolCalls == nil,
-                  last.toolCalls == nil else {
-                result.append(message)
-                continue
-            }
-            if last.content.isEmpty {
-                last.content = message.content
-            } else if !message.content.isEmpty {
-                last.content += "\n\n" + message.content
-            }
-            result[result.count - 1] = last
+    private static func lineWeight(_ line: String) -> Double {
+        var sum = 0.0
+        for scalar in line.unicodeScalars {
+            sum += TokenEstimator.weight(of: scalar)
         }
-        return result
+        return sum
+    }
+
+    static func mergeConsecutiveNonSystemRoles(_ messages: [LLMMessage]) -> [LLMMessage] {
+        PromptPrimitives.mergeConsecutiveNonSystemRoles(messages)
     }
 }

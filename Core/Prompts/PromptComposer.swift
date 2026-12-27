@@ -166,7 +166,8 @@ enum PromptComposer {
             key: "preset:global",
             category: .preset,
             title: "全局预设",
-            body: preset
+            body: preset,
+            hasOwnHeading: true
         )
     }
 
@@ -283,66 +284,19 @@ enum PromptComposer {
 
     // MARK: - 工具
 
-    /// 块键使用的 12 位稳定短哈希（取 SHA-256 前 12 位十六进制）。
+    /// 块键使用的 12 位稳定短哈希。
     static func shortHash(_ text: String) -> String {
-        String(ContentHash.of(text).prefix(12))
+        PromptPrimitives.shortHash(text)
     }
 
     // MARK: - 历史消息
 
     /// `ChatMessage` → `LLMMessage`：空内容丢弃，角色直映射，并按策略附带思维链。
-    /// 写请求组装与上下文占用估算共用同一规则。
     static func llmMessages(
         from messages: [ChatMessage],
         reasoningPolicy: ReasoningContextPolicy = .all
     ) -> [LLMMessage] {
-        var assistantIndices: [Int] = []
-        for (idx, msg) in messages.enumerated()
-        where msg.role == .assistant && msg.contextMode == .normal {
-            if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                assistantIndices.append(idx)
-            }
-        }
-        let keptReasoningIndices: Set<Int>
-        switch reasoningPolicy {
-        case .none:
-            keptReasoningIndices = []
-        case .recentTwo:
-            // 按固定步长（4 轮）成批淘汰早期思维链，避免每轮就地修改 N-2 历史消息破坏 DeepSeek/Kimi/GLM KV 前缀缓存。
-            let stride = 4
-            let cutoff = (max(0, assistantIndices.count - 2) / stride) * stride
-            keptReasoningIndices = Set(assistantIndices[cutoff...])
-        case .all:
-            keptReasoningIndices = Set(assistantIndices)
-        }
-
-        return messages.enumerated().compactMap { index, message -> LLMMessage? in
-            let outgoingContent: String
-            let outgoingReasoning: String?
-            switch message.contextMode {
-            case .excluded:
-                return nil
-            case .summaryOnly:
-                let summary = message.prunedSummary.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !summary.isEmpty else { return nil }
-                outgoingContent = "[前情摘要：\(summary)]"
-                outgoingReasoning = nil
-            case .normal:
-                let content = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !content.isEmpty else { return nil }
-                outgoingContent = content
-                outgoingReasoning = keptReasoningIndices.contains(index) ? message.reasoning : nil
-            }
-
-            switch message.role {
-            case .user:
-                return LLMMessage.user(outgoingContent)
-            case .assistant:
-                return LLMMessage.assistant(outgoingContent, reasoningContent: outgoingReasoning)
-            case .system:
-                return LLMMessage.system(outgoingContent)
-            }
-        }
+        PromptPrimitives.llmMessages(from: messages, reasoningPolicy: reasoningPolicy)
     }
 
     // MARK: - 语料收集

@@ -26,11 +26,7 @@ enum Keychain {
         switch readData(service: service, account: account) {
         case .found(let data):
             guard let text = String(data: data, encoding: .utf8) else {
-                #if os(Linux)
-                return .failed(-26275)
-                #else
                 return .failed(errSecDecode)
-                #endif
             }
             return .found(text)
         case .notFound:

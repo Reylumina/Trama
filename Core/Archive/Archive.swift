@@ -9,13 +9,13 @@ enum Archive {
 
     // MARK: - 常量
 
-    static let maxBytes = 314_572_800
+    static let maxBytes = ArchiveCodec.maxBytes
     static let envelopeVersion = 2
     static let payloadVersion = 2
-    static let plainCompressionName = "none"
+    static let plainCompressionName = ArchiveCodec.plainCompressionName
     static let projectFormat = "trama-project-backup"
     static let fullFormat = "trama-full-backup"
-    static let fileExtension = "json"
+    static let fileExtension = ArchiveCodec.fileExtension
 
     enum Kind {
         case project
@@ -24,42 +24,16 @@ enum Archive {
         var isFull: Bool { self == .full }
     }
 
-    static var nowMillis: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
-
-    static var jsonEncoder: JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return encoder
-    }
-
-    static var jsonDecoder: JSONDecoder {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return decoder
-    }
-
-    private static let filenameDateStyle = Date.VerbatimFormatStyle(
-        format: "\(year: .padded(4))\(month: .twoDigits)\(day: .twoDigits)-\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased))\(minute: .twoDigits)\(second: .twoDigits)",
-        locale: Locale(identifier: "en_US_POSIX"),
-        timeZone: .current,
-        calendar: Calendar(identifier: .gregorian)
-    )
+    static var nowMillis: Int64 { ArchiveCodec.nowMillis }
+    static var jsonEncoder: JSONEncoder { ArchiveCodec.jsonEncoder }
+    static var jsonDecoder: JSONDecoder { ArchiveCodec.jsonDecoder }
 
     static func filename(kind: Kind, date: Date = Date()) -> String {
-        let stamp = date.formatted(filenameDateStyle)
         let prefix = kind.isFull ? "trama-full-backup" : "trama-project-backup"
-        return "\(prefix)-\(stamp).\(fileExtension)"
+        return ArchiveCodec.filename(prefix: prefix, date: date)
     }
 
     // MARK: - 信封与载荷
-
-    struct EnvelopeHeader: Decodable {
-        var format: String
-        var version: Int
-        var compression: String
-        var createdAt: Int64
-    }
 
     struct PlainEnvelope<Payload: Codable>: Codable {
         var format: String
@@ -236,7 +210,8 @@ enum Archive {
         } catch let error as ArchiveError {
             throw error
         } catch {
-            throw ArchiveError.corruptedDetail(isFull: true, detail: decodingDescription(error))
+            let inferredIsFull = peekIsFullArchive(from: data) ?? true
+            throw ArchiveError.corruptedDetail(isFull: inferredIsFull, detail: decodingDescription(error))
         }
         switch decoded {
         case .projects(let payload):
@@ -245,6 +220,14 @@ enum Archive {
             try validate(payload)
         }
         return decoded
+    }
+
+    private static func peekIsFullArchive(from data: Data) -> Bool? {
+        ArchiveCodec.peekArchiveFormatIsFull(
+            from: data,
+            fullFormat: fullFormat,
+            projectFormat: projectFormat
+        )
     }
 
     private struct AnyArchiveEnvelope: Decodable {
@@ -285,19 +268,7 @@ enum Archive {
     }
 
     private static func decodingDescription(_ error: Error) -> String {
-        if let decoding = error as? DecodingError {
-            switch decoding {
-            case .keyNotFound(let key, let ctx):
-                let path = ctx.codingPath.map(\.stringValue).joined(separator: ".")
-                return "缺少字段 \(path.isEmpty ? key.stringValue : "\(path).\(key.stringValue)")"
-            case .typeMismatch(_, let ctx), .valueNotFound(_, let ctx), .dataCorrupted(let ctx):
-                let path = ctx.codingPath.map(\.stringValue).joined(separator: ".")
-                return path.isEmpty ? ctx.debugDescription : "\(path)：\(ctx.debugDescription)"
-            @unknown default:
-                return decoding.localizedDescription
-            }
-        }
-        return error.localizedDescription
+        ArchiveCodec.decodingDescription(error)
     }
 }
 

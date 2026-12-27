@@ -7,6 +7,8 @@ private struct FieldCaption: View {
     var count: String? = nil
     var countTone: AppTone = .neutral
 
+    @Environment(\.editorialPalette) private var palette
+
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.s) {
             Text(title)
@@ -16,7 +18,7 @@ private struct FieldCaption: View {
             if let count {
                 Text(count)
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(countTone.color)
+                    .foregroundStyle(countTone.resolvedColor(with: palette))
             }
         }
     }

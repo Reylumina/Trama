@@ -195,18 +195,19 @@ extension ContextOrchestrator {
         povCharacterID: String?,
         includeInternalID: Bool
     ) -> String? {
+        let povFilter = POVBlindSpotFilter(povCharacterID: povCharacterID, state: state)
         let oneHopOffStagePages = collectOneHopRelatedOffStagePages(
             selectedPages: selectedPages,
             onStageIDs: onStageIDs,
             enabledPages: enabledPages,
             readyThreads: readyThreads,
-            state: state
+            state: state,
+            povFilter: povFilter
         )
         guard !oneHopOffStagePages.isEmpty else { return nil }
 
-        let povFilter = POVBlindSpotFilter(povCharacterID: povCharacterID, state: state)
-
-        let lines = oneHopOffStagePages.map { page -> String in
+        let lines = oneHopOffStagePages.map { rawPage -> String in
+            let page = povFilter.redactedPage(for: rawPage)
             var briefParts: [String] = []
             let summaryRaw = [page.summary, page.identity]
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -294,15 +295,17 @@ extension ContextOrchestrator {
         } else {
             strippedBranch = text
         }
-        return NarrativeTextUtilities.normalizeName(strippedBranch)
+        return NarrativeText.normalizeName(strippedBranch)
     }
 
     static func formatQueryConePageLine(
-        for page: EntityPage,
+        for rawPage: EntityPage,
         state: NarrativeSnapshot,
         povCharacterID: String?,
         includeInternalID: Bool
     ) -> String {
+        let povFilter = POVBlindSpotFilter(povCharacterID: povCharacterID, state: state)
+        let page = povFilter.redactedPage(for: rawPage)
         let identityLabel = page.kind.identityLabel
         let summaryLabel = page.kind.summaryLabel
         let boundaryLabel = page.kind.boundariesLabel
@@ -325,8 +328,7 @@ extension ContextOrchestrator {
         if !page.hardBoundaries.isEmpty {
             detailParts.append("\(boundaryLabel)：\(page.hardBoundaries.joined(separator: "；"))")
         }
-        let povFilter = POVBlindSpotFilter(povCharacterID: povCharacterID, state: state)
-        for fact in povFilter.visibleFacts(for: page, in: state) {
+        for fact in povFilter.visibleFacts(for: rawPage, in: state) {
             let attrLabel = localizedFactAttribute(fact.attribute)
             detailParts.append("\(attrLabel)：\(fact.value)")
         }
@@ -353,7 +355,7 @@ extension ContextOrchestrator {
     }
 
     private static func compactEntitySnippet(_ raw: String, maxLength: Int) -> String {
-        let sentences = NarrativeTextUtilities.splitSentences(raw)
+        let sentences = NarrativeText.splitSentences(raw)
         let joined = sentences.joined(separator: " ")
         guard !joined.isEmpty else { return "" }
         guard joined.count > maxLength, maxLength > 24 else { return joined }
@@ -397,6 +399,7 @@ extension ContextOrchestrator {
         enabledPages: [EntityPage],
         readyThreads: [ProspectiveThread],
         state: NarrativeSnapshot,
+        povFilter: POVBlindSpotFilter,
         limit: Int = 2
     ) -> [EntityPage] {
         guard limit > 0 else { return [] }
@@ -412,7 +415,7 @@ extension ContextOrchestrator {
         }
 
         let relationValues: [String] = selectedPages.flatMap { page in
-            state.facts(for: page.id).compactMap { fact -> String? in
+            povFilter.visibleFacts(for: page, in: state).compactMap { fact -> String? in
                 if fact.attribute == FactAttribute.Key.relation || fact.attribute == "关系" {
                     return fact.value
                 }

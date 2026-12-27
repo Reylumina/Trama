@@ -121,3 +121,50 @@ public enum JSONValue: Codable, Hashable, Sendable {
         objectValue?[key]
     }
 }
+
+/// 只读工具 JSON 参数提取辅助，统一字符串、整数与布尔容错解析。
+public extension JSONValue {
+    func stringArgument(keys: [String]) -> String {
+        for key in keys {
+            guard let raw = self[key]?.stringValue else { continue }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return ""
+    }
+
+    func intArgument(keys: [String]) -> Int? {
+        for key in keys {
+            guard let value = self[key] else { continue }
+            if let intValue = value.intValue { return intValue }
+            if let doubleValue = value.doubleValue,
+               doubleValue.isFinite,
+               doubleValue >= Double(Int.min),
+               doubleValue < Double(Int.max) {
+                return Int(doubleValue)
+            }
+            if let text = value.stringValue,
+               let intValue = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                return intValue
+            }
+        }
+        return nil
+    }
+
+    func boolArgument(keys: [String]) -> Bool? {
+        for key in keys {
+            guard let value = self[key] else { continue }
+            if let boolValue = value.boolValue { return boolValue }
+            guard let text = value.stringValue else { continue }
+            switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "1", "yes", "是":
+                return true
+            case "false", "0", "no", "否":
+                return false
+            default:
+                continue
+            }
+        }
+        return nil
+    }
+}

@@ -21,6 +21,7 @@ final class NarrativeCoordinator {
     }
 
     @ObservationIgnored let saveChannel = DebouncedSaveChannel<Void>(debounceInterval: .milliseconds(600))
+    @ObservationIgnored private var lastSaveFailed = false
     @ObservationIgnored var lastSavedState: NarrativeState?
     @ObservationIgnored var incrementalBM25 = ManuscriptIndex.IncrementalBM25Index()
 
@@ -117,8 +118,15 @@ final class NarrativeCoordinator {
         guard !isReadOnlyProvider(), !isSavesQuiescedProvider() else { return }
         let projectID = self.projectID
         let fileStore = self.fileStore
-        Task.detached(priority: .utility) {
-            fileStore.narrative.saveStyleLint(report, projectID: projectID)
+        let writeToken = NarrativeStore.currentWriteToken(for: projectID)
+        Task(priority: .utility) {
+            try? await ProjectPersistenceRuntime.runtime(for: projectID).performIO {
+                fileStore.narrative.saveStyleLint(
+                    report,
+                    projectID: projectID,
+                    expectedWriteToken: writeToken
+                )
+            }
         }
     }
 
@@ -164,23 +172,33 @@ final class NarrativeCoordinator {
         noteUpdated(workspace)
     }
 
+    @discardableResult
     func saveEntityPage(
         _ page: EntityPage,
         isReplacement: Bool = true
-    ) {
+    ) -> Bool {
+        guard !isWriteBlocked else { return false }
         var workspace = ensureState()
         let delta = isReplacement
             ? PlotNodeDelta(entityPageReplacements: [page], allowLockedEntityOverwrite: true)
             : PlotNodeDelta(entityPageUpserts: [page])
-        _ = try? workspace.amendHeadLedger(delta)
-        noteUpdated(workspace)
+        do {
+            _ = try workspace.amendHeadLedger(delta)
+            noteUpdated(workspace)
+            return true
+        } catch {
+            onSaveError?("档案保存失败：\(error.localizedDescription)")
+            return false
+        }
     }
 
-    func deleteEntityPage(id: String) {
+    @discardableResult
+    func deleteEntityPage(id: String) -> Bool {
+        guard !isWriteBlocked else { return false }
         var workspace = ensureState()
-        if workspace.deleteEntityPage(id: id) {
-            noteUpdated(workspace)
-        }
+        guard workspace.deleteEntityPage(id: id) else { return false }
+        noteUpdated(workspace)
+        return true
     }
 
     func updateStyleTemplate(_ value: String) {
@@ -267,6 +285,7 @@ final class NarrativeCoordinator {
     /// 重置损坏的叙事目录并重新初始化可写工作区。
     func resetCorruptedState(now: Date = Date()) {
         guard !isReadOnlyProvider() else { return }
+        NarrativeStore.advanceWriteToken(for: projectID)
         CommitCoordinator.cancelPendingSync(projectID: projectID)
         saveChannel.invalidateAndReset()
 
@@ -296,6 +315,7 @@ final class NarrativeCoordinator {
 
     /// 清空全书状态时重置叙事状态与磁盘目录。
     func resetForBookClear(now: Date = Date()) {
+        NarrativeStore.advanceWriteToken(for: projectID)
         CommitCoordinator.cancelPendingSync(projectID: projectID)
         saveChannel.invalidateAndReset()
         incrementalBM25 = ManuscriptIndex.IncrementalBM25Index()
@@ -349,10 +369,14 @@ final class NarrativeCoordinator {
 
     func saveNowAndWait() async {
         guard !isReadOnlyProvider(), !isWriteBlocked, !isSavesQuiescedProvider(), state != nil else { return }
+        lastSaveFailed = false
         flushSave()
-        for _ in 0..<3 {
-            if !saveChannel.isInFlight { break }
+        while saveChannel.isInFlight || saveChannel.queued != nil {
             await saveChannel.waitForCompletion()
+            if lastSaveFailed { break }
+            if !saveChannel.isInFlight, saveChannel.queued != nil {
+                flushSave()
+            }
         }
     }
 
@@ -464,6 +488,7 @@ final class NarrativeCoordinator {
         guard saveGenerationProvider() == generation,
               saveChannel.generation == narrativeGeneration
         else { return }
+        lastSaveFailed = error != nil
         saveChannel.endInFlight()
         if let error {
             saveChannel.clearQueued()

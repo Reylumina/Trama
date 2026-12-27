@@ -86,30 +86,14 @@ struct FileStore {
 
     // MARK: - 原子写
 
-    /// 先写临时文件，再通过 `replaceItemAt` 原子替换，防止写入中断损坏数据。
-    ///
-    /// 临时文件名附带 UUID：避免会话自动保存与导入写盘并发写入同一目标路径时
-    /// （如覆盖导入期间旧会话的延迟保存），因固定文件名引发临时文件竞争覆盖与数据错乱。
+    /// 使用系统原子写入（写同目录临时文件后重命名替换），避免 check-then-act 竞争。
     func write(_ data: Data, to url: URL) throws {
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(
             at: directory,
             withIntermediateDirectories: true
         )
-        let tmp = directory.appendingPathComponent(
-            ".\(url.lastPathComponent).\(UUID().uuidString).tmp"
-        )
-        do {
-            try data.write(to: tmp)
-            if FileManager.default.fileExists(atPath: url.path) {
-                _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
-            } else {
-                try FileManager.default.moveItem(at: tmp, to: url)
-            }
-        } catch {
-            try? FileManager.default.removeItem(at: tmp)
-            throw error
-        }
+        try data.write(to: url, options: .atomic)
     }
 
     // MARK: - 导入暂存
@@ -214,7 +198,7 @@ struct FileStore {
         }
         var out: [Project] = []
         let decoder = makeDecoder()
-        // 跳过点开头的条目，避免遗留或隐藏备份目录里的 project.json 被当成书稿。
+        // 跳过点开头的隐藏目录条目。
         for id in ids where !id.hasPrefix(".") {
             let url = file(StorageFileName.project, in: id)
             guard let data = try? Data(contentsOf: url),
@@ -247,31 +231,38 @@ struct FileStore {
     func loadPayloadAndMeta<Payload: StorableProjectPayload>(
         _ projectID: String,
         as type: Payload.Type = Payload.self
-    ) -> (payload: PayloadLoadResult<Payload>, bodyMeta: BodyMeta?) {
+    ) -> (payload: PayloadLoadResult<Payload>, bodyMeta: BodyMetaLoadResult) {
         let url = file(StorageFileName.payload, in: projectID)
         let plain: Data
         switch readEncryptedResult(url) {
         case .missing:
-            return (.missing, loadBodyMeta(projectID))
+            return (.missing, loadBodyMetaResult(projectID))
         case .keyUnavailable:
-            return (.keyUnavailable, nil)
+            return (.keyUnavailable, .missing)
         case .unreadable:
-            return (.corrupted, nil)
+            return (.corrupted, .missing)
         case .loaded(let data):
             plain = data
         }
         guard let payload = try? makeDecoder().decode(type, from: plain) else {
-            return (.corrupted, nil)
+            return (.corrupted, .missing)
         }
 
         // 正文由 `body.meta.json` 与分页文件承载，打开书不需要解密整份正文，只读一次元数据。
-        if let meta = loadBodyMeta(projectID) {
+        let metaResult = loadBodyMetaResult(projectID)
+        switch metaResult {
+        case .loaded(let meta):
             var merged = payload
             merged.manuscript = ""
             merged.chapters = meta.chapters
-            return (.loaded(merged), meta)
+            return (.loaded(merged), metaResult)
+        case .missing:
+            return (.loaded(payload), .missing)
+        case .corrupted:
+            return (.corrupted, .corrupted)
+        case .keyUnavailable:
+            return (.keyUnavailable, .keyUnavailable)
         }
-        return (.loaded(payload), nil)
     }
 
     func loadPayloadResult<Payload: StorableProjectPayload>(
@@ -461,6 +452,9 @@ struct FileStore {
                 return .corrupted
             }
         }
+        guard (text as NSString).length == meta.utf16Length else {
+            return .corrupted
+        }
         return .loaded(BodyDocument(text: text, chapters: meta.chapters))
     }
 
@@ -473,7 +467,29 @@ struct FileStore {
     ) throws -> BodyMeta {
         let ns = text as NSString
         let ranges = Self.pageRanges(text)
-        let firstWriteOffset = max(0, min(changedFromPage, ranges.count))
+        let newOffsets = ranges.map(\.location)
+        var firstWriteOffset = max(0, min(changedFromPage, ranges.count))
+        if firstWriteOffset > 0 {
+            if let oldMeta = loadBodyMeta(projectID) {
+                let oldOffsets = oldMeta.pageStartOffsets
+                let limit = min(firstWriteOffset, min(oldOffsets.count, newOffsets.count))
+                for index in 0..<limit {
+                    let oldStart = oldOffsets[index]
+                    let newStart = newOffsets[index]
+                    let oldEnd = (index + 1 < oldOffsets.count) ? oldOffsets[index + 1] : oldMeta.utf16Length
+                    let newEnd = (index + 1 < newOffsets.count) ? newOffsets[index + 1] : ns.length
+                    if oldStart != newStart || oldEnd != newEnd {
+                        firstWriteOffset = index
+                        break
+                    }
+                }
+                if oldOffsets.count != newOffsets.count && firstWriteOffset > oldOffsets.count {
+                    firstWriteOffset = min(firstWriteOffset, oldOffsets.count)
+                }
+            } else {
+                firstWriteOffset = 0
+            }
+        }
         return try writeBodyPagesAndMeta(
             ns: ns,
             ranges: ranges,
@@ -483,7 +499,7 @@ struct FileStore {
             totalUTF16Length: ns.length,
             chapters: chapters,
             blocks: BodyBlockIndex.blocks(from: text),
-            pageStartOffsets: ranges.map(\.location),
+            pageStartOffsets: newOffsets,
             projectID: projectID
         )
     }
@@ -514,13 +530,24 @@ struct FileStore {
             throw BodyLoadError.payloadUnavailable("\(StorageFileName.bodyMeta) 无法解密或解析")
         }
         var prefixBlocks = (oldMeta?.blocks ?? []).filter { $0.start < windowStart }
-        for index in prefixBlocks.indices {
-            let limit = windowStart - prefixBlocks[index].start
-            prefixBlocks[index].length = min(prefixBlocks[index].length, max(0, limit))
-        }
-        prefixBlocks.removeAll { $0.length <= 0 }
-        let windowBlocks = BodyBlockIndex.blocks(from: text).map {
+        let windowBlocksRaw = BodyBlockIndex.blocks(from: text).map {
             BodyBlock(start: $0.start + windowStart, length: $0.length)
+        }
+        var mergedWindowBlocks = windowBlocksRaw
+        if var lastPrefix = prefixBlocks.last,
+           lastPrefix.start + lastPrefix.length > windowStart,
+           let firstWindow = mergedWindowBlocks.first,
+           firstWindow.start == windowStart {
+            // 窗口边界落在段落内部时与首段合并，避免在任意页边界人为拆断段落索引。
+            lastPrefix.length = max(lastPrefix.length, (firstWindow.start + firstWindow.length) - lastPrefix.start)
+            prefixBlocks[prefixBlocks.count - 1] = lastPrefix
+            mergedWindowBlocks.removeFirst()
+        } else {
+            for index in prefixBlocks.indices {
+                let limit = windowStart - prefixBlocks[index].start
+                prefixBlocks[index].length = min(prefixBlocks[index].length, max(0, limit))
+            }
+            prefixBlocks.removeAll { $0.length <= 0 }
         }
         let prefixOffsets: [Int]
         if let oldOffsets = oldMeta?.pageStartOffsets, oldOffsets.count >= startPage {
@@ -537,7 +564,7 @@ struct FileStore {
             totalCharacterCount: prefixCharacterCount + text.count,
             totalUTF16Length: windowStart + ns.length,
             chapters: chapters,
-            blocks: prefixBlocks + windowBlocks,
+            blocks: prefixBlocks + mergedWindowBlocks,
             pageStartOffsets: pageStartOffsets,
             projectID: projectID
         )
@@ -556,16 +583,37 @@ struct FileStore {
         projectID: String
     ) throws -> BodyMeta {
         let directory = bodyPagesDirectory(projectID)
-        try FileManager.default.createDirectory(
+        let fm = FileManager.default
+        try fm.createDirectory(
             at: directory,
             withIntermediateDirectories: true
         )
-        for offset in firstWriteOffset..<ranges.count {
-            try writeEncrypted(
-                Data(ns.substring(with: ranges[offset]).utf8),
-                to: bodyPageURL(projectID, index: startPage + offset)
-            )
+        let batchID = UUID().uuidString
+        var stagedPages: [(tempURL: URL, targetURL: URL)] = []
+        stagedPages.reserveCapacity(max(0, ranges.count - firstWriteOffset))
+        defer {
+            for staged in stagedPages where fm.fileExists(atPath: staged.tempURL.path) {
+                try? fm.removeItem(at: staged.tempURL)
+            }
         }
+        for offset in firstWriteOffset..<ranges.count {
+            let pageIndex = startPage + offset
+            let targetURL = bodyPageURL(projectID, index: pageIndex)
+            let tempURL = directory.appendingPathComponent(
+                String(format: ".%04d.%@.tmp", pageIndex, batchID)
+            )
+            let ciphertext = try PayloadCipher.seal(Data(ns.substring(with: ranges[offset]).utf8))
+            try ciphertext.write(to: tempURL, options: .atomic)
+            stagedPages.append((tempURL: tempURL, targetURL: targetURL))
+        }
+        for staged in stagedPages {
+            if fm.fileExists(atPath: staged.targetURL.path) {
+                _ = try fm.replaceItemAt(staged.targetURL, withItemAt: staged.tempURL)
+            } else {
+                try fm.moveItem(at: staged.tempURL, to: staged.targetURL)
+            }
+        }
+        stagedPages.removeAll()
         let totalPageCount = startPage + ranges.count
         let meta = BodyMeta(
             characterCount: totalCharacterCount,
@@ -581,12 +629,12 @@ struct FileStore {
             try makeEncoder().encode(meta),
             to: file(StorageFileName.bodyMeta, in: projectID)
         )
-        let existing = (try? FileManager.default.contentsOfDirectory(
+        let existing = (try? fm.contentsOfDirectory(
             atPath: directory.path
         )) ?? []
-        for name in existing {
+        for name in existing where !name.hasPrefix(".") {
             guard let page = Int(name.prefix(4)), page >= totalPageCount else { continue }
-            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+            try? fm.removeItem(at: directory.appendingPathComponent(name))
         }
         return meta
     }

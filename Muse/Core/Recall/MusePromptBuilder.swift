@@ -1,10 +1,7 @@
 import CoreTextKit
 import CoreContextKit
-import CoreTextKit
 import CoreModelKit
-import CoreTextKit
 import Foundation
-import CoreTextKit
 import CoreRecallKit
 
 /// 一次灵感请求的动作。
@@ -403,15 +400,16 @@ enum MusePromptBuilder {
         let instructionTokens = TokenEstimator.estimate(instructionText)
         let dynamicAvailable = max(0, baseAvailable - tocTokens - inlineAnchorTokens - instructionTokens)
         let tailTarget = min(TokenEstimator.estimate(rawTail), dynamicAvailable)
+        var tailText = tailTarget > 0 ? TokenEstimator.trimTail(rawTail, toTokens: tailTarget) : ""
+        let actualTailTokens = tailText.isEmpty ? 0 : TokenEstimator.estimate(tailText)
         let recallCap = enableTools ? Self.toolRecallCapTokens : Self.fallbackRecallCapTokens
-        let recallTarget = min(recallCap, max(0, dynamicAvailable - tailTarget))
+        let recallTarget = min(recallCap, max(0, dynamicAvailable - actualTailTokens))
 
         let recallQuery = buildRecallQuery(
             instruction: cleanInstruction,
             continuationFragment: continuationFragment,
             tailText: rawTail
         )
-        var tailText = tailTarget > 0 ? TokenEstimator.trimTail(rawTail, toTokens: tailTarget) : ""
         let passages: [RecalledPassage]
         if recallTarget > 0, !recallQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             passages = index.recallCompletePassages(
@@ -510,7 +508,7 @@ enum MusePromptBuilder {
             ids.append("skill:\(skill.id)")
         }
         if !settings.aiFlavorRules.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            ids.append("rules:ai-flavor")
+            ids.append("preference:style")
         }
         if let inlineTailAnchor, !inlineTailAnchor.isEmpty {
             ids.append("preset:tail-anchor")
@@ -539,6 +537,28 @@ enum MusePromptBuilder {
             before: snapshot.continuationAnchor
         )
         let rawTailLimit = max(256, snapshot.bodyPromptTailCodePoints)
+        let isLongMode = snapshot.explicitBodyRange == .full
+            && !snapshot.bodyPromptSendWhole
+            && causalPrefix.unicodeScalars.count > rawTailLimit
+        if isLongMode {
+            // 长文召回模式下收缩尾段预算以保留工具与召回模式，不降级为全量正文模式。
+            var next = snapshot
+            var nextTailLimit = max(256, rawTailLimit * 2 / 3)
+            for _ in 0..<4 {
+                next.bodyPromptTailCodePoints = nextTailLimit
+                let prepared = try prepareCancellable(next)
+                try Task.checkCancellation()
+                if prepared.estimatedInputTokens <= snapshot.inputBudget {
+                    return .prepared(prepared)
+                }
+                guard nextTailLimit > 256 else {
+                    return .stillTooLarge(characters: nextTailLimit)
+                }
+                nextTailLimit = max(256, nextTailLimit / 2)
+            }
+            return .stillTooLarge(characters: nextTailLimit)
+        }
+
         let baselineTailText: String
         if snapshot.bodyPromptSendWhole || causalPrefix.unicodeScalars.count <= rawTailLimit {
             baselineTailText = causalPrefix
@@ -592,20 +612,7 @@ enum MusePromptBuilder {
 /// 将正文裁剪至 token 预算内，保留末尾。
 enum MuseBudgeting {
     static func trimTail(_ text: String, toTokens budget: Int) throws -> String {
-        guard budget > 0 else { return "" }
-        guard TokenEstimator.estimate(text) > budget else { return text }
-
-        var chars = min(text.count, max(64, budget * 9 / 10))
-        while chars >= 64 {
-            try Task.checkCancellation()
-            let start = text.index(text.endIndex, offsetBy: -chars)
-            let slice = String(text[start...])
-            let trimmed = TokenEstimator.trimTail(slice, toTokens: budget)
-            if TokenEstimator.estimate(trimmed) <= budget {
-                return trimmed
-            }
-            chars /= 2
-        }
-        return ""
+        try Task.checkCancellation()
+        return TokenEstimator.trimTail(text, toTokens: budget)
     }
 }

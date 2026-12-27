@@ -1,11 +1,9 @@
-import CoreContextKit
 import CoreModelKit
-import CoreNarrativeKit
 import Foundation
 
-/// 单项目持久化与叙事同步运行时（`actor`）。
+/// 单项目持久化与后台同步运行时（`actor`）。
 ///
-/// 按 `projectID` 串行化异步磁盘 I/O、防抖任务与叙事提交闸门，
+/// 按 `projectID` 串行化异步磁盘 I/O、防抖任务与提交闸门，
 /// 并维护单调递增的提交代次与写入令牌。
 actor ProjectPersistenceRuntime {
 
@@ -45,11 +43,25 @@ actor ProjectPersistenceRuntime {
         }
     }
 
+    /// 推进写令牌、取消防抖任务并移除运行时实例，防止已删除或回收项目的过期写入落盘。
     static func remove(projectID: String) {
         let removed = runtimes.withLock { table in
             table.removeValue(forKey: projectID)
         }
         generations.withLock { table in
+            var state = table[projectID] ?? GenerationState()
+            state.commitGeneration &+= 1
+            state.writeToken &+= 1
+            table[projectID] = state
+        }
+        if let removed {
+            Task { await removed.cancelScheduledTask() }
+        }
+    }
+
+    /// 仅移除空闲运行时实例，保留代次与写令牌以防缓存驱逐后仍能识别过期写入。
+    static func removeRuntime(for projectID: String) {
+        let removed = runtimes.withLock { table in
             table.removeValue(forKey: projectID)
         }
         if let removed {
@@ -94,6 +106,13 @@ actor ProjectPersistenceRuntime {
         }
     }
 
+    nonisolated static func isCurrentWriteToken(
+        _ token: UInt64,
+        for projectID: String
+    ) -> Bool {
+        currentWriteToken(for: projectID) == token
+    }
+
     // MARK: - 串行磁盘 I/O
 
     /// 在单项目 actor 上串行执行同步磁盘读写，防止跨任务写交错。
@@ -123,7 +142,7 @@ actor ProjectPersistenceRuntime {
 
     static func scheduleDebouncedTask(
         projectID: String,
-        delay: Duration = NarrativeConfig.Sync.debounceInterval,
+        delay: Duration,
         backgroundTaskName: String,
         operation: @escaping @MainActor @Sendable () async -> Void
     ) async {
@@ -135,7 +154,7 @@ actor ProjectPersistenceRuntime {
     }
 
     func scheduleDebouncedTask(
-        delay: Duration = NarrativeConfig.Sync.debounceInterval,
+        delay: Duration,
         backgroundTaskName: String,
         operation: @escaping @MainActor @Sendable () async -> Void
     ) {
@@ -143,8 +162,11 @@ actor ProjectPersistenceRuntime {
 
         let token = UUID()
         let task = Task { @MainActor in
-            let lease = BackgroundExecution.beginTask(name: backgroundTaskName) {
-                Task { await self.cancelScheduledTask(token: token) }
+            let lease = BackgroundExecution.beginTask(name: backgroundTaskName) { finish in
+                Task {
+                    await self.cancelScheduledTask(token: token)
+                    await MainActor.run { finish() }
+                }
             }
             defer { lease.end() }
 

@@ -14,13 +14,22 @@ struct WindowedEditorState {
 
 /// 单书正文分页、尾部窗口编辑、章节索引与尾追加的组合文档对象。
 ///
-/// 处于尾部窗口模式时，`appendToManuscript` 与窗口内 `undoLastBodyAppend` 直接在尾部窗口原地修改，
-/// 保持分页窗口不坍缩。
+/// 直接持有正文缓冲与章节列表，仅通过最小事件钩子向上通知编辑、偏移平移、只读切换与落盘请求。
 @MainActor
 @Observable
 final class ManuscriptDocument {
     let projectID: String
     let store: FileStore
+
+    /// 供只读提示文案使用的书名快照。
+    @ObservationIgnored var projectTitle: String
+    /// 只读保护标记；置为 true 后禁止修改与保存。
+    @ObservationIgnored var isReadOnly: Bool
+    /// 宿主会话是否正在执行写盘；用于判断分页只读路径是否安全。
+    @ObservationIgnored var isSaveInFlight: Bool = false
+
+    /// 章节索引（单一真相源，供目录、阅读页与落盘共同读取）。
+    var chapters: [Chapter]
 
     /// 正文被结构性修改的次数（插入、撤销、导入替换、窗口扩容）。
     ///
@@ -33,6 +42,8 @@ final class ManuscriptDocument {
     /// 正文有未落盘的改动。
     var bodyDirty = false
 
+    /// 内存正文缓冲；未加载分页时为空串。
+    @ObservationIgnored private(set) var storedManuscript: String
     /// 正文密文是否已解密进内存。打开书时只读 `body.meta`，按需加载时才置 true。
     @ObservationIgnored private(set) var bodyLoaded: Bool
     /// 上一次成功写盘的正文快照，用于增量重写变化页。
@@ -48,29 +59,29 @@ final class ManuscriptDocument {
     @ObservationIgnored private var chapterScanTask: Task<Void, Never>?
     @ObservationIgnored private var chapterScanGeneration = 0
 
-    /// 由宿主 `ProjectSession` 注入的最小协作钩子。
-    @ObservationIgnored var readProjectTitle: () -> String = { "" }
-    @ObservationIgnored var isReadOnly: () -> Bool = { false }
-    @ObservationIgnored var isPayloadSaveInFlight: () -> Bool = { false }
-    @ObservationIgnored var readManuscriptBuffer: () -> String = { "" }
-    @ObservationIgnored var writeManuscriptBuffer: (String) -> Void = { _ in }
-    @ObservationIgnored var readChapters: () -> [Chapter] = { [] }
-    @ObservationIgnored var writeChapters: ([Chapter]) -> Void = { _ in }
-    @ObservationIgnored var onScheduleBodySave: () -> Void = {}
+    /// 由宿主 `ProjectSession` 注入的最小单向上报钩子（零数据存储回调）。
+    @ObservationIgnored var onRequestBodySave: () -> Void = {}
     @ObservationIgnored var onAdjustOffsets: (String, String, Int, NSRange?, Int) -> Void = { _, _, _, _, _ in }
     @ObservationIgnored var onDidMutateContent: () -> Void = {}
     @ObservationIgnored var onReadOnlyTriggered: (String) -> Void = { _ in }
 
     init(
         projectID: String,
+        projectTitle: String = "",
         store: FileStore,
         initialManuscript: String,
+        initialChapters: [Chapter] = [],
         projectBodyCharacterCount: Int?,
         projectBodyUTF16Length: Int?,
-        meta: FileStore.BodyMeta?
+        meta: FileStore.BodyMeta?,
+        isReadOnly: Bool = false
     ) {
         self.projectID = projectID
+        self.projectTitle = projectTitle
         self.store = store
+        self.isReadOnly = isReadOnly
+        self.storedManuscript = initialManuscript
+        self.chapters = initialChapters.isEmpty ? (meta?.chapters ?? []) : initialChapters
         self.bodyLoaded = !initialManuscript.isEmpty
         self.lastSavedManuscript = bodyLoaded ? initialManuscript : nil
         self.manuscriptCharacterCount = initialManuscript.isEmpty
@@ -83,6 +94,27 @@ final class ManuscriptDocument {
         if initialManuscript.isEmpty, let meta {
             self.manuscriptCharacterCount = meta.characterCount
         }
+    }
+
+    // MARK: - 导出快照（不触发窗口坍缩）
+
+    enum ExportSourceSnapshot: Sendable {
+        case loaded(String)
+        case window(startPage: Int, tailText: String)
+        case pagedOnDisk
+    }
+
+    func exportSourceSnapshot() -> ExportSourceSnapshot {
+        if bodyLoaded {
+            return .loaded(storedManuscript)
+        }
+        if let editorWindow {
+            return .window(startPage: editorWindow.startPage, tailText: editorWindow.text)
+        }
+        if bodyPageCount > 0 {
+            return .pagedOnDisk
+        }
+        return .loaded(storedManuscript)
     }
 
     // MARK: - 窗口与分页状态查询
@@ -109,7 +141,7 @@ final class ManuscriptDocument {
         !bodyLoaded
             && editorWindow == nil
             && !bodyDirty
-            && !isPayloadSaveInFlight()
+            && !isSaveInFlight
             && bodyPageCount > 0
             && !(bodyBlocks?.isEmpty ?? true)
     }
@@ -117,13 +149,18 @@ final class ManuscriptDocument {
     /// 正文文本。首次访问会同步解密；视图层应优先在 task/action 里调用。
     var manuscript: String {
         loadManuscriptIfNeeded()
-        return readManuscriptBuffer()
+        return storedManuscript
+    }
+
+    /// 当前已加载的正文（不触发解密或窗口坍缩），供序列化与轻量读取使用。
+    var loadedManuscript: String {
+        bodyLoaded ? storedManuscript : ""
     }
 
     /// 正文 UTF-16 长度。正文未加载时读项目元数据，不碰密文。
     var manuscriptLength: Int {
         if let editorWindow { return editorWindow.totalLength }
-        if bodyLoaded { return (readManuscriptBuffer() as NSString).length }
+        if bodyLoaded { return (storedManuscript as NSString).length }
         return bodyUTF16Length
     }
 
@@ -184,7 +221,7 @@ final class ManuscriptDocument {
         let windowSnapshot = payloadOnly ? nil : editorWindow
         let bodySnapshot: String? = (payloadOnly || windowSnapshot != nil)
             ? nil
-            : ((bodyLoaded || bodyDirty) ? readManuscriptBuffer() : nil)
+            : ((bodyLoaded || bodyDirty) ? storedManuscript : nil)
         let hadBodyDirty = bodyDirty
         if !payloadOnly {
             bodyDirty = false
@@ -220,10 +257,18 @@ final class ManuscriptDocument {
         }
     }
 
-    func resetAfterImport(manuscript: String, meta: FileStore.BodyMeta?) {
+    func resetAfterImport(
+        manuscript: String,
+        chapters: [Chapter],
+        meta: FileStore.BodyMeta?,
+        isReadOnly: Bool = false
+    ) {
         chapterScanTask?.cancel()
         chapterScanTask = nil
         chapterScanGeneration &+= 1
+        self.isReadOnly = isReadOnly
+        self.storedManuscript = manuscript
+        self.chapters = chapters.isEmpty ? (meta?.chapters ?? []) : chapters
         bodyLoaded = false
         bodyDirty = false
         lastSavedManuscript = nil
@@ -283,6 +328,7 @@ final class ManuscriptDocument {
         editedRange: NSRange? = nil,
         replacementUTF16Length: Int = 0
     ) {
+        guard !isReadOnly else { return }
         guard var window = editorWindow else {
             updateManuscript(
                 text,
@@ -299,7 +345,7 @@ final class ManuscriptDocument {
         onDidMutateContent()
         bodyDirty = true
         manuscriptCharacterCount = window.prefixCharacterCount + text.count
-        onScheduleBodySave()
+        onRequestBodySave()
     }
 
     func updateManuscript(
@@ -307,13 +353,14 @@ final class ManuscriptDocument {
         editedRange: NSRange? = nil,
         replacementUTF16Length: Int = 0
     ) {
-        let previousText = readManuscriptBuffer()
-        writeManuscriptBuffer(text)
+        guard !isReadOnly else { return }
+        let previousText = storedManuscript
+        storedManuscript = text
         onDidMutateContent()
         onAdjustOffsets(previousText, text, 0, editedRange, replacementUTF16Length)
         bodyLoaded = true
         bodyDirty = true
-        onScheduleBodySave()
+        onRequestBodySave()
         scheduleChapterScan()
     }
 
@@ -344,11 +391,12 @@ final class ManuscriptDocument {
         manuscriptRevision += 1
     }
 
-    /// 编辑器退出时仅扫描当前窗口内的章节，不拼接全文。
+    /// 编辑器退出时仅扫描当前窗口内的章节；仅在正文已修改或章节变更时请求落盘。
     func finishWindowEditing() {
         guard let window = editorWindow else { return }
         let snapshot = window.text
         let windowStart = window.start
+        let wasDirty = bodyDirty
         chapterScanGeneration &+= 1
         let token = chapterScanGeneration
         Task { [weak self] in
@@ -359,18 +407,24 @@ final class ManuscriptDocument {
                   self.chapterScanGeneration == token,
                   self.editorWindow?.text == snapshot
             else { return }
-            let prefix = self.readChapters().filter { $0.location < windowStart }
+            let prefix = self.chapters.filter { $0.location < windowStart }
             let shifted = scanned.map {
                 Chapter(title: $0.title, location: $0.location + windowStart)
             }
-            self.writeChapters(prefix + shifted)
-            self.onScheduleBodySave()
+            let updatedChapters = prefix + shifted
+            let chaptersChanged = updatedChapters != self.chapters
+            if chaptersChanged {
+                self.chapters = updatedChapters
+            }
+            if !self.isReadOnly && (wasDirty || self.bodyDirty || chaptersChanged) {
+                self.onRequestBodySave()
+            }
         }
     }
 
     /// 尾页追加：已处于尾部窗口时原地追加，不坍缩编辑器窗口。
     func appendTextPreservingWindow(_ rawText: String) -> BodyAppendReceipt? {
-        guard !isReadOnly() else { return nil }
+        guard !isReadOnly else { return nil }
         guard var window = editorWindow else { return nil }
         let paragraph = rawText.trimmingCharacters(in: .newlines)
         let separator = Self.paragraphSeparator(for: window.text, paragraph: paragraph)
@@ -392,7 +446,7 @@ final class ManuscriptDocument {
         manuscriptCharacterCount = window.prefixCharacterCount + window.text.count
         manuscriptRevision += 1
         finishWindowEditing()
-        onScheduleBodySave()
+        onRequestBodySave()
         return BodyAppendReceipt(location: insertLocation, text: appended)
     }
 
@@ -427,7 +481,7 @@ final class ManuscriptDocument {
         manuscriptCharacterCount = nextWindow.prefixCharacterCount + updated.count
         manuscriptRevision += 1
         finishWindowEditing()
-        onScheduleBodySave()
+        onRequestBodySave()
         return true
     }
 
@@ -443,12 +497,13 @@ final class ManuscriptDocument {
         }
     }
 
-    /// 仅在外部需要完整正文时，才补读前置分页并拼接全文。
+    /// 仅在外部需要完整正文时，才补读前置分页并拼接全文；不强制标脏或触发重加密落盘。
     func collapseEditorWindow() {
         guard let window = editorWindow else { return }
         let prefix: String
         if window.startPage > 0 {
             guard let loadedPrefix = loadBodyPageRange(0..<window.startPage) else {
+                isReadOnly = true
                 onReadOnlyTriggered("正文前序分页读取失败，已切换只读以防止数据覆盖")
                 return
             }
@@ -457,19 +512,16 @@ final class ManuscriptDocument {
             prefix = ""
         }
         let full = prefix + window.text
-        writeManuscriptBuffer(full)
-        onDidMutateContent()
+        storedManuscript = full
         bodyLoaded = true
-        bodyDirty = true
         editorWindow = nil
-        lastSavedManuscript = nil
         manuscriptCharacterCount = full.count
         manuscriptRevision += 1
-        onScheduleBodySave()
     }
 
     func prepareForFullReplacement(with text: String) {
-        writeManuscriptBuffer(text)
+        guard !isReadOnly else { return }
+        storedManuscript = text
         onDidMutateContent()
         editorWindow = nil
         bodyLoaded = true
@@ -490,21 +542,27 @@ final class ManuscriptDocument {
         case .loaded(let doc):
             text = doc.text
         case .missing:
-            text = readManuscriptBuffer()
+            text = storedManuscript
         case .corrupted:
-            onReadOnlyTriggered("「\(readProjectTitle())」的正文无法解密或页文件缺失，已按只读打开，当前修改不会写回磁盘。")
+            isReadOnly = true
+            onReadOnlyTriggered("「\(projectTitle)」的正文无法解密或页文件缺失，已按只读打开，当前修改不会写回磁盘。")
             return
         case .keyUnavailable:
-            onReadOnlyTriggered("系统钥匙串暂时不可用，「\(readProjectTitle())」的正文已按只读打开，请解锁设备后重试。")
+            isReadOnly = true
+            onReadOnlyTriggered("系统钥匙串暂时不可用，「\(projectTitle)」的正文已按只读打开，请解锁设备后重试。")
             return
         }
-        writeManuscriptBuffer(text)
-        onDidMutateContent()
+        storedManuscript = text
         bodyLoaded = true
         manuscriptCharacterCount = text.count
-        if readChapters().isEmpty, !text.isEmpty {
+        if chapters.isEmpty, !text.isEmpty {
             scanChaptersIfNeeded(text, updatesCharacterCount: false)
         }
+    }
+
+    func replaceStoredManuscript(_ text: String) {
+        storedManuscript = text
+        onDidMutateContent()
     }
 
     func markFullLoadedAndDirty(rescan: Bool) {
@@ -519,9 +577,9 @@ final class ManuscriptDocument {
     }
 
     func refreshDerivedValues() {
-        let current = readManuscriptBuffer()
+        let current = storedManuscript
         guard bodyLoaded || !current.isEmpty else { return }
-        guard readChapters().isEmpty else { return }
+        guard chapters.isEmpty else { return }
         scanChaptersIfNeeded(current, updatesCharacterCount: true)
     }
 
@@ -529,7 +587,7 @@ final class ManuscriptDocument {
 
     private func scheduleChapterScan() {
         scanChapters(
-            source: readManuscriptBuffer(),
+            source: storedManuscript,
             delay: .milliseconds(1500),
             updatesCharacterCount: true,
             savesBodyAfter: true
@@ -538,7 +596,7 @@ final class ManuscriptDocument {
 
     func rescanChapters() {
         scanChapters(
-            source: readManuscriptBuffer(),
+            source: storedManuscript,
             delay: .zero,
             updatesCharacterCount: true,
             savesBodyAfter: false
@@ -549,7 +607,7 @@ final class ManuscriptDocument {
         _ source: String,
         updatesCharacterCount: Bool = false
     ) {
-        guard readChapters().isEmpty, !source.isEmpty else { return }
+        guard chapters.isEmpty, !source.isEmpty else { return }
         chapterScanGeneration &+= 1
         let token = chapterScanGeneration
         let snapshot = source
@@ -559,10 +617,10 @@ final class ManuscriptDocument {
             }.value
             guard let self,
                   self.chapterScanGeneration == token,
-                  self.readChapters().isEmpty,
-                  self.readManuscriptBuffer() == snapshot
+                  self.chapters.isEmpty,
+                  self.storedManuscript == snapshot
             else { return }
-            self.writeChapters(scanned)
+            self.chapters = scanned
             if updatesCharacterCount {
                 self.manuscriptCharacterCount = snapshot.count
             }
@@ -590,14 +648,14 @@ final class ManuscriptDocument {
             guard !Task.isCancelled,
                   let self,
                   self.chapterScanGeneration == token,
-                  self.readManuscriptBuffer() == snapshot
+                  self.storedManuscript == snapshot
             else { return }
-            self.writeChapters(result.0)
+            self.chapters = result.0
             if updatesCharacterCount {
                 self.manuscriptCharacterCount = result.1
             }
             if savesBodyAfter {
-                self.onScheduleBodySave()
+                self.onRequestBodySave()
             }
         }
     }
@@ -624,10 +682,10 @@ final class ManuscriptDocument {
             return Self.utf16Suffix(collected, maxUTF16: maxUTF16)
         }
         if bodyLoaded {
-            return Self.utf16Suffix(readManuscriptBuffer(), maxUTF16: maxUTF16)
+            return Self.utf16Suffix(storedManuscript, maxUTF16: maxUTF16)
         }
         guard bodyPageCount > 0 else {
-            return Self.utf16Suffix(readManuscriptBuffer(), maxUTF16: maxUTF16)
+            return Self.utf16Suffix(storedManuscript, maxUTF16: maxUTF16)
         }
         var collected = ""
         var collectedLen = 0
@@ -648,7 +706,7 @@ final class ManuscriptDocument {
         let clampedStart = max(0, startOffset)
         if bodyLoaded {
             return textPageSlices(
-                readManuscriptBuffer(),
+                storedManuscript,
                 pageBase: 0,
                 utf16Base: 0,
                 fromUTF16: clampedStart
@@ -661,7 +719,7 @@ final class ManuscriptDocument {
             return storedPageSlices(fromUTF16: clampedStart)
         }
         return textPageSlices(
-            readManuscriptBuffer(),
+            storedManuscript,
             pageBase: 0,
             utf16Base: 0,
             fromUTF16: clampedStart

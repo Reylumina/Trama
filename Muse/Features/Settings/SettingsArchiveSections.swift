@@ -29,11 +29,13 @@ private struct ArchiveActionRow: View {
 /// 单本书的导出 / 导入；仅写 Muse 自身格式。
 struct ProjectArchiveSection: View {
     let store: AppStore
+    @Binding var isPreparingAnyExport: Bool
     let onPickFile: () -> Void
     let onExportReady: (Data, String) -> Void
 
     @State private var selectedProjectID: String?
     @State private var isPreparingExport = false
+    @State private var exportTask: Task<Void, Never>?
 
     var body: some View {
         Section {
@@ -52,7 +54,7 @@ struct ProjectArchiveSection: View {
                     isLoading: isPreparingExport
                 )
             }
-            .disabled(store.activeProjects.isEmpty || isPreparingExport)
+            .disabled(store.activeProjects.isEmpty || isPreparingAnyExport)
 
             Button(action: onPickFile) {
                 ArchiveActionRow(
@@ -61,6 +63,7 @@ struct ProjectArchiveSection: View {
                     isLoading: false
                 )
             }
+            .disabled(isPreparingAnyExport)
         } header: {
             AppSectionHeader(title: "书项目存档")
         }
@@ -68,6 +71,10 @@ struct ProjectArchiveSection: View {
             if selectedProjectID == nil {
                 selectedProjectID = store.activeProjects.first?.id
             }
+        }
+        .onDisappear {
+            exportTask?.cancel()
+            exportTask = nil
         }
     }
 
@@ -78,23 +85,32 @@ struct ProjectArchiveSection: View {
 
     @MainActor
     private func prepareExport() {
+        guard !isPreparingAnyExport else { return }
         guard let project = selectedProject else {
             store.feedback.errorMessage = "书架里还没有书项目"
             return
         }
         isPreparingExport = true
+        isPreparingAnyExport = true
         let session = store.sessionRegistry.session(for: project.id)
         let files = store.fileStore
-        Task { @MainActor in
-            defer { isPreparingExport = false }
+        exportTask?.cancel()
+        exportTask = Task { @MainActor in
+            defer {
+                isPreparingExport = false
+                isPreparingAnyExport = false
+                exportTask = nil
+            }
             do {
                 await session?.saveNowAndWait()
                 let data = try await Self.buildProjectArchiveData(
                     project: project,
                     files: files
                 )
+                guard !Task.isCancelled else { return }
                 onExportReady(data, Archive.filename(kind: .project))
             } catch {
+                guard !Task.isCancelled else { return }
                 store.feedback.errorMessage = error.localizedDescription
             }
         }
@@ -115,10 +131,12 @@ struct ProjectArchiveSection: View {
 /// 全量 Muse 存档：全部项目与设置（不含 API Key）。
 struct FullArchiveSection: View {
     let store: AppStore
+    @Binding var isPreparingAnyExport: Bool
     let onPickFile: () -> Void
     let onExportReady: (Data, String) -> Void
 
     @State private var isPreparingExport = false
+    @State private var exportTask: Task<Void, Never>?
 
     var body: some View {
         Section {
@@ -134,7 +152,7 @@ struct FullArchiveSection: View {
                     isLoading: isPreparingExport
                 )
             }
-            .disabled(store.projects.isEmpty || isPreparingExport)
+            .disabled(store.projects.isEmpty || isPreparingAnyExport)
 
             Button(action: onPickFile) {
                 ArchiveActionRow(
@@ -143,28 +161,40 @@ struct FullArchiveSection: View {
                     isLoading: false
                 )
             }
+            .disabled(isPreparingAnyExport)
         } header: {
             AppSectionHeader(title: "全部项目")
         } footer: {
             Text("API Key 不写入备份；Muse 仅导入自身格式的备份文件。")
                 .font(Theme.metadata)
         }
+        .onDisappear {
+            exportTask?.cancel()
+            exportTask = nil
+        }
     }
 
     @MainActor
     private func prepareExport() {
+        guard !isPreparingAnyExport else { return }
         guard !store.projects.isEmpty else {
             store.feedback.errorMessage = "书架里还没有书项目"
             return
         }
         isPreparingExport = true
+        isPreparingAnyExport = true
         let projects = store.projects
         let sessions = projects.compactMap { store.sessionRegistry.session(for: $0.id) }
         let files = store.fileStore
         let settings = store.settings
         let activeProjectID = store.sessionRegistry.activeProjectID ?? ""
-        Task { @MainActor in
-            defer { isPreparingExport = false }
+        exportTask?.cancel()
+        exportTask = Task { @MainActor in
+            defer {
+                isPreparingExport = false
+                isPreparingAnyExport = false
+                exportTask = nil
+            }
             do {
                 for session in sessions {
                     await session.saveNowAndWait()
@@ -175,8 +205,10 @@ struct FullArchiveSection: View {
                     settings: settings,
                     activeProjectID: activeProjectID
                 )
+                guard !Task.isCancelled else { return }
                 onExportReady(data, Archive.filename(kind: .full))
             } catch {
+                guard !Task.isCancelled else { return }
                 store.feedback.errorMessage = error.localizedDescription
             }
         }

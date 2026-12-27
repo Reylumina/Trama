@@ -20,12 +20,11 @@ public struct AnthropicClient: LLMWireCodec {
     private let thinkingCache: ModelThinkingCache
 
     public var probeFallbackModel: String? {
-        provider.kind == .anthropic
-            ? (ModelCatalog.latest(for: .anthropic) ?? "claude-opus-5-6")
-            : nil
+        provider.kind == .anthropic ? ModelCatalog.latest(for: .anthropic) : nil
     }
     public var probeMaxTokens: Int { 16 }
     public var emptyResponseDetail: String { "Anthropic 未返回任何文本块" }
+    public var usesThinkTagSplitter: Bool { false }
 
     public init(
         baseURL: String,
@@ -89,7 +88,32 @@ public struct AnthropicClient: LLMWireCodec {
     }
 
     public func makeModelsRequest() throws -> URLRequest {
-        try makeRequest(
+        if provider.kind == .deepseek {
+            var deepSeekBase = provider.modelsBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            while deepSeekBase.hasSuffix("/") { deepSeekBase.removeLast() }
+            if deepSeekBase.lowercased().hasSuffix("/anthropic") {
+                deepSeekBase = String(deepSeekBase.dropLast("/anthropic".count))
+            }
+            let url = try LLMHTTPTransport.endpointURL(base: deepSeekBase, path: "/models")
+            return LLMHTTPTransport.makeRequest(
+                url: url,
+                body: nil,
+                authHeader: apiKey.isEmpty ? nil : ("Authorization", "Bearer \(apiKey)")
+            )
+        }
+        if provider.kind == .openAICompatible,
+           let preset = provider.resolvedPreset,
+           preset != .custom,
+           preset != .miniMax,
+           preset != .openDesign {
+            let url = try LLMHTTPTransport.endpointURL(base: provider.modelsBaseURL, path: "/models")
+            return LLMHTTPTransport.makeRequest(
+                url: url,
+                body: nil,
+                authHeader: apiKey.isEmpty ? nil : ("Authorization", "Bearer \(apiKey)")
+            )
+        }
+        return try makeRequest(
             v1Subpath: "/models",
             base: provider.modelsBaseURL,
             body: nil
@@ -181,7 +205,7 @@ public struct AnthropicClient: LLMWireCodec {
             ? AnthropicOutputConfig(effort: effort, format: outputFormat)
             : nil
 
-        // anthropic-version 2026-10-21 起移除 temperature / top_p / top_k，不再发送。
+        // anthropic-version 2026-10-21 不包含 temperature / top_p / top_k 请求字段。
         let body = AnthropicRequestBody(
             model: request.model,
             max_tokens: max(1, request.maxTokens),
@@ -200,8 +224,27 @@ public struct AnthropicClient: LLMWireCodec {
         for chatMessages: [AnthropicMessage],
         hasContinuationTailTuple: Bool
     ) -> Int {
-        guard chatMessages.count >= 3 else { return max(0, chatMessages.count - 1) }
-        return hasContinuationTailTuple ? chatMessages.count - 3 : chatMessages.count - 1
+        guard !chatMessages.isEmpty else { return 0 }
+        var end = chatMessages.count - 1
+        while end > 0, isToolRoundMessage(chatMessages[end]) {
+            end -= 1
+        }
+        if hasContinuationTailTuple, end >= 3 {
+            end -= 3
+        }
+        return max(0, end)
+    }
+
+    private static func isToolRoundMessage(_ message: AnthropicMessage) -> Bool {
+        guard case .blocks(let blocks) = message.content else { return false }
+        return blocks.contains { block in
+            switch block {
+            case .toolUse, .toolResult:
+                return true
+            case .text, .thinking:
+                return false
+            }
+        }
     }
 
     private static func attachCacheControl(
@@ -246,6 +289,7 @@ public struct AnthropicClient: LLMWireCodec {
 
     public struct StreamState {
         fileprivate var pendingToolCalls: [Int: PendingToolCall] = [:]
+        fileprivate var lastToolBlockIndex: Int?
         fileprivate let decoder = JSONDecoder()
     }
 
@@ -279,7 +323,7 @@ public struct AnthropicClient: LLMWireCodec {
             decoded,
             eventName: event,
             collector: &collector,
-            pendingToolCalls: &state.pendingToolCalls,
+            state: &state,
             continuation: continuation
         )
         return true
@@ -289,7 +333,7 @@ public struct AnthropicClient: LLMWireCodec {
         _ event: StreamEvent,
         eventName: String?,
         collector: inout LLMStreamCollector,
-        pendingToolCalls: inout [Int: PendingToolCall],
+        state: inout StreamState,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) throws {
         if let error = event.error {
@@ -310,23 +354,27 @@ public struct AnthropicClient: LLMWireCodec {
         switch event.type ?? eventName ?? "" {
         case "content_block_start":
             guard event.content_block?.type == "tool_use" else { return }
-            let idx = event.index ?? pendingToolCalls.count
+            let idx = event.index ?? state.pendingToolCalls.count
             let id = event.content_block?.id ?? UUID().uuidString
             let name = event.content_block?.name ?? ""
-            pendingToolCalls[idx] = PendingToolCall(id: id, name: name, json: "")
+            state.pendingToolCalls[idx] = PendingToolCall(id: id, name: name, json: "")
+            state.lastToolBlockIndex = idx
             collector.noteEmitted()
         case "content_block_delta":
             if let thinking = event.delta?.thinking {
                 collector.emitReasoning(thinking, continuation: continuation)
             }
+            if let signature = event.delta?.signature {
+                collector.emitReasoningSignature(signature, continuation: continuation)
+            }
             if let text = event.delta?.text {
                 collector.emitProse(text, continuation: continuation)
             }
             if let partial = event.delta?.partial_json, !partial.isEmpty {
-                let idx = event.index ?? 0
-                if var current = pendingToolCalls[idx] {
+                let idx = event.index ?? state.lastToolBlockIndex ?? 0
+                if var current = state.pendingToolCalls[idx] {
                     current.json += partial
-                    pendingToolCalls[idx] = current
+                    state.pendingToolCalls[idx] = current
                 }
                 collector.noteEmitted()
             }

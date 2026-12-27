@@ -378,6 +378,9 @@ extension ContextOrchestrator {
                 .joined(separator: " ")
             return !povFilter.masks(text: combined)
         }
+        filtered.pyramid.volumeOneLiners = state.pyramid.volumeOneLiners.filter { !povFilter.masks(text: $0) }
+        filtered.pyramid.closedPlotlines = state.pyramid.closedPlotlines.filter { !povFilter.masks(text: $0) }
+        filtered.pyramid.recentSceneCards = state.pyramid.recentSceneCards.filter { !povFilter.masks(text: $0) }
         return filtered
     }
 }

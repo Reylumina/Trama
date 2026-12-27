@@ -270,7 +270,7 @@ struct PlantThreadSheet: View {
 
     init(session: ProjectSession) {
         self.session = session
-        _availableEntities = State(initialValue: WorldViewSupport.sortedEnabledEntities(from: session))
+        _availableEntities = State(initialValue: WorldAuditTools.sortedEnabledEntities(from: session))
     }
 
     private var trimmedGoal: String {
@@ -307,7 +307,7 @@ struct PlantThreadSheet: View {
             .narrativeErrorAlert($errorMessage)
             .task {
                 let workspace = session.narrative.ensureState()
-                availableEntities = WorldViewSupport.sortedEnabledEntities(from: workspace.currentState())
+                availableEntities = WorldAuditTools.sortedEnabledEntities(from: workspace.currentState())
             }
         }
     }

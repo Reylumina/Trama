@@ -8,7 +8,7 @@ import UIKit
 /// 单次正文插入或追加在 `UndoManager` 上的可逆动作（需由调用方维持强引用）。
 @MainActor
 final class WriterBodyUndoAction {
-    private let undoManager: UndoManager
+    nonisolated(unsafe) private weak var undoManager: UndoManager?
     private let session: ProjectSession
     private let store: AppStore
     private let actionName: String
@@ -40,29 +40,34 @@ final class WriterBodyUndoAction {
 
     /// 把这次正文变更的撤销动作登记进系统栈（窗口栈或备用撤销栈）。
     func registerInitialUndo() {
+        guard let undoManager else { return }
         undoManager.registerUndo(withTarget: self) { target in
             target.undo()
         }
         undoManager.setActionName(actionName)
     }
 
+    func detachFromUndoManager() {
+        undoManager?.removeAllActions(withTarget: self)
+    }
+
     /// 撤销提示条上的「撤销」按钮：栈顶动作名与本次动作一致时走系统栈，否则只撤回本次动作。
     func undoViaButton() {
-        guard session.payload.bodyAppendReceipts.last?.id == receipt.id else {
+        guard session.bodyAppendReceipts.last?.id == receipt.id else {
             store.feedback.toast = "没有可撤销的插入"
             return
         }
-        if undoManager.canUndo, undoManager.undoActionName == actionName {
+        if let undoManager, undoManager.canUndo, undoManager.undoActionName == actionName {
             undoManager.undo()
         } else {
-            undoManager.removeAllActions(withTarget: self)
+            undoManager?.removeAllActions(withTarget: self)
             removeInsertion()
         }
     }
 
     /// 撤销：移除这次插入或追加，并把重做登记进同一个撤销栈。
     func undo() {
-        guard removeInsertion() != nil else { return }
+        guard removeInsertion() != nil, let undoManager else { return }
         // UndoManager 的语义：撤销过程中登记的 registerUndo 进入重做栈。
         undoManager.registerUndo(withTarget: self) { target in
             target.redo()
@@ -75,11 +80,17 @@ final class WriterBodyUndoAction {
     /// 插入位置限制在当前正文有效长度内，重做生成新回执以保持后续撤销链条。
     func redo() {
         guard let undone = undoneReceipt else { return }
-        receipt = session.insertIntoManuscript(undone.text, at: undone.location)
+        let inserted = session.insertIntoManuscript(undone.text, at: undone.location)
+        guard !inserted.text.isEmpty else {
+            store.feedback.toast = "无法重做：正文当前处于窗口编辑或只读状态"
+            return
+        }
+        receipt = inserted
         undoneReceipt = nil
         onRedo?()
         store.feedback.toast = "已重做"
         // 重做过程中登记的 registerUndo 回到撤销栈。
+        guard let undoManager else { return }
         undoManager.registerUndo(withTarget: self) { target in
             target.undo()
         }
@@ -91,7 +102,7 @@ final class WriterBodyUndoAction {
     /// 若无有效回执或原插入位置文本已发生变更，提示对应原因。
     @discardableResult
     private func removeInsertion() -> BodyAppendReceipt? {
-        guard session.payload.bodyAppendReceipts.last?.id == receipt.id else {
+        guard session.bodyAppendReceipts.last?.id == receipt.id else {
             store.feedback.toast = "没有可撤销的插入"
             return nil
         }

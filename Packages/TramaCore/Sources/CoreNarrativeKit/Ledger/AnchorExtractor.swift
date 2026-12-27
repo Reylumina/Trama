@@ -169,7 +169,7 @@ public enum AnchorExtractor {
         index.version += 1
     }
 
-    private static func anchorID(kind: AnchorKind, utf16Start: Int, surface: String) -> String {
+    static func anchorID(kind: AnchorKind, utf16Start: Int, surface: String) -> String {
         let hash = String(ContentHash.of("\(kind.rawValue):\(surface)").prefix(8))
         return "\(kind.rawValue)_\(utf16Start)_\(hash)"
     }

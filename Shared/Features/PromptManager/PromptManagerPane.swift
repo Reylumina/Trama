@@ -18,7 +18,7 @@ struct PromptManagerPane: View {
         case edit(Skill)
     }
 
-    init(store: AppStore, session: ProjectSession? = nil) {
+    init(store: AppStore) {
         self.store = store
     }
 

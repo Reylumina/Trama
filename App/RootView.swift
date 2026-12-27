@@ -122,8 +122,7 @@ struct RootView: View {
             }
         }
 
-        // SettingsView 自带 NavigationStack（内部通过 NavigationLink 进入二级页），
-        // 此处不再嵌套，避免双重导航栏。
+        // SettingsView 自带 NavigationStack，外层直接挂载以避免双重导航栏。
         Tab(AppDestination.settings.rawValue, systemImage: AppDestination.settings.symbol, value: .settings) {
             SettingsView(store: store)
         }
@@ -279,7 +278,10 @@ struct RootView: View {
         } else {
             EmptyStateView(
                 symbol: "square.and.pencil",
-                title: "请选择或新建书稿"
+                title: "请选择或新建书稿",
+                actionTitle: "打开书架",
+                isPrimaryAction: true,
+                action: { libraryVisible = true }
             )
         }
     }
@@ -295,7 +297,10 @@ struct RootView: View {
         } else {
             EmptyStateView(
                 symbol: "book.pages",
-                title: "还没有选中书稿"
+                title: "还没有选中书稿",
+                actionTitle: "打开书架",
+                isPrimaryAction: true,
+                action: { libraryVisible = true }
             )
         }
     }
@@ -311,7 +316,10 @@ struct RootView: View {
         } else {
             EmptyStateView(
                 symbol: "point.3.connected.trianglepath.dotted",
-                title: "还没有选中书稿"
+                title: "还没有选中书稿",
+                actionTitle: "打开书架",
+                isPrimaryAction: true,
+                action: { libraryVisible = true }
             )
         }
     }

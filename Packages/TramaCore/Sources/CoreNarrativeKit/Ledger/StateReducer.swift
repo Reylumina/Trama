@@ -28,21 +28,21 @@ private protocol SlotLedgerRecord {
 }
 
 extension WorldFactEvent: SlotLedgerRecord {
-    public var ownerID: String {
+    fileprivate var ownerID: String {
         get { entityID }
         set { entityID = newValue }
     }
 
-    public var supersedesID: String? {
+    fileprivate var supersedesID: String? {
         get { supersedesEventID }
         set { supersedesEventID = newValue }
     }
 
-    public var recordValue: String { value }
-    public var warningAttribute: String { attribute }
-    public var recordDate: Date { createdAt }
+    fileprivate var recordValue: String { value }
+    fileprivate var warningAttribute: String { attribute }
+    fileprivate var recordDate: Date { createdAt }
 
-    public static func normalized(
+    fileprivate static func normalized(
         _ record: WorldFactEvent,
         active: [String: WorldFactEvent]
     ) -> WorldFactEvent? {
@@ -62,18 +62,18 @@ extension WorldFactEvent: SlotLedgerRecord {
         return event
     }
 
-    public static func existingCandidate(
+    fileprivate static func existingCandidate(
         for record: WorldFactEvent,
         in active: [String: WorldFactEvent]
     ) -> (key: String, record: WorldFactEvent)? {
         active[record.slotKey].map { (key: record.slotKey, record: $0) }
     }
 
-    public static func isConflicting(_ incoming: WorldFactEvent, against existing: WorldFactEvent) -> Bool {
+    fileprivate static func isConflicting(_ incoming: WorldFactEvent, against existing: WorldFactEvent) -> Bool {
         incoming.isRetracted || incoming.value != existing.value
     }
 
-    public static func keysToRemove(
+    fileprivate static func keysToRemove(
         for incoming: WorldFactEvent,
         in active: [String: WorldFactEvent]
     ) -> [String] {
@@ -81,7 +81,7 @@ extension WorldFactEvent: SlotLedgerRecord {
         return [incoming.slotKey]
     }
 
-    public static func conflictMessage(
+    fileprivate static func conflictMessage(
         incoming: WorldFactEvent,
         existing: WorldFactEvent,
         attempted: String
@@ -91,19 +91,19 @@ extension WorldFactEvent: SlotLedgerRecord {
 }
 
 extension EpistemicBelief: SlotLedgerRecord {
-    public var ownerID: String {
+    fileprivate var ownerID: String {
         get { characterID }
         set { characterID = newValue }
     }
 
-    public var supersedesID: String? {
+    fileprivate var supersedesID: String? {
         get { supersedesBeliefID }
         set { supersedesBeliefID = newValue }
     }
 
-    public var recordValue: String { believedTruth }
-    public var warningAttribute: String { "belief:\(topic)" }
-    public var recordDate: Date { updatedAt }
+    fileprivate var recordValue: String { believedTruth }
+    fileprivate var warningAttribute: String { "belief:\(topic)" }
+    fileprivate var recordDate: Date { updatedAt }
 
     private static func supersededKey(
         for record: EpistemicBelief,
@@ -115,7 +115,7 @@ extension EpistemicBelief: SlotLedgerRecord {
         }?.key
     }
 
-    public static func normalized(
+    fileprivate static func normalized(
         _ record: EpistemicBelief,
         active: [String: EpistemicBelief]
     ) -> EpistemicBelief? {
@@ -123,7 +123,7 @@ extension EpistemicBelief: SlotLedgerRecord {
         return record.topic.isEmpty ? nil : record
     }
 
-    public static func existingCandidate(
+    fileprivate static func existingCandidate(
         for record: EpistemicBelief,
         in active: [String: EpistemicBelief]
     ) -> (key: String, record: EpistemicBelief)? {
@@ -145,13 +145,13 @@ extension EpistemicBelief: SlotLedgerRecord {
         }
     }
 
-    public static func isConflicting(_ incoming: EpistemicBelief, against existing: EpistemicBelief) -> Bool {
+    fileprivate static func isConflicting(_ incoming: EpistemicBelief, against existing: EpistemicBelief) -> Bool {
         incoming.isRetracted
             || incoming.believedTruth != existing.believedTruth
             || incoming.knowsSecret != existing.knowsSecret
     }
 
-    public static func keysToRemove(
+    fileprivate static func keysToRemove(
         for incoming: EpistemicBelief,
         in active: [String: EpistemicBelief]
     ) -> [String] {
@@ -169,7 +169,7 @@ extension EpistemicBelief: SlotLedgerRecord {
         return keys
     }
 
-    public static func conflictMessage(
+    fileprivate static func conflictMessage(
         incoming: EpistemicBelief,
         existing: EpistemicBelief,
         attempted: String
@@ -251,6 +251,10 @@ public enum StateReducer {
         for key in Array(state.episodicEvents.keys) {
             state.episodicEvents[key]?.participantEntityIDs.removeAll { removed.contains($0) }
         }
+        for key in Array(state.threads.keys) {
+            state.threads[key]?.relatedEntityIDs.removeAll { removed.contains($0) }
+        }
+        state.conflictWarnings.removeAll { removed.contains($0.entityID) }
     }
 
     private static func mergeEntityPages(
@@ -271,7 +275,6 @@ public enum StateReducer {
             if !incoming.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 existing.name = incoming.name
             }
-            existing.kind = incoming.kind
             existing.aliases = deduplicatedStrings(existing.aliases + incoming.aliases)
             existing.triggerKeywords = deduplicatedStrings(
                 existing.triggerKeywords + incoming.triggerKeywords
@@ -297,7 +300,6 @@ public enum StateReducer {
             existing.conflictWarnings = deduplicatedStrings(
                 existing.conflictWarnings + incoming.conflictWarnings
             )
-            existing.enabled = incoming.enabled
             if incoming.updatedAt > existing.updatedAt {
                 existing.updatedAt = incoming.updatedAt
             }
@@ -354,7 +356,10 @@ public enum StateReducer {
                 with: sourcePage,
                 preferredName: merge.canonicalName.isEmpty ? nil : merge.canonicalName,
                 extraAliases: merge.extraAliases,
-                now: merge.mergedAt
+                now: merge.mergedAt,
+                aliasSanitizer: { aliases, canonicalName in
+                    NarrativeAliasRules.sanitizedAliases(aliases, canonicalName: canonicalName)
+                }
             )
             state.entityPages[merge.targetID] = mergedTarget
             state.entityPages.removeValue(forKey: merge.sourceID)
@@ -739,12 +744,22 @@ public enum StateReducer {
         if !id.isEmpty, events[id] != nil {
             return id
         }
-        return events.keys.sorted().first { key in
-            guard let candidate = events[key] else { return false }
-            return candidate.title
+        var bestKey: String?
+        for (key, candidate) in events {
+            guard candidate.title
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-                .caseInsensitiveCompare(trimmedTitle) == .orderedSame
+                .caseInsensitiveCompare(trimmedTitle) == .orderedSame else {
+                continue
+            }
+            if let currentBest = bestKey {
+                if key < currentBest {
+                    bestKey = key
+                }
+            } else {
+                bestKey = key
+            }
         }
+        return bestKey
     }
 
     private static func makeEpisodicEvent(
@@ -833,7 +848,7 @@ public enum StateReducer {
     private static func appendFieldIfNonEmpty(_ target: inout String, from raw: String) {
         let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if !clean.isEmpty {
-            target = NarrativeTextUtilities.appendUniqueSentences(target, clean, separator: "")
+            target = NarrativeText.appendUniqueSentences(target, clean, separator: "")
         }
     }
 
@@ -868,6 +883,6 @@ public enum StateReducer {
     }
 
     public static func deduplicatedStrings(_ items: [String]) -> [String] {
-        NarrativeTextUtilities.deduplicatedNonEmptyStrings(items)
+        NarrativeText.deduplicatedNonEmptyStrings(items)
     }
 }

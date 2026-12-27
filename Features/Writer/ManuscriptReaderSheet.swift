@@ -103,7 +103,7 @@ struct ManuscriptReaderSheet: View {
             }
             .sheet(isPresented: $showChapters) {
                 WriterChaptersSheet(
-                    chapters: session.payload.chapters,
+                    chapters: session.chapters,
                     totalLength: session.manuscriptLength,
                     currentChapterID: currentChapter?.id
                 ) { chapter in
@@ -225,7 +225,7 @@ struct ManuscriptReaderSheet: View {
             }
         }
         .buttonStyle(.plain)
-        .disabled(session.payload.chapters.isEmpty)
+        .disabled(session.chapters.isEmpty)
     }
 
     // MARK: - 改写
@@ -283,7 +283,7 @@ struct ManuscriptReaderSheet: View {
     // MARK: - 章节与编辑态
 
     private var currentChapter: Chapter? {
-        let chapters = session.payload.chapters
+        let chapters = session.chapters
         guard !chapters.isEmpty else { return nil }
         return chapters.last(where: { $0.location <= cursor }) ?? chapters.first
     }
@@ -306,7 +306,7 @@ struct ManuscriptReaderSheet: View {
         session.finishWindowEditing()
         session.noteManuscriptEdited()
         editing = false
-        KeyboardSupport.dismiss()
+        KeyboardDismissal.dismiss()
     }
 
     private func close() {
@@ -318,7 +318,7 @@ struct ManuscriptReaderSheet: View {
 
     private func jump(to chapter: Chapter) {
         if editing { editorFlusher.flush() }
-        KeyboardSupport.dismiss()
+        KeyboardDismissal.dismiss()
         selection = NSRange(location: 0, length: 0)
         session.reloadEditorWindow(containing: chapter.location)
         cursor = chapter.location
@@ -332,7 +332,7 @@ struct ManuscriptReaderSheet: View {
     private func loadEarlier() {
         guard session.isWindowEditing, session.editorWindowStart > 0 else { return }
         if editing { editorFlusher.flush() }
-        KeyboardSupport.dismiss()
+        KeyboardDismissal.dismiss()
         let target = max(0, session.editorWindowStart - 1)
         session.reloadEditorWindow(containing: target)
         cursor = target

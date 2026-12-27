@@ -29,6 +29,17 @@ struct CorpusLibrary: Identifiable, Codable, Hashable {
         self.rules = rules
         self.deletedTextKeys = deletedTextKeys
     }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        entries = try container.decodeIfPresent([CorpusEntry].self, forKey: .entries) ?? []
+        enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        rules = try container.decodeIfPresent(String.self, forKey: .rules) ?? ""
+        deletedTextKeys = try container.decodeIfPresent([String].self, forKey: .deletedTextKeys) ?? []
+    }
 }
 
 extension CorpusEntry {

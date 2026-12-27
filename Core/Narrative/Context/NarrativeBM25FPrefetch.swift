@@ -28,6 +28,7 @@ extension ContextOrchestrator {
         )
         guard !queryTerms.isEmpty else { return [] }
 
+        let povFilter = POVBlindSpotFilter(povCharacterID: povCharacterID, state: state)
         var lines: [String] = []
         if maxOffStageEntities > 0 {
             lines.append(
@@ -35,6 +36,7 @@ extension ContextOrchestrator {
                     state: state,
                     onStageEntityIDs: onStageEntityIDs,
                     povCharacterID: povCharacterID,
+                    povFilter: povFilter,
                     queryTerms: queryTerms,
                     domainTerms: domainTerms,
                     limit: maxOffStageEntities
@@ -45,6 +47,7 @@ extension ContextOrchestrator {
             lines.append(
                 contentsOf: buildEventAndThreadPrefetchLines(
                     state: state,
+                    povFilter: povFilter,
                     queryTerms: queryTerms,
                     domainTerms: domainTerms,
                     limit: maxEventsOrThreads
@@ -58,6 +61,7 @@ extension ContextOrchestrator {
         state: NarrativeSnapshot,
         onStageEntityIDs: Set<String>,
         povCharacterID: String?,
+        povFilter: POVBlindSpotFilter,
         queryTerms: [BM25FEngine.QueryTerm],
         domainTerms: Set<String>,
         limit: Int
@@ -75,7 +79,6 @@ extension ContextOrchestrator {
             }
         guard !offStageCandidates.isEmpty else { return [] }
 
-        let povFilter = POVBlindSpotFilter(povCharacterID: povCharacterID, state: state)
         let entityDocs = offStageCandidates.map {
             makeOffStageEntityDocument(
                 page: $0,
@@ -110,14 +113,15 @@ extension ContextOrchestrator {
     }
 
     private static func makeOffStageEntityDocument(
-        page: EntityPage,
+        page rawPage: EntityPage,
         state: NarrativeSnapshot,
         povFilter: POVBlindSpotFilter,
         domainTerms: Set<String>
     ) -> BM25FEngine.Document<String> {
+        let page = povFilter.redactedPage(for: rawPage)
         let titleText = ([page.name] + page.aliases + page.triggerKeywords).joined(separator: " ")
         let summaryText = ([page.identity, page.summary] + page.hardBoundaries).joined(separator: " ")
-        let factLines = povFilter.visibleFacts(for: page, in: state)
+        let factLines = povFilter.visibleFacts(for: rawPage, in: state)
             .map { "\($0.attribute) \($0.value)" }
         let factsText = (factLines + [page.voiceProfile]).joined(separator: " ")
         return BM25FEngine.Document(
@@ -132,13 +136,21 @@ extension ContextOrchestrator {
 
     private static func buildEventAndThreadPrefetchLines(
         state: NarrativeSnapshot,
+        povFilter: POVBlindSpotFilter,
         queryTerms: [BM25FEngine.QueryTerm],
         domainTerms: Set<String>,
         limit: Int
     ) -> [String] {
-        let events = state.sortedEpisodicEvents()
+        let events = state.sortedEpisodicEvents().filter { event in
+            let combined = [event.title, event.arcTitle, event.scene, event.cause, event.development, event.outcome]
+                .joined(separator: " ")
+            return !povFilter.masks(text: combined)
+        }
         let threads = state.threads.values
-            .filter { $0.state == .pending || $0.state == .ready }
+            .filter {
+                ($0.state == .pending || $0.state == .ready)
+                    && !povFilter.masks(text: $0.goal + " " + $0.activationCue)
+            }
             .sorted {
                 (-$0.updatedAt.timeIntervalSinceReferenceDate, $0.id)
                     < (-$1.updatedAt.timeIntervalSinceReferenceDate, $1.id)

@@ -41,6 +41,7 @@ public struct LLMMessage: Codable, Hashable, Sendable {
     public var role: LLMRole
     public var content: String
     public var reasoningContent: String?
+    public var reasoningSignature: String?
     public var toolCalls: [LLMToolCall]?
     public var toolCallID: String?
 
@@ -48,12 +49,14 @@ public struct LLMMessage: Codable, Hashable, Sendable {
         role: LLMRole,
         content: String,
         reasoningContent: String? = nil,
+        reasoningSignature: String? = nil,
         toolCalls: [LLMToolCall]? = nil,
         toolCallID: String? = nil
     ) {
         self.role = role
         self.content = content
         self.reasoningContent = reasoningContent
+        self.reasoningSignature = reasoningSignature
         self.toolCalls = toolCalls
         self.toolCallID = toolCallID
     }
@@ -62,19 +65,27 @@ public struct LLMMessage: Codable, Hashable, Sendable {
     public static func user(_ s: String) -> LLMMessage { .init(role: .user, content: s) }
     public static func assistant(
         _ s: String,
-        reasoningContent: String? = nil
+        reasoningContent: String? = nil,
+        reasoningSignature: String? = nil
     ) -> LLMMessage {
-        .init(role: .assistant, content: s, reasoningContent: reasoningContent)
+        .init(
+            role: .assistant,
+            content: s,
+            reasoningContent: reasoningContent,
+            reasoningSignature: reasoningSignature
+        )
     }
     public static func assistantToolCalls(
         _ calls: [LLMToolCall],
         content: String = "",
-        reasoningContent: String? = nil
+        reasoningContent: String? = nil,
+        reasoningSignature: String? = nil
     ) -> LLMMessage {
         .init(
             role: .assistant,
             content: content,
             reasoningContent: reasoningContent,
+            reasoningSignature: reasoningSignature,
             toolCalls: calls.isEmpty ? nil : calls
         )
     }

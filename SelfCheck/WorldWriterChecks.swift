@@ -1,7 +1,7 @@
-import CoreLLMKit
-import CoreNarrativeKit
 #if DEBUG
+import CoreLLMKit
 import CoreModelKit
+import CoreNarrativeKit
 import CoreTextKit
 import Foundation
 
@@ -209,9 +209,6 @@ extension SelfCheck {
             )
             return "\(prepared.messages.count) 条消息 / \(prepared.estimatedInputTokens) tokens"
         }
-
-        runContextEngineChecks()
-        runNarrativeChecks()
 
         // 提示词回看：大型快照按 token 总量控制，小型快照仍保留 30 条上限
         check("writer.snapshotBudget") {

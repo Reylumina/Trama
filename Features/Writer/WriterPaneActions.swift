@@ -136,7 +136,8 @@ extension WriterPane {
         let previousDraft = composer.text
         let withdrawnText = message.content
         composer.text = withdrawnText
-        session.payload.composerDraft = withdrawnText
+        session.conversation.composerDraft = withdrawnText
+        session.scheduleSave()
         let index = session.conversation.messages.firstIndex { $0.id == message.id }
         let removed = session.conversation.withdraw(from: message.id)
         let removedIDs = Set(removed.map(\.id))
@@ -152,14 +153,15 @@ extension WriterPane {
             }
             guard composer.text == withdrawnText else { return }
             composer.text = previousDraft
-            session.payload.composerDraft = previousDraft
+            session.conversation.composerDraft = previousDraft
+            session.scheduleSave()
         }
     }
 
     private func extractEntities(from text: String) {
         Task { @MainActor in
             do {
-                let result = try await WorldViewSupport.refreshEntitiesFromText(
+                let result = try await WorldAuditTools.refreshEntitiesFromText(
                     text,
                     session: session,
                     store: store
@@ -256,7 +258,7 @@ extension WriterPane {
             },
             onRedo: {
                 if let commitReceipt {
-                    CommitCoordinator.redoCommit(commitReceipt, session: session)
+                    CommitCoordinator.redoCommit(commitReceipt, session: session, store: store)
                 }
             }
         )
@@ -268,6 +270,7 @@ extension WriterPane {
     /// 页面离开时注销所有撤销动作，避免跨项目误触发与悬挂引用。
     func discardUndoActions() {
         for action in undoActions {
+            action.detachFromUndoManager()
             undoManager?.removeAllActions(withTarget: action)
         }
         undoActions.removeAll()
@@ -296,7 +299,7 @@ extension WriterPane {
 
     func dismissKeyboard() {
         composer.dismissRequest += 1
-        KeyboardSupport.dismiss()
+        KeyboardDismissal.dismiss()
     }
 
     // MARK: - 消息动作与多选
@@ -314,7 +317,8 @@ extension WriterPane {
         if let userIndex = messages[..<index].lastIndex(where: { $0.role == .user }) {
             let instruction = messages[userIndex].content
             composer.text = instruction
-            session.payload.composerDraft = instruction
+            session.conversation.composerDraft = instruction
+            session.scheduleSave()
             cutIndex = userIndex
             restoredInstruction = true
         }
@@ -388,12 +392,6 @@ extension WriterPane {
             }
             scrollToBottomNow()
             store.feedback.toast = "已删除 \(ids.count) 条消息"
-        case .clearAll:
-            withAnimation(Theme.motion(Theme.motionLayout, reduceMotion: reduceMotion)) {
-                session.conversation.clearConversation()
-            }
-            scrollToBottomNow()
-            store.feedback.toast = "已清空聊天记录"
         }
     }
 
@@ -407,7 +405,7 @@ extension WriterPane {
         case .success(let url):
             Task { @MainActor in
                 do {
-                    let text = try await Self.readBodyFile(from: url)
+                    let text = try await BodyImportReader.read(from: url)
                     guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                         store.feedback.errorMessage = "这个文件没有正文内容。"
                         return
@@ -423,29 +421,9 @@ extension WriterPane {
         }
     }
 
-    private nonisolated static func readBodyFile(from url: URL) async throws -> String {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessed { url.stopAccessingSecurityScopedResource() }
-        }
-        try TextFileCodec.validateExtension(url)
-        let data = try SecurityScopedFileReader.read(
-            url,
-            maxBytes: TextFileCodec.maxImportBytes
-        ) { _ in
-            NSError(
-                domain: "BodyImport",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "正文文件过大（超过 12 MB），无法导入。"]
-            )
-        }
-        return try TextFileCodec.decode(data)
-    }
-
     func performBodyImport(_ pending: PendingBodyImport) {
         dismissKeyboard()
         session.replaceManuscript(pending.text)
-        session.narrative.resetSyncAfterBodyReplace()
         cursorOffset = 0
         cursorPlaced = false
         store.feedback.toast = "已导入正文，共 \(pending.text.count.formatted()) 字"

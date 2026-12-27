@@ -15,26 +15,32 @@ public enum StyleDistiller {
     }
 
     private struct QuoteTracker {
-        var inQuote = false
+        private static let quotePairs: [Character: Character] = [
+            "“": "”",
+            "「": "」",
+            "『": "』",
+        ]
+
+        private var expectedClosers: [Character] = []
 
         mutating func resetParagraph() {
-            inQuote = false
+            expectedClosers.removeAll(keepingCapacity: true)
         }
 
         mutating func consume(_ ch: Character) -> Bool {
-            if ch == "“" || ch == "「" || ch == "『" {
-                inQuote = true
+            if let top = expectedClosers.last, ch == top {
+                expectedClosers.removeLast()
                 return false
             }
-            if ch == "”" || ch == "」" || ch == "』" {
-                inQuote = false
+            if let closer = Self.quotePairs[ch] {
+                expectedClosers.append(closer)
                 return false
             }
             if ch == "\"" {
-                inQuote.toggle()
+                expectedClosers.append("\"")
                 return false
             }
-            return inQuote
+            return !expectedClosers.isEmpty
         }
     }
 
@@ -150,7 +156,7 @@ public enum StyleDistiller {
         return streak
     }
 
-    public struct RegisterProfile: Codable, Equatable, Sendable {
+    public struct RegisterProfile: Codable, Hashable, Sendable {
         public var sceneType: String?
         public var tempo: String?
         public var dialogueDensity: String?
@@ -255,9 +261,10 @@ public enum StyleDistiller {
             return (paceScore + dialogueAlignment) * lengthFactor
         }
 
+        let scores = chunks.map(styleRichnessScore)
         var selectedIndices: [Int] = []
         if maxSegments == 1 {
-            let best = chunks.indices.max(by: { styleRichnessScore(chunks[$0]) < styleRichnessScore(chunks[$1]) }) ?? 0
+            let best = scores.indices.max(by: { scores[$0] < scores[$1] }) ?? 0
             selectedIndices = [best]
         } else {
             for bucket in 0..<maxSegments {
@@ -266,10 +273,10 @@ public enum StyleDistiller {
                 let clampedEnd = min(chunks.count, end)
                 if bucket == 0 {
                     let headEnd = min(clampedEnd, start + 2)
-                    let best = (start..<headEnd).max(by: { styleRichnessScore(chunks[$0]) < styleRichnessScore(chunks[$1]) }) ?? start
+                    let best = (start..<headEnd).max(by: { scores[$0] < scores[$1] }) ?? start
                     selectedIndices.append(best)
                 } else {
-                    let best = (start..<clampedEnd).max(by: { styleRichnessScore(chunks[$0]) < styleRichnessScore(chunks[$1]) }) ?? start
+                    let best = (start..<clampedEnd).max(by: { scores[$0] < scores[$1] }) ?? start
                     if selectedIndices.last != best {
                         selectedIndices.append(best)
                     }
@@ -362,10 +369,11 @@ public enum StyleDistiller {
 
     /// 解析结构化语域标签数组；若 JSON 无效或数量不匹配则返回空数组。
     public static func parseExemplarRegisters(_ raw: String, count: Int) -> [RegisterProfile] {
-        guard let json = JSONExtract.extractFirstJSONObject(from: raw),
-              let data = json.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode(ExemplarRegistersEnvelope.self, from: data),
-              decoded.items.count == count else {
+        guard let decoded = JSONExtract.decode(
+            ExemplarRegistersEnvelope.self,
+            from: raw,
+            allowArrays: false
+        ), decoded.items.count == count else {
             return []
         }
         return decoded.items.map { item in

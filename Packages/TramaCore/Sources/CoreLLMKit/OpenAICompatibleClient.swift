@@ -225,8 +225,12 @@ public struct OpenAICompatibleClient: LLMWireCodec {
                 body.thinking = ChatThinking(type: "disabled")
             }
         case .glmChat:
-            body.thinking = ChatThinking(type: "enabled")
-            body.reasoning_effort = effort
+            if resolved.isEnabled {
+                body.thinking = ChatThinking(type: "enabled")
+                body.reasoning_effort = effort
+            } else {
+                body.thinking = ChatThinking(type: "disabled")
+            }
         case .kimiChat:
             body.reasoning_effort = effort
         case .qwenChat:
@@ -289,11 +293,16 @@ public struct OpenAICompatibleClient: LLMWireCodec {
         private var maxIndex = -1
 
         mutating func append(index: Int?, id: String?, name: String?, arguments: String?) {
-            let isArgumentsOnly = (id?.isEmpty ?? true) && (name?.isEmpty ?? true)
+            let hasID = !(id?.isEmpty ?? true)
+            let hasName = !(name?.isEmpty ?? true)
+            let isArgumentsOnly = !hasID && !hasName
             let idx: Int
             if let explicit = index {
                 idx = explicit
             } else if isArgumentsOnly, maxIndex >= 0 {
+                idx = maxIndex
+            } else if !hasID, hasName, maxIndex >= 0,
+                      let last = pending[maxIndex], !last.id.isEmpty, last.name.isEmpty {
                 idx = maxIndex
             } else {
                 idx = maxIndex + 1
@@ -426,10 +435,6 @@ public struct OpenAICompatibleClient: LLMWireCodec {
     }
 
     // MARK: - 4xx 判定与辅助
-
-    public func shouldRetryWithoutThinking(status: Int, body: String) -> Bool {
-        LLMHTTPTransport.isUnsupportedReasoning(status: status, body: body)
-    }
 
     private static func firstReasoning(
         _ reasoningContent: String?,

@@ -42,6 +42,7 @@ final class NarrativeSyncPipeline {
 
     struct FullRescanChunkCommit {
         let newEntityIDs: [String]
+        let factsAdded: Int
         let eventsUpdated: Int
         let threadsUpdated: Int
     }
@@ -225,7 +226,7 @@ final class NarrativeSyncPipeline {
             }
             targetNode.delta = updatedDelta
             latestWorkspace.storyGraph.nodes[nodeID] = targetNode
-            if nodeID == latestWorkspace.storyGraph.headNodeID {
+            if nodeID == latestWorkspace.storyGraph.headNodeID && targetNode.amendments.isEmpty {
                 latestWorkspace.applyLedgerDelta(updatedDelta, sourceNodeID: nodeID)
             } else {
                 latestWorkspace.realignLedgersToHead()
@@ -299,10 +300,11 @@ final class NarrativeSyncPipeline {
     func extractEntityStage(
         chunk: ManuscriptSyncChunk,
         nodeID: String,
-        pageIndex: Int
+        pageIndex: Int,
+        stagedWorkspace: NarrativeState? = nil
     ) async throws -> EntityStageOutput {
         do {
-            let workspace = session.narrative.ensureState()
+            let workspace = stagedWorkspace ?? session.narrative.ensureState()
             let stateBefore = workspace.currentState()
             let snapshotBefore = stateBefore.extractionSnapshot()
             let existingEntityIDs = Set(snapshotBefore.knownEntities.map(\.id))
@@ -319,7 +321,7 @@ final class NarrativeSyncPipeline {
                 temperature: NarrativeConfig.Sync.deltaTemperature
             )
 
-            var workingWorkspace = session.narrative.ensureState()
+            var workingWorkspace = stagedWorkspace ?? session.narrative.ensureState()
             let latestSnapshot = workingWorkspace.extractionSnapshot()
             let result = try EntityExtractor.parseEntitiesAndFacts(
                 from: raw,
@@ -381,22 +383,22 @@ final class NarrativeSyncPipeline {
         nodeID: String,
         pageIndex: Int,
         stage1: EntityStageOutput,
-        stage2: PlotStageOutput
+        stage2: PlotStageOutput,
+        stagedWorkspace: NarrativeState? = nil
     ) throws -> FullRescanChunkCommit {
         do {
-            var finalWorkspace = session.narrative.ensureState()
+            var finalWorkspace = stagedWorkspace ?? session.narrative.ensureState()
             let safeStage1Upserts = Self.filterConcurrentSafeUpserts(
                 stage1.result.upserts,
                 existingEntityIDs: stage1.existingEntityIDs,
                 entitiesBeforeByID: stage1.entitiesBeforeByID,
                 in: finalWorkspace
             )
-            let safeStage1Delta = PlotNodeDelta(
-                entityPageUpserts: safeStage1Upserts,
-                factEvents: stage1.result.factEvents
-            )
-            if !safeStage1Delta.isEmpty {
-                finalWorkspace.applyLedgerDelta(safeStage1Delta, sourceNodeID: nodeID)
+            if !safeStage1Upserts.isEmpty {
+                finalWorkspace.applyLedgerDelta(
+                    PlotNodeDelta(entityPageUpserts: safeStage1Upserts),
+                    sourceNodeID: nodeID
+                )
             }
             let finalSnapshot = finalWorkspace.extractionSnapshot()
             let stage2Result = try DeltaExtractor.parsePlotDelta(
@@ -411,6 +413,15 @@ final class NarrativeSyncPipeline {
                 idMapping: stage2.mapping
             )
 
+            let suppressFactEvents = stage2Result.sceneTransition?.previousLayer == .subjectiveInsert
+            let effectiveFactEvents = suppressFactEvents ? [] : stage1.result.factEvents
+            if !effectiveFactEvents.isEmpty {
+                finalWorkspace.applyLedgerDelta(
+                    PlotNodeDelta(factEvents: effectiveFactEvents),
+                    sourceNodeID: nodeID
+                )
+            }
+
             AnchorExtractor.appendPage(
                 chunk.text,
                 pageIndex: pageIndex,
@@ -421,7 +432,7 @@ final class NarrativeSyncPipeline {
 
             var combinedDelta = PlotNodeDelta(
                 entityPageUpserts: safeStage1Upserts,
-                factEvents: stage1.result.factEvents,
+                factEvents: effectiveFactEvents,
                 epistemicBeliefs: stage2Result.delta.epistemicBeliefs,
                 threadEvents: stage2Result.delta.threadEvents,
                 episodicEvents: stage2Result.delta.episodicEvents,
@@ -472,6 +483,7 @@ final class NarrativeSyncPipeline {
                 .map(\.id)
             return FullRescanChunkCommit(
                 newEntityIDs: newIDsThisChunk,
+                factsAdded: effectiveFactEvents.count,
                 eventsUpdated: stage2Result.delta.episodicEvents.count,
                 threadsUpdated: stage2Result.delta.threadEvents.count
             )

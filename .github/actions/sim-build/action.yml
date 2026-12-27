@@ -14,18 +14,6 @@ inputs:
     description: Built .app bundle filename
     required: false
     default: Trama.app
-  extra-build-args:
-    description: Extra arguments appended to xcodebuild
-    required: false
-    default: ""
-  show-devices:
-    description: Print available simulator devices
-    required: false
-    default: "false"
-  max-device-lines:
-    description: Maximum simulator device lines printed when show-devices is true
-    required: false
-    default: "30"
   max-error-lines:
     description: Maximum unique compiler error lines written to step summary on failure
     required: false
@@ -51,9 +39,6 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        if [ "${{ inputs.show-devices }}" = "true" ]; then
-          xcrun simctl list devices available | head -n "${{ inputs.max-device-lines }}"
-        fi
         DEVICE="$(xcrun simctl list devices available -j \
           | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print([x["udid"] for xs in d.values() for x in xs if "iPhone" in x["name"]][0])')"
         echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
@@ -75,7 +60,6 @@ runs:
           -configuration Debug \
           -destination "id=$DEVICE" \
           -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-          ${{ inputs.extra-build-args }} \
           build 2>&1 | tee "$BUILD_LOG"
         BUILD_EXIT=${PIPESTATUS[0]}
         set -e

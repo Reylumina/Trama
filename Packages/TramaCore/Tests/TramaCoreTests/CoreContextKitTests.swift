@@ -248,4 +248,26 @@ struct CoreContextKitTests {
         #expect(!joined.contains("重复工具结果"))
         #expect(joined.contains("旧码头账册记录盐引去向"))
     }
+
+    @Test("ReFoldBoundary 默认 stride 为 4 且 ReFoldManager 保护尾部 tool 消息")
+    func reFoldStrideAndToolTailProtection() throws {
+        let emptyJSON = Data("{}".utf8)
+        let decoded = try JSONDecoder().decode(ReFoldBoundary.self, from: emptyJSON)
+        #expect(decoded.stride == 4)
+
+        let call = LLMToolCall(id: "c1", functionName: "lookup", arguments: "{}")
+        let history: [LLMMessage] = [
+            .user(String(repeating: "前情内容", count: 400)),
+            .assistant(String(repeating: "回应内容", count: 400)),
+            .assistantToolCalls([call]),
+            .toolResult(callID: "c1", content: "OK"),
+        ]
+        let plan = ReFoldManager.apply(
+            history: history,
+            boundary: ReFoldBoundary(boundaryTurnIndex: 2, stride: 1),
+            effectiveInputBudget: 1_024
+        )
+        #expect(!plan.messages.isEmpty)
+        #expect(plan.messages.last?.role == .tool)
+    }
 }

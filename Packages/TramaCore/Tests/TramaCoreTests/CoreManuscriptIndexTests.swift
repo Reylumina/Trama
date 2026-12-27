@@ -11,7 +11,7 @@ struct CoreManuscriptIndexTests {
     func tokenizerSentencesIndexAndChineseRecall() {
         let t0 = Date(timeIntervalSince1970: 1_795_970_000)
         let segmentedWords = ManuscriptIndex.tokenize("林昭在城隍庙找到青铜令牌")
-        let segmentedSentences = NarrativeTextUtilities.splitSentences("核心性格冷静。他低声道：“你敢么？”说罢起身离开。")
+        let segmentedSentences = NarrativeText.splitSentences("核心性格冷静。他低声道：“你敢么？”说罢起身离开。")
         let denseIndexState = NarrativeSnapshot(
             atNodeID: "root",
             pathNodeIDs: ["root"],

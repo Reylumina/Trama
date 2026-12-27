@@ -40,7 +40,7 @@ final class ProviderEditorViewModel {
         self.onSaved = onSaved
         self.original = provider
         self.draft = provider
-        self.thinkingCapability = provider.thinkingCapability
+        self.thinkingCapability = provider.thinkingCapability(cache: store.credentials.environment.thinkingCache)
         refreshStoredKey()
         refreshModelMetadata()
     }
@@ -83,6 +83,7 @@ final class ProviderEditorViewModel {
 
     func applyPreset(_ preset: OpenAICompatiblePreset) {
         let previous = draft.resolvedPreset ?? .custom
+        let previousStoredKey = storedKey
         draft.preset = preset
         if let proto = draft.wireProtocol, !preset.supportedWireProtocols.contains(proto) {
             draft.wireProtocol = .chatCompletions
@@ -100,19 +101,22 @@ final class ProviderEditorViewModel {
             }
         }
         models = []
-        keyInput = ""
-        draft.thinkingLevel = draft.effectiveThinkingLevel
+        let isPersisted = store.settings.providers.contains { $0.id == draft.id }
+        if isPersisted && storedKey != previousStoredKey {
+            keyInput = ""
+        }
+        draft.thinkingLevel = draft.effectiveThinkingLevel(cache: store.credentials.environment.thinkingCache)
         refreshModelMetadata(modelCount: 0)
     }
 
     func applyWireProtocol(_ wireProtocol: OpenAIWireProtocol) {
         draft.applyWireProtocol(wireProtocol)
-        draft.thinkingLevel = draft.effectiveThinkingLevel
+        draft.thinkingLevel = draft.effectiveThinkingLevel(cache: store.credentials.environment.thinkingCache)
     }
 
     func pickModel(_ model: String) {
         draft.model = model
-        draft.thinkingLevel = draft.effectiveThinkingLevel
+        draft.thinkingLevel = draft.effectiveThinkingLevel(cache: store.credentials.environment.thinkingCache)
     }
 
     // MARK: - 网络
@@ -198,7 +202,7 @@ final class ProviderEditorViewModel {
            let first = list.first {
             draft.model = first
         }
-        draft.thinkingLevel = draft.effectiveThinkingLevel
+        draft.thinkingLevel = draft.effectiveThinkingLevel(cache: store.credentials.environment.thinkingCache)
         refreshModelMetadata(modelCount: list.count)
         statusText = "读取到 \(list.count) 个模型"
         statusKind = .success
@@ -210,7 +214,7 @@ final class ProviderEditorViewModel {
     }
 
     private func refreshThinkingCapability() {
-        thinkingCapability = draft.thinkingCapability
+        thinkingCapability = draft.thinkingCapability(cache: store.credentials.environment.thinkingCache)
     }
 
     private func refreshModelMetadata(modelCount: Int? = nil) {
@@ -235,7 +239,7 @@ final class ProviderEditorViewModel {
                 ?? normalized.kind.defaultBaseURL
         }
         normalized.model = draft.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        normalized.thinkingLevel = normalized.effectiveThinkingLevel
+        normalized.thinkingLevel = normalized.effectiveThinkingLevel(cache: store.credentials.environment.thinkingCache)
         guard let url = URL(string: normalized.baseURL),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
@@ -267,6 +271,7 @@ final class ProviderEditorViewModel {
 
     @discardableResult
     func activate() -> Bool {
+        draft.enabled = true
         guard commit() else { return false }
         store.selectActiveProvider(id: draft.id)
         original = draft
@@ -282,10 +287,5 @@ final class ProviderEditorViewModel {
         refreshStoredKey()
         statusText = "已清除这个AI服务商的 Key"
         statusKind = .success
-    }
-
-    func deleteProvider() {
-        store.deleteProvider(draft)
-        onSaved()
     }
 }

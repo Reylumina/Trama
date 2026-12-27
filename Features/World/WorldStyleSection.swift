@@ -149,7 +149,7 @@ struct WorldStyleView: View {
             + (hasFlavor ? " · 已设去 AI 味" : "")
         return Section {
             NavigationLink {
-                PromptManagerPane(store: store, session: session)
+                PromptManagerPane(store: store)
             } label: {
                 SettingsLabelRow(
                     title: "全局写作基准与技能",

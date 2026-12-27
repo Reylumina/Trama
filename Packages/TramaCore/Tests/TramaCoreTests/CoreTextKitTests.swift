@@ -180,4 +180,45 @@ struct CoreTextKitTests {
         )
         #expect(rendered == "A={{b}} B=REAL")
     }
+
+    @Test func utf16AlignForwardHandlesTrailingSurrogate() {
+        let ns = "A😀" as NSString
+        #expect(ns.length == 3)
+        #expect(UTF16Boundary.alignForward(2, in: ns) == 3)
+    }
+
+    @Test func bm25fClampsOutOfRangeDocumentFrequency() {
+        let stats = BM25FEngine.CorpusStats(
+            documentCount: 1,
+            fieldTokenTotals: ["body": 2],
+            fieldNonEmptyCounts: ["body": 1],
+            documentFrequencies: ["foo": 5],
+            fieldSpecs: [BM25FEngine.FieldSpec(name: "body", weight: 1.0)]
+        )
+        let score = BM25FEngine.score(
+            termFrequencies: ["body": ["foo": 1]],
+            fieldLengths: ["body": 2],
+            queryTerms: [BM25FEngine.QueryTerm(token: "foo")],
+            stats: stats,
+            fieldSpecs: [BM25FEngine.FieldSpec(name: "body", weight: 1.0)]
+        )
+        #expect(score != nil)
+        #expect(score?.isFinite == true)
+    }
+
+    @Test func chapterScannerMatchesChineseCommaAndNoSpaceTitles() {
+        let sample = """
+        第一章 你好，世界
+        正文内容。
+        第二章初入江湖
+        正文内容。
+        第三章【风起】
+        正文内容。
+        """
+        let chapters = ChapterScanner.scan(sample)
+        #expect(chapters.count == 3)
+        #expect(chapters[0].title == "第一章 你好，世界")
+        #expect(chapters[1].title == "第二章初入江湖")
+        #expect(chapters[2].title == "第三章【风起】")
+    }
 }

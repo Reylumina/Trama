@@ -1,20 +1,30 @@
 import CoreModelKit
 import Foundation
 import Observation
+#if canImport(OSLog)
+import OSLog
+#endif
 
-/// Token 用量账本子存储：集中管理账本读写与写盘持久化。
+/// Token 用量账本子存储：集中管理账本读写与异步串行写盘持久化。
 @MainActor
 @Observable
 final class TokenUsageStore {
+    #if canImport(OSLog)
+    private static let logger = Logger(subsystem: "Trama", category: "TokenUsageStore")
+    #endif
+
     private(set) var ledger: TokenUsageLedger
     let fileStore: FileStore
+    private let persistQueue = DispatchQueue(label: "com.trama.token-usage.persist", qos: .utility)
+    @ObservationIgnored private var persistTask: Task<Void, Never>?
+    @ObservationIgnored private var hasPendingPersist = false
 
     init(fileStore: FileStore = FileStore()) {
         self.fileStore = fileStore
         self.ledger = fileStore.loadTokenUsageLedger()
     }
 
-    /// 记录一次调用的 Token 用量并立即写盘；无有效用量时返回 false。
+    /// 记录一次调用的 Token 用量并异步写盘；无有效用量时返回 false。
     @discardableResult
     func record(
         provider: String = "",
@@ -34,14 +44,14 @@ final class TokenUsageStore {
             completionTokens: completionPart,
             cachedTokens: cachedPart
         )
-        persist()
+        schedulePersist()
         return true
     }
 
-    /// 清空账本并写盘。
+    /// 清空账本并异步写盘。
     func reset() {
         ledger = TokenUsageLedger()
-        persist()
+        schedulePersist()
     }
 
     /// 从磁盘重新加载账本。
@@ -49,7 +59,40 @@ final class TokenUsageStore {
         ledger = fileStore.loadTokenUsageLedger()
     }
 
-    private func persist() {
-        try? fileStore.saveTokenUsageLedger(ledger)
+    private func schedulePersist() {
+        if persistTask != nil {
+            hasPendingPersist = true
+            return
+        }
+        startPersistTask()
+    }
+
+    private func startPersistTask() {
+        let snapshot = ledger
+        let store = fileStore
+        let queue = persistQueue
+        persistTask = Task(priority: .utility) { [weak self] in
+            let writeError = await withCheckedContinuation { (continuation: CheckedContinuation<Error?, Never>) in
+                queue.async {
+                    do {
+                        try store.saveTokenUsageLedger(snapshot)
+                        continuation.resume(returning: nil)
+                    } catch {
+                        continuation.resume(returning: error)
+                    }
+                }
+            }
+            guard let self else { return }
+            if let writeError {
+                #if canImport(OSLog)
+                Self.logger.error("保存 Token 用量账本失败: \(writeError.localizedDescription, privacy: .public)")
+                #endif
+            }
+            self.persistTask = nil
+            if self.hasPendingPersist {
+                self.hasPendingPersist = false
+                self.startPersistTask()
+            }
+        }
     }
 }

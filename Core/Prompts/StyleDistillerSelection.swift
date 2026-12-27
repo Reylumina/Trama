@@ -189,7 +189,7 @@ extension StyleDistiller {
     }
 
     private static func exemplarTechnique(for entry: PromptAssembly.Corpus) -> String {
-        let rawTitle = parseRegister(from: entry.entryName).technique
+        let rawTitle = (entry.registerProfile ?? parseRegister(from: entry.entryName)).technique
         let isPlaceholder = rawTitle.isEmpty
             || rawTitle.hasPrefix("原著节选")
             || rawTitle.hasPrefix("原著范文")
@@ -235,7 +235,7 @@ extension StyleDistiller {
         baselineDialogueRatio: Double?,
         keywordSource: String
     ) -> Double? {
-        let profile = parseRegister(from: entry.entryName)
+        let profile = entry.registerProfile ?? parseRegister(from: entry.entryName)
         let entryTokens = Set(ManuscriptIndex.tokenize(profile.technique + " " + entry.entryName))
         let overlapCount = queryTokens.intersection(entryTokens).count
         let textFP = analyzeFingerprint(entry.text)

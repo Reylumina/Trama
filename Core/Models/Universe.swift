@@ -48,4 +48,14 @@ struct UniverseEntry: Identifiable, Codable, Hashable {
         self.updatedAt = updatedAt
     }
 
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        body = try container.decodeIfPresent(String.self, forKey: .body) ?? ""
+        kind = try container.decodeIfPresent(Kind.self, forKey: .kind) ?? .worldbook
+        enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+
 }

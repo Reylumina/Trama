@@ -72,7 +72,7 @@ extension WriterPane {
 
         Divider()
 
-        if session.payload.continuationAnchor == nil {
+        if session.continuationAnchor == nil {
             Button {
                 setAnchor()
             } label: {
@@ -123,9 +123,10 @@ extension WriterPane {
     private func providerModelLabel(_ provider: ProviderSetting) -> String {
         let model = provider.resolvedModel
         let base = model.isEmpty ? provider.kind.displayName : model
-        let capability = provider.thinkingCapability
+        let cache = store.credentials.environment.thinkingCache
+        let capability = provider.thinkingCapability(cache: cache)
         guard capability.isSupported else { return base }
-        return "\(base) · \(capability.label(for: provider.effectiveThinkingLevel))"
+        return "\(base) · \(capability.label(for: provider.effectiveThinkingLevel(cache: cache)))"
     }
 
     private var modelLabel: String {

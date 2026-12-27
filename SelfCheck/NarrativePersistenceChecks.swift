@@ -1,8 +1,8 @@
-import CoreLLMKit
-import CoreNarrativeKit
 #if DEBUG
 import CoreContextKit
+import CoreLLMKit
 import CoreModelKit
+import CoreNarrativeKit
 import Foundation
 
 extension SelfCheck {
@@ -633,7 +633,7 @@ extension SelfCheck {
                 throw StoreStateError.notLoaded
             }
             try expect(
-                WorldViewSupport.canSyncLatestFact(for: staleFinding, workspace: auditWS),
+                WorldAuditTools.canSyncLatestFact(for: staleFinding, workspace: auditWS),
                 "attribute 与 topic 非完全同名时也应检出 staleBelief 并支持同步最新事实"
             )
             let syncedCount = try MemoryAuditor.applyCleanup(

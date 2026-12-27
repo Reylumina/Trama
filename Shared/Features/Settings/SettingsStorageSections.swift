@@ -302,18 +302,31 @@ struct TokenUsageSection: View {
     @MainActor
     private func measureContent() async {
         measured = false
-        let total = store.activeProjects.reduce(0) { partial, project in
-            if let liveText = store.loadedSessionManuscriptIfAvailable(for: project.id) {
+        let snapshots: [(liveText: String?, storedCharacterCount: Int)] = store.activeProjects.map { project in
+            (
+                liveText: store.loadedSessionManuscriptIfAvailable(for: project.id),
+                storedCharacterCount: max(0, project.bodyCharacterCount ?? 0)
+            )
+        }
+        let total = await Self.estimateTotalTokens(snapshots: snapshots)
+        guard !Task.isCancelled else { return }
+        contentTokens = total
+        measured = true
+    }
+
+    private nonisolated static func estimateTotalTokens(
+        snapshots: [(liveText: String?, storedCharacterCount: Int)]
+    ) async -> Int {
+        snapshots.reduce(0) { partial, snapshot in
+            if let liveText = snapshot.liveText {
                 let trimmed = liveText.trimmingCharacters(in: .whitespacesAndNewlines)
                 return partial + (trimmed.isEmpty ? 0 : TokenEstimator.estimate(trimmed))
             }
-            let chars = max(0, project.bodyCharacterCount ?? 0)
+            let chars = snapshot.storedCharacterCount
             guard chars > 0 else { return partial }
             // 按已持久化的正文字符数直接估算 token，避免为统计体量而解密全部书稿。
             return partial + Int((Double(chars) * 1.1).rounded(.up)) + 6
         }
-        contentTokens = total
-        measured = true
     }
 }
 

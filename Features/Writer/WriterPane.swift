@@ -45,7 +45,6 @@ struct WriterPane: View {
     @State var isImportingBody = false
     @State var bodyExportDocument = PlainTextFileDocument()
     @State var bodyExportFilename = "正文.txt"
-    @State var bodyExportContentType: UTType = .plainText
     @State var pendingBodyImport: PendingBodyImport?
     /// 消息气泡追加、清理与删除复用单一确认弹窗容器。
     @State var messageAction: MessageAction?
@@ -93,16 +92,6 @@ struct WriterPane: View {
         }
     }
 
-    /// 已读入内存、待确认替换正文的文件。
-    struct PendingBodyImport: Identifiable, Hashable {
-        let id = UUID()
-        let filename: String
-        let text: String
-
-        static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
-        func hash(into hasher: inout Hasher) { hasher.combine(id) }
-    }
-
     /// 带「撤销」按钮的轻提示，同时仅显示一条，数秒后自动消失。
     struct WriterUndoPrompt: Identifiable {
         let id = UUID()
@@ -117,7 +106,6 @@ struct WriterPane: View {
         case delete(ChatMessage)
         case deleteMessage(ChatMessage)
         case deleteSelected(Int)
-        case clearAll
 
         var id: String {
             switch self {
@@ -127,7 +115,6 @@ struct WriterPane: View {
             case .delete(let message): "delete-\(message.id)"
             case .deleteMessage(let message): "delete-message-\(message.id)"
             case .deleteSelected(let count): "delete-selected-\(count)"
-            case .clearAll: "clear-all"
             }
         }
 
@@ -139,7 +126,6 @@ struct WriterPane: View {
             case .delete: "删除当前版本？"
             case .deleteMessage: "删除消息？"
             case .deleteSelected(let count): "删除 \(count) 条消息？"
-            case .clearAll: "清空聊天记录？"
             }
         }
 
@@ -148,14 +134,13 @@ struct WriterPane: View {
             case .append: "追加"
             case .rollback: "回退"
             case .cleanup, .delete, .deleteMessage, .deleteSelected: "删除"
-            case .clearAll: "清空"
             }
         }
 
         var confirmRole: ButtonRole? {
             switch self {
             case .append: nil
-            case .rollback, .cleanup, .delete, .deleteMessage, .deleteSelected, .clearAll: .destructive
+            case .rollback, .cleanup, .delete, .deleteMessage, .deleteSelected: .destructive
             }
         }
     }
@@ -182,7 +167,7 @@ struct WriterPane: View {
                 composer.text = text
             }
             .sensoryFeedback(.impact(weight: .light), trigger: controller.isGenerating) { _, _ in store.settings.hapticsEnabled }
-            .sensoryFeedback(.success, trigger: session.payload.bodyAppendReceipts.count) { _, _ in store.settings.hapticsEnabled }
+            .sensoryFeedback(.success, trigger: session.bodyAppendReceipts.count) { _, _ in store.settings.hapticsEnabled }
             .toolbar { writerToolbar }
             .pageBackground()
             .alert(
@@ -203,7 +188,7 @@ struct WriterPane: View {
             .fileExporter(
                 isPresented: $isExportingBody,
                 document: bodyExportDocument,
-                contentType: bodyExportContentType,
+                contentType: .plainText,
                 defaultFilename: bodyExportFilename
             ) { result in
                 switch result {
@@ -226,6 +211,12 @@ struct WriterPane: View {
                 }
                 if undoState?.manager !== manager {
                     undoState = WriterUndoState(manager: manager)
+                }
+            }
+            .onChange(of: store.sessionRegistry.activeProjectID) { _, newID in
+                if newID != session.project.id {
+                    discardUndoActions()
+                    controller.stop()
                 }
             }
             .onAppear(perform: handleAppear)

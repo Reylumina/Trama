@@ -1,4 +1,6 @@
-"""Local WSL Swift 6 syntax parse, package test & Core type-check runner for Trama & Muse.
+"""Swift 6 syntax parse, package test & Core type-check runner for Trama & Muse.
+
+Runs natively on Linux CI (e.g. `swift:noble`) or through WSL2 Ubuntu on Windows.
 
 1. `parse <.|Muse>` runs WSL Swift 6 `swiftc -parse` across all Swift source files
    (replaces any Windows `swiftc.exe` dependency).
@@ -25,7 +27,7 @@ WSL_DISTRO = os.environ.get("TRAMA_WSL_DISTRO", "Ubuntu")
 
 def _to_wsl_path(path: pathlib.Path) -> str:
     resolved = path.resolve()
-    if resolved.drive:
+    if sys.platform != "linux" and resolved.drive:
         drive = resolved.drive.rstrip(":").lower()
         rest = resolved.as_posix().split(":", 1)[1].lstrip("/")
         return f"/mnt/{drive}/{rest}"
@@ -48,6 +50,7 @@ public let errSecItemNotFound: OSStatus = -25300
 public let errSecInteractionNotAllowed: OSStatus = -25308
 public let errSecAuthFailed: OSStatus = -25293
 public let errSecDuplicateItem: OSStatus = -25299
+public let errSecDecode: OSStatus = -26275
 
 public let kSecClass: String = "class"
 public let kSecClassGenericPassword: String = "genp"
@@ -296,15 +299,19 @@ enum MarkdownDocumentView {
     static func parseBlocks(from text: String) -> [Block] { [] }
 }
 
-enum WorldViewSupport {
-    static func canSyncLatestFact(for finding: MemoryFinding, workspace: NarrativeState) -> Bool {
+enum WorldAuditTools {
+    static func canSyncLatestFact(
+        for finding: MemoryFinding,
+        workspace: NarrativeState,
+        depthByNodeID: [String: Int]? = nil
+    ) -> Bool {
         false
     }
 }
 
-enum StyleTemplateDraftSync {
-    enum Decision { case adoptExternal, keepDraft }
-    static func decision(draft: String, baseline: String) -> Decision { .adoptExternal }
+enum StyleTemplateDraftSync: Equatable {
+    case adoptExternal, keepDraft
+    static func decision(draft: String, baseline: String) -> Self { .adoptExternal }
 }
 """
 
@@ -313,11 +320,15 @@ IOS_ONLY_FILES = ("ArchiveImportController.swift",)
 
 
 def run_wsl_bash(script: str) -> int:
+    payload = script.replace("\r\n", "\n").encode("utf-8")
+    if sys.platform == "linux":
+        proc = subprocess.run(["bash", "-s"], input=payload)
+        return proc.returncode
     env = os.environ.copy()
     env["WSL_UTF8"] = "1"
     proc = subprocess.run(
         ["wsl", "-d", WSL_DISTRO, "-u", "root", "--", "bash", "-s"],
-        input=script.replace("\r\n", "\n").encode("utf-8"),
+        input=payload,
         env=env,
     )
     return proc.returncode
@@ -412,7 +423,7 @@ def build_parse_script(target_dir: str) -> str:
     total = sum(len(files) for _, files in groups)
     lines = [
         "set -euo pipefail",
-        ". /root/.local/share/swiftly/env.sh",
+        "[ -f /root/.local/share/swiftly/env.sh ] && . /root/.local/share/swiftly/env.sh || true",
     ]
     for _name, files in groups:
         args = " ".join(f"'{WSL_REPO}/{f.relative_to(ROOT).as_posix()}'" for f in files)
@@ -424,7 +435,7 @@ def build_parse_script(target_dir: str) -> str:
 def build_check_script(run_tests: bool, targets: list[str]) -> str:
     lines = [
         "set -euo pipefail",
-        ". /root/.local/share/swiftly/env.sh",
+        "[ -f /root/.local/share/swiftly/env.sh ] && . /root/.local/share/swiftly/env.sh || true",
         f"mkdir -p {SCRATCH_ROOT}/stubs {SCRATCH_ROOT}/src",
     ]
 

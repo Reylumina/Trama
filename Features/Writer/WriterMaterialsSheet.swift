@@ -57,7 +57,7 @@ struct WriterMaterialsSheet: View {
             )
             AppValueRow(
                 title: "章节",
-                value: "\(session.payload.chapters.count) 章"
+                value: "\(session.chapters.count) 章"
             )
             AppValueRow(
                 title: "设定档案",
@@ -95,16 +95,16 @@ struct WriterMaterialsSheet: View {
         Section {
             AppValueRow(
                 title: "正文发送范围",
-                value: session.payload.bodyPromptSendWhole
+                value: session.bodyPromptSendWhole
                     ? "整篇正文"
-                    : "末尾 \(session.payload.bodyPromptTailCodePoints.formatted()) 字"
+                    : "末尾 \(session.bodyPromptTailCodePoints.formatted()) 字"
             )
-            if let anchor = session.payload.continuationAnchor {
+            if let anchor = session.continuationAnchor {
                 AppValueRow(title: "续写锚点", value: "第 \(anchor.formatted()) 字处")
             } else {
                 AppValueRow(title: "续写锚点", value: "正文末尾")
             }
-            if let boundary = session.payload.sceneBoundaryOffset, boundary > 0 {
+            if let boundary = session.sceneBoundaryOffset, boundary > 0 {
                 AppValueRow(title: "换场起点", value: "第 \(boundary.formatted()) 字起")
             } else {
                 AppValueRow(title: "换场起点", value: "不限")

@@ -12,7 +12,7 @@ protocol BackgroundExecutionProvider: Sendable {
     @MainActor
     func beginTask(
         name: String,
-        onExpire: @escaping @MainActor () -> Void
+        onExpire: @escaping @MainActor (_ finish: @escaping @MainActor () -> Void) -> Void
     ) -> any BackgroundTaskLease
 }
 
@@ -31,7 +31,7 @@ enum BackgroundExecution {
     @MainActor
     static func beginTask(
         name: String,
-        onExpire: @escaping @MainActor () -> Void
+        onExpire: @escaping @MainActor (_ finish: @escaping @MainActor () -> Void) -> Void
     ) -> any BackgroundTaskLease {
         let provider = state.withLock { $0.provider }
         return provider?.beginTask(name: name, onExpire: onExpire)
@@ -42,7 +42,7 @@ enum BackgroundExecution {
     @MainActor
     static func begin(
         _ name: String,
-        onExpire: @escaping @MainActor () -> Void = {}
+        onExpire: @escaping @MainActor (_ finish: @escaping @MainActor () -> Void) -> Void = { finish in finish() }
     ) -> any BackgroundTaskLease {
         beginTask(name: name, onExpire: onExpire)
     }

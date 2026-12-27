@@ -77,4 +77,13 @@ struct CoreRecallKitTests {
         #expect(execution.output.contains("请提供 paragraph"))
         #expect(!execution.output.contains("第一段内容"))
     }
+
+    @Test("ManuscriptRecallIndex 将省略号节拍保留在同一场景内")
+    func recallIndexPreservesEllipsisBeat() {
+        let text = "第一章 雨夜\n他推开门。\n……\n灯亮了。\n***\n天亮以后。"
+        let index = ManuscriptRecallIndex(causalPrefix: text)
+        #expect(index.scenes.count == 2)
+        #expect(index.scenes[0].startParagraph == 1)
+        #expect(index.scenes[0].endParagraph == 3)
+    }
 }

@@ -1,8 +1,8 @@
-import CoreLLMKit
-import CoreNarrativeKit
 #if DEBUG
 import CoreContextKit
+import CoreLLMKit
 import CoreModelKit
+import CoreNarrativeKit
 import Foundation
 
 extension SelfCheck {
@@ -10,10 +10,10 @@ extension SelfCheck {
     static func runNarrativeSyncAndPruningChecks() {
         // 验证 corpusEnabled 开关控制语料范文、replaceManuscript 重置锚点与阅读器定位。
         check("narrative.readerCorpusAndReset") {
-            try SelfCheckRunner.withTempDirectory("phase2") { root in
+            try SelfCheckRunner.withTempDirectory("narrative-sync") { root in
                 let files = FileStore(root: root)
 
-                let projectID = "phase2-reset-\(UUID().uuidString)"
+                let projectID = "narrative-reset-\(UUID().uuidString)"
                 let posKey = ReaderStorageKey.position(projectID)
                 let bkmKey = ReaderStorageKey.bookmark(projectID)
                 UserDefaults.standard.set(128, forKey: posKey)
@@ -24,7 +24,7 @@ extension SelfCheck {
                 }
 
                 let session = ProjectSession(
-                    project: Project(id: projectID, title: "二阶段校验"),
+                    project: Project(id: projectID, title: "叙事同步校验"),
                     payload: ProjectPayload(manuscript: "旧正文第一段。"),
                     store: files,
                     readOnly: true

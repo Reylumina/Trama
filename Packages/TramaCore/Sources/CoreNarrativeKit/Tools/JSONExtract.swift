@@ -65,6 +65,18 @@ public enum JSONExtract {
         return (nil, sawCandidate)
     }
 
+    /// 从模型响应中直接解码首个匹配的 JSON 对象或数组，避免二次反序列化。
+    public static func decode<T: Decodable>(
+        _ type: T.Type,
+        from raw: String,
+        allowArrays: Bool = true
+    ) -> T? {
+        let decoder = JSONDecoder()
+        return firstMatchingSlice(in: raw, allowArrays: allowArrays) { _, data in
+            try? decoder.decode(type, from: data)
+        }.result
+    }
+
     /// 从模型响应中提取首个合法 JSON 对象或数组。
     public static func extractJSON(from raw: String, allowArrays: Bool = true) -> String? {
         firstMatchingSlice(in: raw, allowArrays: allowArrays) { candidate, data in

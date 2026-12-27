@@ -17,11 +17,12 @@ public struct GeminiClient: LLMWireCodec {
     private let thinkingCache: ModelThinkingCache
 
     public var probeFallbackModel: String? {
-        ModelCatalog.latest(for: .gemini) ?? "gemini-4-neon"
+        ModelCatalog.latest(for: .gemini)
     }
     public var probeMaxTokens: Int { 256 }
     public var emptyResponseDetail: String { "Gemini 未返回任何文本块" }
     public var requiresEndMarkerOnUndecodable: Bool { false }
+    public var usesThinkTagSplitter: Bool { false }
 
     public init(
         baseURL: String,

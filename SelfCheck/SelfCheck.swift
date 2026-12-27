@@ -47,6 +47,14 @@ enum SelfCheck {
             runSessionAndPayloadChecks()
             runArchiveAndStoreChecks()
             runWorldAndWriterChecks()
+            runContextEngineChecks()
+            runNarrativeChecks()
+            runNarrativeCacheAndToolsChecks()
+            runNarrativeLedgersAndMemoryChecks()
+            runNarrativePersistenceAndEventsChecks()
+            runNarrativeSyncAndPruningChecks()
+            runNarrativeOrchestratorAndHygieneChecks()
+            runNarrativeStyleAndRetrievalChecks()
         }
     }
 }

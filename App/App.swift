@@ -74,6 +74,15 @@ struct TramaApp: App {
 
     @ViewBuilder
     private func mainContent(store: AppStore) -> some View {
+        RootAppearanceHost(store: store)
+    }
+}
+
+/// 隔离主题与外观属性读取，避免修改温度等无关设置时触发整个 `WindowGroup` 重算。
+private struct RootAppearanceHost: View {
+    let store: AppStore
+
+    var body: some View {
         let palette = EditorialPalette.palette(for: store.settings.lightPaperTheme)
         RootView()
             .environment(store)

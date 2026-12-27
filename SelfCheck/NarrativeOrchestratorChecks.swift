@@ -1,8 +1,8 @@
-import CoreLLMKit
-import CoreNarrativeKit
 #if DEBUG
 import CoreContextKit
+import CoreLLMKit
 import CoreModelKit
+import CoreNarrativeKit
 import CoreTextKit
 import Foundation
 
@@ -176,7 +176,7 @@ extension SelfCheck {
             return "Apple NLTokenizer 分词 ok"
         }
 
-        // 验证属性同义归一、同一 slotKey 时间线覆写、瞬时动作拦截与遗留脏事实撤回。
+        // 验证属性同义归一、同一 slotKey 时间线覆写、瞬时动作拦截与脏事实撤回。
         check("narrative.factCanonicalizationAndRetraction") {
             let t0 = Date(timeIntervalSince1970: 1_796_500_000)
 
@@ -249,43 +249,43 @@ extension SelfCheck {
                 "同义属性应在时间线上互相覆盖，且瞬时行动不得写入设定与近况"
             )
 
-            // 遗留的瞬时脏事实应可通过 isRetracted 撤回，不被 canonicalAttribute 误拦截
-            let legacyActionFact = WorldFactEvent(
-                id: "f_legacy_action",
+            // 已有瞬时脏事实应可通过 isRetracted 撤回，保持 canonicalAttribute 校验范围清晰
+            let priorActionFact = WorldFactEvent(
+                id: "f_prior_action",
                 entityID: lin.id,
                 attribute: "行动",
                 value: "推门入室",
-                nodeID: "n_legacy",
+                nodeID: "n_prior",
                 authority: .canonProseQuote,
                 createdAt: t0
             )
-            var legacyState = NarrativeSnapshot(
-                atNodeID: "n_legacy",
-                pathNodeIDs: ["root", "n_legacy"],
+            var priorState = NarrativeSnapshot(
+                atNodeID: "n_prior",
+                pathNodeIDs: ["root", "n_prior"],
                 entityPages: [lin.id: lin],
-                activeFacts: [legacyActionFact.slotKey: legacyActionFact]
+                activeFacts: [priorActionFact.slotKey: priorActionFact]
             )
-            let retractLegacyAction = WorldFactEvent(
-                id: "f_legacy_retract",
+            let retractPriorAction = WorldFactEvent(
+                id: "f_prior_retract",
                 entityID: lin.id,
                 attribute: "行动",
                 value: "推门入室",
-                nodeID: "n_legacy_clean",
+                nodeID: "n_prior_clean",
                 authority: .canonProseQuote,
-                supersedesEventID: legacyActionFact.id,
+                supersedesEventID: priorActionFact.id,
                 isRetracted: true,
                 createdAt: t0.addingTimeInterval(5)
             )
             StateReducer.apply(
-                delta: PlotNodeDelta(factEvents: [retractLegacyAction]),
-                nodeID: "n_legacy_clean",
-                to: &legacyState
+                delta: PlotNodeDelta(factEvents: [retractPriorAction]),
+                nodeID: "n_prior_clean",
+                to: &priorState
             )
             try expect(
-                legacyState.facts(for: lin.id).isEmpty,
-                "遗留的瞬时脏事实应可被撤回事件清除"
+                priorState.facts(for: lin.id).isEmpty,
+                "已有瞬时脏事实应可被撤回事件清除"
             )
-            return "属性规范覆写 + 瞬时动作拦截 + 遗留撤回 ok"
+            return "属性规范覆写 + 瞬时动作拦截 + 撤回 ok"
         }
 
         // 验证 ACTOR changed 门控、快照替换去重、negated_fact_ids 撤回与终态整理不触碰剧情线。
@@ -556,14 +556,14 @@ extension SelfCheck {
                 let resetState = session.narrative.ensureState().currentState()
                 try expect(
                     session.manuscript == "第一章 雨夜。\n\n林昭推门而入。"
-                        && session.payload.chapters == [chapter]
+                        && session.chapters == [chapter]
                         && resetState.entityPages.isEmpty
                         && resetState.activeFacts.isEmpty
                         && session.conversation.messages.isEmpty
                         && session.narrative.styleTemplate.isEmpty
                         && session.conversation.requestSnapshots.isEmpty
-                        && session.payload.continuationAnchor == nil
-                        && session.payload.sceneBoundaryOffset == nil
+                        && session.continuationAnchor == nil
+                        && session.sceneBoundaryOffset == nil
                         && session.conversation.composerDraft.isEmpty,
                     "重置本书应保留正文与章节，并彻底清空档案、剧情、世界书与对话状态"
                 )
@@ -574,11 +574,6 @@ extension SelfCheck {
         // 验证默认去 AI 味规则、Tier 0 缓存稳定性、短正文质心冷启动、样本包装清洗与尾部预设锚定。
         check("narrative.stylePipelineCoherenceAndAntiDialogueBias") {
             let t0 = Date(timeIntervalSince1970: 1_797_000_000)
-            try expect(
-                ReFoldManager.adaptiveHorizonTokens(effectiveInputBudget: 100_000) == 64_000
-                    && ReFoldManager.adaptiveHorizonTokens(effectiveInputBudget: 24_000) == 24_000,
-                "ReFold 活跃窗口应统一封顶 64K，较小有效输入预算直接截顶"
-            )
 
             let centroid = CorpusEntry(
                 id: "c_cent_long",

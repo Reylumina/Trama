@@ -161,7 +161,7 @@ struct CorpusExtractSheet: View {
         let parsed = Self.parseEntries(from: raw)
         var updated = library
         updated.rules = rules
-        let existingTexts = Set(updated.entries.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) })
+        var existingTexts = Set(updated.entries.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) })
         let deleted = Set(updated.deletedTextKeys)
         var addedCount = 0
         for item in parsed {
@@ -169,6 +169,7 @@ struct CorpusExtractSheet: View {
             guard !textKey.isEmpty,
                   !existingTexts.contains(textKey),
                   !deleted.contains(ContentHash.of(textKey)) else { continue }
+            existingTexts.insert(textKey)
             updated.entries.append(item)
             addedCount += 1
         }

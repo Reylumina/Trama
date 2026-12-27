@@ -13,6 +13,7 @@ struct NarrativeCommitReceipt {
     let pageIndex: Int
     let baseUTF16Offset: Int
     let previousSceneBoundaryOffset: Int?
+    let committedSceneBoundaryOffset: Int?
 }
 
 /// 写作台「采纳后落盘」协调器：
@@ -109,11 +110,13 @@ enum CommitCoordinator {
             persistSynchronously: persistSynchronously
         )
 
-        let previousSceneBoundaryOffset = session.payload.sceneBoundaryOffset
+        let previousSceneBoundaryOffset = session.sceneBoundaryOffset
+        var committedSceneBoundaryOffset = previousSceneBoundaryOffset
         if store.settings.autoSceneContextPruning,
            hasExplicitSceneBreakPrefix(trimmed),
-           safeOffset > (session.payload.sceneBoundaryOffset ?? 0) {
+           safeOffset > (session.sceneBoundaryOffset ?? 0) {
             session.setSceneBoundaryOffset(safeOffset)
+            committedSceneBoundaryOffset = safeOffset
         }
 
         let receipt = NarrativeCommitReceipt(
@@ -126,7 +129,8 @@ enum CommitCoordinator {
             acceptedText: text,
             pageIndex: startPage,
             baseUTF16Offset: safeOffset,
-            previousSceneBoundaryOffset: previousSceneBoundaryOffset
+            previousSceneBoundaryOffset: previousSceneBoundaryOffset,
+            committedSceneBoundaryOffset: committedSceneBoundaryOffset
         )
 
         if store.settings.sleepTimeStateSync, trimmed.count >= NarrativeConfig.Sync.commitMinimumChars {
@@ -144,14 +148,20 @@ enum CommitCoordinator {
         return receipt
     }
 
-    /// 撤销对应采纳提交：取消后台同步、剪除该提交节点并重放状态（保留期间手动编辑的实体档案）。
+    /// 撤销对应采纳提交：取消后台同步、保留期间手动编辑的修订补丁并剪除该提交节点后重放状态。
     static func undoCommit(_ receipt: NarrativeCommitReceipt, session: ProjectSession) {
         cancelPendingSync(projectID: receipt.projectID)
         guard var workspace = session.narrative.state else { return }
+        let orphanedAmendments = workspace.storyGraph.nodes[receipt.committedNodeID]?.amendments ?? []
         workspace.pendingSyncNodeIDs.removeAll { $0 == receipt.committedNodeID }
         _ = workspace.storyGraph.pruneSubtree { $0.id == receipt.committedNodeID }
         if workspace.storyGraph.nodes[receipt.previousHeadNodeID] != nil {
             workspace.storyGraph.headNodeID = receipt.previousHeadNodeID
+        }
+        if !orphanedAmendments.isEmpty,
+           var parentNode = workspace.storyGraph.nodes[workspace.storyGraph.headNodeID] {
+            parentNode.amendments.append(contentsOf: orphanedAmendments)
+            workspace.storyGraph.nodes[parentNode.id] = parentNode
         }
         workspace.realignLedgersToHead()
         workspace.anchorIndex = receipt.previousAnchorIndex
@@ -180,11 +190,16 @@ enum CommitCoordinator {
     }
 
     /// 重做对应采纳提交：将已撤销的剧情节拍放回图谱、恢复机械锚点，并在增量尚未抽取时重新入队待同步。
-    static func redoCommit(_ receipt: NarrativeCommitReceipt, session: ProjectSession) {
-        _ = ProjectPersistenceRuntime.advanceCommitGeneration(for: receipt.projectID)
+    static func redoCommit(
+        _ receipt: NarrativeCommitReceipt,
+        session: ProjectSession,
+        store: AppStore? = nil
+    ) {
+        let commitGeneration = ProjectPersistenceRuntime.advanceCommitGeneration(for: receipt.projectID)
         guard var workspace = session.narrative.state else { return }
         do {
             let trimmed = receipt.acceptedText.trimmingCharacters(in: .whitespacesAndNewlines)
+            var needsColdSync = false
             if workspace.storyGraph.nodes[receipt.committedNodeID] == nil {
                 let restored = receipt.committedNode
                 try workspace.storyGraph.appendNode(restored)
@@ -192,9 +207,11 @@ enum CommitCoordinator {
                 if restored.delta.factEvents.isEmpty,
                    restored.delta.episodicEvents.isEmpty,
                    restored.delta.threadEvents.isEmpty,
-                   trimmed.count >= NarrativeConfig.Sync.commitMinimumChars,
-                   !workspace.pendingSyncNodeIDs.contains(restored.id) {
-                    workspace.pendingSyncNodeIDs.append(restored.id)
+                   trimmed.count >= NarrativeConfig.Sync.commitMinimumChars {
+                    needsColdSync = true
+                    if !workspace.pendingSyncNodeIDs.contains(restored.id) {
+                        workspace.pendingSyncNodeIDs.append(restored.id)
+                    }
                 }
             } else if let existing = workspace.storyGraph.nodes[receipt.committedNodeID] {
                 workspace.storyGraph.headNodeID = existing.id
@@ -208,9 +225,28 @@ enum CommitCoordinator {
                 knownEntities: knownEntities,
                 to: &workspace.anchorIndex
             )
+            session.setSceneBoundaryOffset(receipt.committedSceneBoundaryOffset)
             session.narrative.noteUpdated(workspace)
+            if needsColdSync,
+               let store,
+               store.settings.sleepTimeStateSync {
+                NarrativeSyncPipeline.scheduleColdDeltaSync(
+                    excerpt: trimmed,
+                    nodeID: receipt.committedNodeID,
+                    pageIndex: receipt.pageIndex,
+                    baseUTF16Offset: receipt.baseUTF16Offset,
+                    session: session,
+                    store: store,
+                    commitGeneration: commitGeneration
+                )
+            }
         } catch {
-            return
+            NarrativeSyncPipeline.logFailure(
+                error,
+                mode: .incrementalCommit,
+                stage: "重做采纳提交",
+                projectID: receipt.projectID
+            )
         }
     }
 

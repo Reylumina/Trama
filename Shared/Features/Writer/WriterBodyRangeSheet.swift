@@ -13,9 +13,9 @@ struct WriterBodyRangeSheet: View {
     ]
 
     private var currentValue: Int {
-        session.payload.bodyPromptSendWhole
+        session.bodyPromptSendWhole
             ? 0
-            : session.payload.bodyPromptTailCodePoints
+            : session.bodyPromptTailCodePoints
     }
 
     private var selectedIndex: Int {
@@ -30,9 +30,9 @@ struct WriterBodyRangeSheet: View {
             set: { raw in
                 let index = min(max(Int(raw.rounded()), 0), Self.values.count - 1)
                 let value = Self.values[index]
-                session.payload.bodyPromptSendWhole = value == 0
+                session.bodyPromptSendWhole = value == 0
                 if value > 0 {
-                    session.payload.bodyPromptTailCodePoints = value
+                    session.bodyPromptTailCodePoints = value
                 }
                 session.scheduleSave()
             }
@@ -41,9 +41,9 @@ struct WriterBodyRangeSheet: View {
 
     private var currentLabel: String {
         let size = session.manuscriptCharacterCount
-        return session.payload.bodyPromptSendWhole
+        return session.bodyPromptSendWhole
             ? "全文（\(size.formatted()) 字）"
-            : "末尾 \(formatCompactChars(session.payload.bodyPromptTailCodePoints)) / 正文 \(size.formatted()) 字"
+            : "末尾 \(formatCompactChars(session.bodyPromptTailCodePoints)) / 正文 \(size.formatted()) 字"
     }
 
     private func formatCompactChars(_ count: Int) -> String {

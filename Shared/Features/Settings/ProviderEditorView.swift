@@ -12,6 +12,8 @@ struct ProviderEditorView: View {
 
     @State private var viewModel: ProviderEditorViewModel
     @State private var showingModelPicker = false
+    @State private var modelsTask: Task<Void, Never>?
+    @State private var testTask: Task<Void, Never>?
     /// 统一由单一待确认状态驱动对话框，避免同一视图挂载多个 `.alert`。
     @State private var pendingConfirmation: EditorConfirmation?
 
@@ -51,6 +53,12 @@ struct ProviderEditorView: View {
             .toolbar { toolbarContent }
             .sheet(isPresented: $showingModelPicker) {
                 modelPickerSheet
+            }
+            .onDisappear {
+                modelsTask?.cancel()
+                modelsTask = nil
+                testTask?.cancel()
+                testTask = nil
             }
             .alert(confirmationTitle, isPresented: confirmationBinding) {
                 confirmationAlertActions
@@ -222,9 +230,9 @@ struct ProviderEditorView: View {
 
     private var thinkingBinding: Binding<ThinkingLevel> {
         Binding(
-            get: { viewModel.draft.effectiveThinkingLevel },
+            get: { viewModel.thinkingCapability.normalize(viewModel.draft.thinkingLevel) },
             set: { level in
-                viewModel.draft.thinkingLevel = viewModel.draft.thinkingCapability.normalize(level)
+                viewModel.draft.thinkingLevel = viewModel.thinkingCapability.normalize(level)
             }
         )
     }
@@ -288,15 +296,23 @@ struct ProviderEditorView: View {
     }
 
     private func loadModels() {
-        Task {
-            if await viewModel.fetchModels() {
+        modelsTask?.cancel()
+        modelsTask = Task { @MainActor in
+            let loaded = await viewModel.fetchModels()
+            guard !Task.isCancelled else { return }
+            if loaded {
                 showingModelPicker = true
             }
+            modelsTask = nil
         }
     }
 
     private func testConnection() {
-        Task { await viewModel.testConnection() }
+        testTask?.cancel()
+        testTask = Task { @MainActor in
+            await viewModel.testConnection()
+            testTask = nil
+        }
     }
 
     private func save() {

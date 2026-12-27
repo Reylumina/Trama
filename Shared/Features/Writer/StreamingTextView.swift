@@ -15,6 +15,8 @@ struct StreamingTextView: UIViewRepresentable {
     let foregroundColor: UIColor
 
     func makeUIView(context: Context) -> UITextView {
+        // 保持 TextKit 1 (`NSLayoutManager`) 以确保流式阶段增量 `textStorage.replaceCharacters`
+        // 与中文标点禁则、两端对齐布局稳定无跳动。
         let view = UITextView(usingTextLayoutManager: false)
         view.isEditable = false
         view.isSelectable = false
@@ -44,7 +46,7 @@ struct StreamingTextView: UIViewRepresentable {
 
         let sliced = coordinator.window.renderedSlice(text, characterCount: characterCount)
         let currentBaseOffset = coordinator.window.baseOffset
-        let fullLength = sliced.slice.count + (sliced.prefixed ? 2 : 0)
+        let fullLength = sliced.sliceCount + (sliced.prefixed ? 2 : 0)
 
         // 快路径：仅当精确原始游标存在、窗口未重置且末尾切片无换行与首尾空白漂移时，才原地替换尾段。
         if !sliced.reset,
@@ -52,7 +54,7 @@ struct StreamingTextView: UIViewRepresentable {
            coordinator.appliedBaseOffset == currentBaseOffset,
            coordinator.appliedTextLength <= fullLength,
            coordinator.completedUTF16Length <= uiView.textStorage.length,
-           rawPrefixEnd <= sliced.slice.count {
+           rawPrefixEnd <= sliced.sliceCount {
             let tailStart = sliced.slice.index(sliced.slice.startIndex, offsetBy: rawPrefixEnd)
             let tailSlice = sliced.slice[tailStart...]
             if !tailSlice.contains(where: \.isNewline),
@@ -76,8 +78,9 @@ struct StreamingTextView: UIViewRepresentable {
                 uiView.textStorage.replaceCharacters(in: replaceRange, with: tailAttr)
                 uiView.textStorage.endEditing()
 
-                coordinator.appliedText = sliced.prefixed ? ("…\n" + sliced.slice) : String(sliced.slice)
+                // 快路径不拷贝整段 `String`，仅更新长度与修订号以降低每帧堆分配。
                 coordinator.appliedTextLength = fullLength
+                coordinator.appliedTextStale = true
                 coordinator.textRevision += 1
                 uiView.invalidateIntrinsicContentSize()
                 return
@@ -85,7 +88,10 @@ struct StreamingTextView: UIViewRepresentable {
         }
 
         let rendered = sliced.prefixed ? ("…\n" + sliced.slice) : String(sliced.slice)
-        if !sliced.reset, coordinator.appliedBaseOffset == currentBaseOffset, coordinator.appliedText == rendered {
+        if !sliced.reset,
+           !coordinator.appliedTextStale,
+           coordinator.appliedBaseOffset == currentBaseOffset,
+           coordinator.appliedText == rendered {
             return
         }
 
@@ -123,7 +129,8 @@ struct StreamingTextView: UIViewRepresentable {
                         fontSize: fontSize,
                         lineSpacing: lineSpacing,
                         paragraphSpacing: spacing,
-                        justified: true
+                        justified: true,
+                        foregroundColor: foregroundColor
                     )
                     tailBuild.append(paraAttr)
                     tailBuild.append(sepAttr)
@@ -161,6 +168,7 @@ struct StreamingTextView: UIViewRepresentable {
                 coordinator.appliedBaseOffset = currentBaseOffset
                 coordinator.appliedTextLength = fullLength
                 coordinator.appliedText = rendered
+                coordinator.appliedTextStale = false
                 coordinator.textRevision += 1
                 uiView.invalidateIntrinsicContentSize()
                 return
@@ -198,7 +206,8 @@ struct StreamingTextView: UIViewRepresentable {
                 fontSize: fontSize,
                 lineSpacing: lineSpacing,
                 paragraphSpacing: spacing,
-                justified: true
+                justified: true,
+                foregroundColor: foregroundColor
             )
             full.append(paraAttr)
             full.append(sepAttr)
@@ -222,6 +231,7 @@ struct StreamingTextView: UIViewRepresentable {
         coordinator.completedUTF16PrefixEnds = prefixEnds
         coordinator.completedUTF16Length = completedEnd
         coordinator.appliedText = rendered
+        coordinator.appliedTextStale = false
         coordinator.appliedTextLength = rendered.count
         let rawSlice: Substring = coordinator.window.baseOffset > 0 && rendered.hasPrefix("…\n")
             ? rendered.dropFirst(2)
@@ -280,6 +290,7 @@ struct StreamingTextView: UIViewRepresentable {
 
     final class Coordinator {
         var appliedText = ""
+        var appliedTextStale = false
         var appliedTextLength = 0
         var appliedBaseOffset = 0
         var completedRawPrefixEnd: Int?

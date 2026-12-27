@@ -6,16 +6,40 @@ import SwiftUI
 /// 行内格式统一交由系统 `AttributedString(markdown:)` 解析；块级仅识别一到三级标题
 /// （`#`/`##`/`###`），其余按正文排版，避免小说中的星号与短横线被解析为列表或分隔线。
 enum MarkdownInline {
+    private static let openBracketToken = "\u{E000}"
+    private static let closeBracketToken = "\u{E001}"
+    private static let backtickToken = "\u{E002}"
+
     static func attributed(_ raw: String) -> AttributedString? {
         // 加粗与斜体均委托系统解析；解析失败则回退至纯文本，防止残留不完整的格式标记。
         guard raw.contains("*") || raw.contains("__") else { return nil }
-        // 包含方括号或反引号时保留原始内容：标准行内解析会剥离括号或反引号，
-        // 而在小说文本中此类符号多为标点或引用，而非 Markdown 语法结构。
-        guard !raw.contains("["), !raw.contains("`") else { return nil }
-        return try? AttributedString(
-            markdown: raw,
+        // 将方括号与反引号临时替换为占位符后再交给系统解析，避免小说标点破坏链接/代码语法，
+        // 同时保留同一段内的加粗与斜体样式。
+        let needsRestore = raw.contains("[") || raw.contains("]") || raw.contains("`")
+        let sanitized = needsRestore
+            ? raw
+                .replacingOccurrences(of: "[", with: openBracketToken)
+                .replacingOccurrences(of: "]", with: closeBracketToken)
+                .replacingOccurrences(of: "`", with: backtickToken)
+            : raw
+        guard let parsed = try? AttributedString(
+            markdown: sanitized,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        )
+        ) else {
+            return nil
+        }
+        guard needsRestore else { return parsed }
+        var restored = AttributedString()
+        for run in parsed.runs {
+            let chunk = String(parsed.characters[run.range])
+                .replacingOccurrences(of: openBracketToken, with: "[")
+                .replacingOccurrences(of: closeBracketToken, with: "]")
+                .replacingOccurrences(of: backtickToken, with: "`")
+            var piece = AttributedString(chunk)
+            piece.inlinePresentationIntent = run.inlinePresentationIntent
+            restored.append(piece)
+        }
+        return restored
     }
 
     /// 整行只有分隔线标记（`---`、`***`、`___`）时返回 true。
@@ -73,12 +97,5 @@ enum MarkdownInline {
             runs.append((text, style))
         }
         return runs.isEmpty ? [(raw, .normal)] : runs
-    }
-
-    static func text(_ raw: String) -> Text {
-        if let attributed = attributed(raw) {
-            return Text(attributed)
-        }
-        return Text(raw)
     }
 }

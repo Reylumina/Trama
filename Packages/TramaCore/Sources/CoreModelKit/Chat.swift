@@ -36,6 +36,10 @@ public struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
             } else if variants.isEmpty {
                 variants = [newValue]
                 selectedVariant = 0
+            } else {
+                let clamped = max(0, min(selectedVariant, variants.count - 1))
+                selectedVariant = clamped
+                variants[clamped] = newValue
             }
         }
     }

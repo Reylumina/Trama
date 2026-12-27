@@ -177,10 +177,10 @@ public struct NarrativeState: Codable, Hashable, Sendable {
             timestamp: timestamp,
             to: &state
         )
-        applyMaterializedState(state)
         if !acceptedMerges.isEmpty {
             applyEntityMergesToAuxiliaryState(acceptedMerges)
         }
+        applyMaterializedState(state)
         return state
     }
 
@@ -225,15 +225,21 @@ public struct NarrativeState: Codable, Hashable, Sendable {
     /// 沿当前头节点重放情节图谱，同步结果至现状账本。
     @discardableResult
     public mutating func synchronizeMaterializedHead() throws -> NarrativeSnapshot {
-        let state = try storyGraph.replay(to: storyGraph.headNodeID)
-        applyMaterializedState(state)
-        return state
+        let replayed = try storyGraph.replayWithMerges(to: storyGraph.headNodeID)
+        if !replayed.acceptedMerges.isEmpty {
+            applyEntityMergesToAuxiliaryState(replayed.acceptedMerges)
+        }
+        applyMaterializedState(replayed.snapshot)
+        return replayed.snapshot
     }
 
     /// 按当前头节点重放并重对齐活账本。
     public mutating func realignLedgersToHead() {
-        guard let replayed = try? storyGraph.replay(to: storyGraph.headNodeID) else { return }
-        applyMaterializedState(replayed)
+        guard let replayed = try? storyGraph.replayWithMerges(to: storyGraph.headNodeID) else { return }
+        if !replayed.acceptedMerges.isEmpty {
+            applyEntityMergesToAuxiliaryState(replayed.acceptedMerges)
+        }
+        applyMaterializedState(replayed.snapshot)
     }
 
     private mutating func applyMaterializedState(_ state: NarrativeSnapshot) {
@@ -246,6 +252,17 @@ public struct NarrativeState: Codable, Hashable, Sendable {
         hasLiveLedgers = true
         if let pov = activePOVCharacterID, state.entityPages[pov] == nil {
             activePOVCharacterID = nil
+        }
+        var anchorChanged = false
+        for idx in anchorIndex.anchors.indices {
+            if let canonicalID = anchorIndex.anchors[idx].canonicalEntityID,
+               state.entityPages[canonicalID] == nil {
+                anchorIndex.anchors[idx].canonicalEntityID = nil
+                anchorChanged = true
+            }
+        }
+        if anchorChanged {
+            anchorIndex.version += 1
         }
     }
 }

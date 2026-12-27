@@ -45,6 +45,8 @@ struct ReaderPane: View {
     /// 文本排版与切块后台任务，避免阻塞主线程。
     @State private var rebuildTask: Task<Void, Never>?
     @State private var searchTask: Task<Void, Never>?
+    @State private var prefetchTask: Task<Void, Never>?
+    @State private var pageCacheRevision = 0
     /// 阅读页可见状态；不可见时跳过排版，重新可见时补算。
     @State private var isVisible = false
     /// 首帧至排版完成期间展示加载状态，避免误展示为空状态。
@@ -95,27 +97,35 @@ struct ReaderPane: View {
         }
         .onDisappear {
             isVisible = false
-            // 页面离开时收起搜索浮层并注销键盘响应。
+            // 页面离开时收起搜索浮层并清理高亮状态。
             showSearch = false
-            isSearching = false
+            clearSearchState()
             rebuildTask?.cancel()
             rebuildTask = nil
             searchTask?.cancel()
             searchTask = nil
+            prefetchTask?.cancel()
+            prefetchTask = nil
             offsetSaveTask?.cancel()
             offsetSaveTask = nil
             lastOffset = anchorOffset
+        }
+        .onChange(of: showSearch) { _, visible in
+            if !visible {
+                clearSearchState()
+            }
         }
         // 仅在结构性变更（插入、撤销、导入、覆盖恢复）时触发重排，避免逐字编辑时比对全量长文本。
         .onChange(of: session.manuscriptRevision) { _, _ in
             if isVisible { scheduleRebuild() }
         }
         // 章节索引由后台扫描派生，扫描完成后更新映射结果。
-        .onChange(of: session.payload.chapters) { _, _ in
+        .onChange(of: session.chapters) { _, _ in
             refreshChapterOffsets()
         }
         // 搜索防抖：输入停止 220ms 后执行检索；输入变更或页面销毁时自动取消前置任务。
         .task(id: query) {
+            searchTask?.cancel()
             let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !needle.isEmpty else {
                 performSearch()
@@ -182,8 +192,8 @@ struct ReaderPane: View {
 
     private var chaptersSheet: some View {
         ReaderChapterList(
-            chapters: session.payload.chapters,
-            isLoading: session.payload.chapters.isEmpty && isLoadingDocument,
+            chapters: session.chapters,
+            isLoading: session.chapters.isEmpty && isLoadingDocument,
             currentChapterID: currentChapterID
         ) { chapter in
             jump(to: displayOffset(for: chapter))
@@ -302,6 +312,7 @@ struct ReaderPane: View {
             scrollTarget: scrollTarget,
             fontSize: CGFloat(fontSize),
             scaledBodyFontSize: scaledBodyFontSize,
+            dynamicTypeSize: dynamicTypeSize,
             lineHeight: lineHeight,
             bodyColumnMaxWidth: bodyColumnMaxWidth,
             palette: palette,
@@ -310,7 +321,9 @@ struct ReaderPane: View {
             chapterStarts: chapterStarts,
             isLoadingDocument: isLoadingDocument,
             reduceMotion: reduceMotion,
+            pageCacheRevision: pageCacheRevision,
             onBlockChange: { start in
+                schedulePrefetch(around: start)
                 scheduleOffsetSave(start)
                 refreshCurrentChapter()
             }
@@ -345,7 +358,7 @@ struct ReaderPane: View {
     // MARK: - 章节位置
 
     private var currentChapter: Chapter? {
-        let chapters = session.payload.chapters
+        let chapters = session.chapters
         guard !chapters.isEmpty else { return nil }
         guard let index = currentChapterIndex, chapters.indices.contains(index) else {
             return chapters.first
@@ -358,8 +371,8 @@ struct ReaderPane: View {
 
     /// 章节偏移仅在文档重建与章节表变动时计算一次，body 中直接读取缓存。
     private func refreshChapterOffsets() {
-        chapterStarts = Set(session.payload.chapters.map(\.location))
-        chapterDisplayOffsets = session.payload.chapters.map { displayOffset(for: $0) }
+        chapterStarts = Set(session.chapters.map(\.location))
+        chapterDisplayOffsets = session.chapters.map { displayOffset(for: $0) }
         refreshCurrentChapter()
     }
 
@@ -450,21 +463,30 @@ struct ReaderPane: View {
         jumpToMatch(index)
     }
 
+    private func clearSearchState() {
+        searchTask?.cancel()
+        searchTask = nil
+        query = ""
+        matches = []
+        highlightMap = [:]
+        matchIndex = 0
+        isSearching = false
+    }
+
+    private func schedulePrefetch(around offset: Int) {
+        let documentSnapshot = document
+        prefetchTask?.cancel()
+        prefetchTask = Task { @MainActor in
+            await documentSnapshot.prefetchPages(around: offset)
+            guard !Task.isCancelled else { return }
+            pageCacheRevision &+= 1
+        }
+    }
+
     private func jumpToMatch(_ index: Int) {
         guard matches.indices.contains(index) else { return }
         matchIndex = index
         jump(to: matches[index].offset)
-    }
-
-    /// 计算当前匹配项在段落内的相对区间，供段落高亮渲染。
-    private func currentHighlight(in block: ReaderBlock) -> NSRange? {
-        guard matches.indices.contains(matchIndex) else { return nil }
-        let match = matches[matchIndex]
-        let start = match.offset - block.start
-        guard start >= 0, start < block.length else { return nil }
-        let length = min(match.length, block.length - start)
-        guard length > 0 else { return nil }
-        return NSRange(location: start, length: length)
     }
 
     // MARK: - 重建与位置
@@ -548,6 +570,7 @@ struct ReaderPane: View {
         let index = ReaderLocator.blockIndex(for: clamp(preferredOffset), in: document.blocks)
         anchorOffset = document.blocks[index].start
         scrollTarget.request(anchorOffset, animated: false)
+        schedulePrefetch(around: anchorOffset)
         builtRevision = session.manuscriptRevision
         builtCanReadByPage = session.canReadByPage
         refreshChapterOffsets()
@@ -576,6 +599,7 @@ private struct ReaderScrollContainer: View {
     let scrollTarget: ReaderScrollTarget
     let fontSize: CGFloat
     let scaledBodyFontSize: CGFloat
+    let dynamicTypeSize: DynamicTypeSize
     let lineHeight: Double
     let bodyColumnMaxWidth: CGFloat
     let palette: EditorialPalette
@@ -584,11 +608,14 @@ private struct ReaderScrollContainer: View {
     let chapterStarts: Set<Int>
     let isLoadingDocument: Bool
     let reduceMotion: Bool
+    let pageCacheRevision: Int
     let onBlockChange: (Int) -> Void
 
     @State private var scrolledBlockStart: Int?
+    @State private var pendingRestoreTarget: Int?
 
     var body: some View {
+        let _ = pageCacheRevision
         ScrollView {
             LazyVStack(
                 alignment: .leading,
@@ -615,7 +642,8 @@ private struct ReaderScrollContainer: View {
                         palette: palette,
                         highlights: highlightMap[block.start] ?? [],
                         current: currentHighlight(in: block),
-                        isHeading: chapterStarts.contains(block.start)
+                        isHeading: chapterStarts.contains(block.start),
+                        dynamicTypeSize: dynamicTypeSize
                     )
                     .equatable()
                     .id(block.start)
@@ -635,6 +663,7 @@ private struct ReaderScrollContainer: View {
         .scrollPosition(id: $scrolledBlockStart, anchor: .top)
         .onChange(of: scrollTarget.version) { _, _ in
             guard let target = scrollTarget.blockStart else { return }
+            pendingRestoreTarget = target
             if scrollTarget.animated {
                 withAnimation(Theme.motion(Theme.motionSelection, reduceMotion: reduceMotion)) {
                     scrolledBlockStart = target
@@ -644,7 +673,16 @@ private struct ReaderScrollContainer: View {
             }
         }
         .onChange(of: scrolledBlockStart) { _, start in
-            guard let start, start != position.anchorOffset else { return }
+            guard let start else { return }
+            if let pending = pendingRestoreTarget {
+                if start == pending {
+                    pendingRestoreTarget = nil
+                } else {
+                    // 忽略程序化跳转落地前的初始布局回调（如 block 0），避免覆盖已保存的阅读位置。
+                    return
+                }
+            }
+            guard start != position.anchorOffset else { return }
             position.anchorOffset = start
             onBlockChange(start)
         }

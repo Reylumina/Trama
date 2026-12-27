@@ -86,13 +86,11 @@ struct ContextBudgetPage: View {
     ]
 
     private static let outputValues = [
-        8_192, 16_384, 24_576, 32_768, 49_152, 65_536, 100_000,
+        8_192, 16_384, 24_576, 30_000, 32_768, 49_152, 65_536, 100_000,
     ]
 
     private func effectiveWindow(for provider: ProviderSetting) -> Int {
-        store.settings.contextWindowTokens > 0
-            ? store.settings.contextWindowTokens
-            : provider.resolvedContextWindow
+        provider.resolvedContextWindow(cache: store.credentials.environment.thinkingCache)
     }
 }
 
@@ -193,15 +191,18 @@ struct AppearanceSection: View {
     }
 }
 
-/// 外观页的第二节：动画帧率。
+/// 外观页的第二节：减弱界面动画。
 struct SettingsAnimationSection: View {
     let store: AppStore
 
     var body: some View {
         Section {
-            Toggle("限制界面动画为 60 帧", isOn: settingsBinding(store, \.limitAnimationFrameRate))
+            Toggle("减弱界面动画", isOn: settingsBinding(store, \.limitAnimationFrameRate))
         } header: {
             AppSectionHeader(title: "动画")
+        } footer: {
+            Text("开启后会关闭页面切换与状态过渡动画。")
+                .font(Theme.metadata)
         }
     }
 }
@@ -289,9 +290,7 @@ struct TokenSliderRow: View {
     }
 
     private func label(for value: Int) -> String {
-        if value == 0 {
-            "跟随模型"
-        } else if value >= 1_000_000, value.isMultiple(of: 1_000_000) {
+        if value >= 1_000_000, value.isMultiple(of: 1_000_000) {
             "\(value / 1_000_000)M"
         } else if value.isMultiple(of: 1_024) {
             "\(value / 1_024)K"

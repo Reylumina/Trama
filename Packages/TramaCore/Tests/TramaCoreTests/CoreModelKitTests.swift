@@ -66,4 +66,19 @@ struct CoreModelKitTests {
         }
         #expect(counter.withLock { $0 } == 2_000)
     }
+
+    @Test func tokenUsageLedgerHandlesDuplicateDayKey() {
+        let ledger = TokenUsageLedger(
+            daily: [
+                TokenUsageDayBucket(dayKey: "2026-12-27", promptTokens: 10, completionTokens: 5, cachedTokens: 0, requestCount: 1),
+                TokenUsageDayBucket(dayKey: "2026-12-27", promptTokens: 20, completionTokens: 10, cachedTokens: 2, requestCount: 2),
+            ]
+        )
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        let ref = formatter.date(from: "2026-12-27") ?? Date()
+        let days = ledger.recentDays(1, referenceDate: ref)
+        #expect(days.count == 1)
+        #expect(days[0].promptTokens == 20)
+    }
 }

@@ -158,7 +158,7 @@ struct WriterPane: View {
                 composer.text = text
             }
             .sensoryFeedback(.impact(weight: .light), trigger: controller.isGenerating) { _, _ in store.settings.hapticsEnabled }
-            .sensoryFeedback(.success, trigger: session.payload.bodyAppendReceipts.count) { _, _ in store.settings.hapticsEnabled }
+            .sensoryFeedback(.success, trigger: session.bodyAppendReceipts.count) { _, _ in store.settings.hapticsEnabled }
             .toolbar { writerToolbar }
             .pageBackground()
             .alert(
@@ -202,6 +202,12 @@ struct WriterPane: View {
                 }
                 if undoState?.manager !== manager {
                     undoState = WriterUndoState(manager: manager)
+                }
+            }
+            .onChange(of: store.sessionRegistry.activeProjectID) { _, newID in
+                if newID != session.project.id {
+                    discardUndoActions()
+                    controller.stop()
                 }
             }
             .onAppear(perform: handleAppear)

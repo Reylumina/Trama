@@ -1,36 +1,27 @@
 // 写作台模型与生成快捷浮层：切换已配置服务商、模型、思考档位与温度。
 
+import CoreLLMKit
 import CoreModelKit
 import Foundation
 import SwiftUI
-import CoreLLMKit
 
 struct WriterModelQuickSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
-    @State private var metadataRevision = 0
-    @State private var fetchGeneration = 0
-    @State private var models: [String] = []
-    @State private var isFetchingModels = false
-    @State private var showingModelPicker = false
-    @State private var errorMessage: String?
-
+    @State private var viewModel = WriterModelSheetViewModel()
     @ScaledMetric(relativeTo: .body) private var hitTarget: CGFloat = Theme.Layout.hitTarget
 
     private var configuredProviders: [ProviderSetting] {
-        store.settings.providers.filter { store.credentials.isProviderConfigured($0) }
+        viewModel.configuredProviders(in: store)
     }
 
     private var activeProvider: ProviderSetting? {
-        if let provider = store.settings.activeProvider,
-           store.credentials.isProviderConfigured(provider) {
-            return provider
-        }
-        return configuredProviders.first
+        viewModel.activeProvider(in: store)
     }
 
     var body: some View {
+        @Bindable var viewModel = viewModel
         NavigationStack {
             formContent
                 .settingsFormColumn()
@@ -42,15 +33,18 @@ struct WriterModelQuickSheet: View {
                     }
                 }
                 .task(id: activeProvider?.id) {
-                    await resetAndPrefetch()
+                    await viewModel.resetAndPrefetch(in: store)
                 }
-                .sheet(isPresented: $showingModelPicker) {
+                .onDisappear {
+                    viewModel.cancelTasks()
+                }
+                .sheet(isPresented: $viewModel.showingModelPicker) {
                     modelPickerSheet
                 }
                 .alert("操作失败", isPresented: errorAlertBinding) {
-                    Button("好", role: .cancel) { errorMessage = nil }
+                    Button("好", role: .cancel) { viewModel.errorMessage = nil }
                 } message: {
-                    Text(errorMessage ?? "")
+                    Text(viewModel.errorMessage ?? "")
                 }
                 .presentationDetents([.medium, .large])
         }
@@ -78,8 +72,8 @@ struct WriterModelQuickSheet: View {
 
     private var errorAlertBinding: Binding<Bool> {
         Binding(
-            get: { errorMessage != nil },
-            set: { if !$0 { errorMessage = nil } }
+            get: { viewModel.errorMessage != nil },
+            set: { if !$0 { viewModel.errorMessage = nil } }
         )
     }
 
@@ -101,14 +95,14 @@ struct WriterModelQuickSheet: View {
     }
 
     private func generationSection(for provider: ProviderSetting) -> some View {
-        let capability = thinkingCapability(for: provider)
+        let capability = viewModel.thinkingCapability(for: provider, in: store)
         return Section {
             ModelQuickPickerRow(
                 modelTitle: provider.resolvedModel.isEmpty ? provider.kind.displayName : provider.resolvedModel,
-                isFetching: isFetchingModels,
+                isFetching: viewModel.isFetchingModels,
                 hitTarget: hitTarget
             ) {
-                fetchModels(for: provider)
+                viewModel.fetchModels(for: provider, in: store)
             }
 
             ThinkingLevelControl(
@@ -131,26 +125,22 @@ struct WriterModelQuickSheet: View {
     private var modelPickerSheet: some View {
         let providerID = activeProvider?.id ?? ""
         return ModelPickerSheet(
-            models: models,
+            models: viewModel.models,
             currentModel: activeProvider?.resolvedModel ?? ""
         ) { picked in
-            applyModel(picked, providerID: providerID)
+            viewModel.applyModel(picked, providerID: providerID, in: store)
         }
     }
 
-    private func thinkingCapability(for provider: ProviderSetting) -> ThinkingCapability {
-        _ = metadataRevision
-        return provider.thinkingCapability
-    }
-
     private func thinkingBinding(for providerID: String) -> Binding<ThinkingLevel> {
-        Binding(
+        let cache = store.credentials.environment.thinkingCache
+        return Binding(
             get: {
-                store.settings.providers.first { $0.id == providerID }?.effectiveThinkingLevel ?? .off
+                store.settings.providers.first { $0.id == providerID }?.effectiveThinkingLevel(cache: cache) ?? .off
             },
             set: { level in
                 store.updateProvider(id: providerID) { provider in
-                    provider.thinkingLevel = provider.thinkingCapability.normalize(level)
+                    provider.thinkingLevel = provider.thinkingCapability(cache: cache).normalize(level)
                 }
             }
         )
@@ -168,80 +158,6 @@ struct WriterModelQuickSheet: View {
                 store.settings.providers[index].temperature = value
             }
         )
-    }
-
-    @MainActor
-    private func resetAndPrefetch() async {
-        fetchGeneration &+= 1
-        let generation = fetchGeneration
-        let expectedID = activeProvider?.id
-        models = []
-        isFetchingModels = false
-        await prefetchSpecsIfNeeded(expectedID: expectedID, generation: generation)
-    }
-
-    @MainActor
-    private func prefetchSpecsIfNeeded(expectedID: String?, generation: Int) async {
-        guard let expectedID,
-              let provider = activeProvider,
-              provider.id == expectedID,
-              store.credentials.isProviderConfigured(provider),
-              !store.credentials.environment.thinkingCache.hasCachedSpecs(providerID: provider.id),
-              let client = try? store.makeClient(for: provider) else { return }
-        _ = try? await client.listModels()
-        guard !Task.isCancelled,
-              generation == fetchGeneration,
-              activeProvider?.id == expectedID else { return }
-        metadataRevision += 1
-    }
-
-    @MainActor
-    private func fetchModels(for provider: ProviderSetting) {
-        guard !isFetchingModels else { return }
-        let expectedID = provider.id
-        fetchGeneration &+= 1
-        let gen = fetchGeneration
-        isFetchingModels = true
-        Task { @MainActor in
-            await performFetchModels(provider: provider, expectedID: expectedID, generation: gen)
-        }
-    }
-
-    @MainActor
-    private func performFetchModels(
-        provider: ProviderSetting,
-        expectedID: String,
-        generation: Int
-    ) async {
-        do {
-            let client = try store.makeClient(for: provider)
-            let list = try await client.listModels()
-            guard generation == fetchGeneration,
-                  activeProvider?.id == expectedID else { return }
-            isFetchingModels = false
-            guard !Task.isCancelled else { return }
-            metadataRevision += 1
-            guard !list.isEmpty else {
-                errorMessage = "服务端没有返回任何模型"
-                return
-            }
-            models = list
-            showingModelPicker = true
-        } catch {
-            guard generation == fetchGeneration,
-                  activeProvider?.id == expectedID else { return }
-            isFetchingModels = false
-            guard !Task.isCancelled, !error.isLLMCancellation else { return }
-            errorMessage = "读取模型失败：\(error.localizedDescription)"
-        }
-    }
-
-    @MainActor
-    private func applyModel(_ model: String, providerID: String) {
-        store.updateProvider(id: providerID) { provider in
-            provider.model = model
-            provider.thinkingLevel = provider.effectiveThinkingLevel
-        }
     }
 }
 

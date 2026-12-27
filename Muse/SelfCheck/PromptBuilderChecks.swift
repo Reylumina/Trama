@@ -1,6 +1,6 @@
-import CoreRecallKit
 #if DEBUG
 import CoreModelKit
+import CoreRecallKit
 import Foundation
 
 enum PromptBuilderChecks {

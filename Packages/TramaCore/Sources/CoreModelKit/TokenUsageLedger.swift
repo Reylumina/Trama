@@ -97,7 +97,10 @@ public struct TokenUsageLedger: Codable, Hashable, Sendable {
     public func recentDays(_ days: Int, referenceDate: Date = Date()) -> [TokenUsageDayBucket] {
         guard days > 0 else { return [] }
         let cal = Calendar.current
-        let lookup = Dictionary(uniqueKeysWithValues: daily.map { ($0.dayKey, $0) })
+        let lookup = Dictionary(
+            daily.map { ($0.dayKey, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
         let today = cal.startOfDay(for: referenceDate)
         return (0..<days).reversed().compactMap { offset in
             guard let date = cal.date(byAdding: .day, value: -offset, to: today) else { return nil }

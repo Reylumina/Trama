@@ -7,34 +7,50 @@ import Observation
 import os
 
 /// 同一书稿与续写锚点对应的只读召回索引缓存，供后台装配与工具轮次复用。
-final class RecallIndexCache: @unchecked Sendable {
-    private struct Key: Equatable {
+final class RecallIndexCache: Sendable {
+    private struct Key: Equatable, Sendable {
         let effectiveUTF16Length: Int
-        let contentHash: String
+        let revision: Int?
+        let contentHash: String?
     }
 
-    private struct CacheState: @unchecked Sendable {
+    private struct CacheState: Sendable {
         var key: Key?
         var index: ManuscriptRecallIndex?
     }
 
     private let state = OSAllocatedUnfairLock(initialState: CacheState())
 
-    func index(manuscript: String, continuationAnchor: Int?) -> ManuscriptRecallIndex {
-        let prefix = ManuscriptRecallIndex.causalPrefix(
-            of: manuscript,
-            before: continuationAnchor
-        )
-        let effectiveLength = (prefix as NSString).length
-        let key = Key(
-            effectiveUTF16Length: effectiveLength,
-            contentHash: ContentHash.of(manuscript)
-        )
+    func index(
+        manuscript: String,
+        continuationAnchor: Int?,
+        revision: Int? = nil
+    ) -> ManuscriptRecallIndex {
+        let fullLength = (manuscript as NSString).length
+        let effectiveLength = continuationAnchor.map { max(0, min($0, fullLength)) } ?? fullLength
+        let key: Key
+        if let revision {
+            key = Key(
+                effectiveUTF16Length: effectiveLength,
+                revision: revision,
+                contentHash: nil
+            )
+        } else {
+            key = Key(
+                effectiveUTF16Length: effectiveLength,
+                revision: nil,
+                contentHash: ContentHash.of(manuscript)
+            )
+        }
         if let cached = state.withLock({ cache -> ManuscriptRecallIndex? in
             cache.key == key ? cache.index : nil
         }) {
             return cached
         }
+        let prefix = ManuscriptRecallIndex.causalPrefix(
+            of: manuscript,
+            before: continuationAnchor
+        )
         let built = ManuscriptRecallIndex(causalPrefix: prefix)
         return state.withLock { cache in
             if cache.key == key, let existing = cache.index {
@@ -59,7 +75,16 @@ final class RecallIndexCache: @unchecked Sendable {
 @Observable
 final class ProjectSession {
     var project: Project
-    var payload: ProjectPayload
+    /// 当前选中的正文锚点：续写从这里之后开始。nil 表示从正文末尾续写。
+    var continuationAnchor: Int?
+    /// 「插入正文」的凭据栈，用于撤销。
+    var bodyAppendReceipts: [BodyAppendReceipt]
+    /// 续写时发送整篇正文还是仅发送末尾片段。
+    var bodyPromptSendWhole: Bool
+    /// 仅发送末尾正文时截取的码点上限。
+    var bodyPromptTailCodePoints: Int
+    /// 历史对话 ReFold 可逆折叠边界。
+    var reFoldBoundary: ReFoldBoundary
 
     let manuscriptDoc: ManuscriptDocument
     let conversation: ConversationStore
@@ -68,23 +93,26 @@ final class ProjectSession {
     /// 有未落盘的改动时为 true，UI 可以显示「保存中」。
     var isDirty = false
     /// 解密/解码失败时只读打开；所有保存入口直接返回，避免覆盖原文件。
-    var isReadOnly = false
+    var isReadOnly = false {
+        didSet {
+            manuscriptDoc.isReadOnly = isReadOnly
+        }
+    }
 
     let store: FileStore
-    enum SaveKind: Equatable {
-        case bodyOnly
-        case payloadOnly
-        case all
-    }
+    typealias SaveKind = ProjectSessionPersistence.SaveKind
+    private typealias FlushWriteResult = ProjectSessionPersistence.FlushWriteResult
 
     @ObservationIgnored let payloadSaveChannel = DebouncedSaveChannel<SaveKind>(debounceInterval: .seconds(2))
     var isPayloadSaveInFlight: Bool { payloadSaveChannel.isInFlight }
     @ObservationIgnored var savesQuiesced = false
     @ObservationIgnored var nextSaveKind: SaveKind = .all
+    @ObservationIgnored private var lastFlushFailed = false
     @ObservationIgnored var onSaveError: ((String) -> Void)?
 
     // MARK: - 便捷只读/转发入口（单一真相源在组合对象内）
 
+    var chapters: [Chapter] { manuscriptDoc.chapters }
     var manuscriptRevision: Int { manuscriptDoc.manuscriptRevision }
     var manuscriptCharacterCount: Int { manuscriptDoc.manuscriptCharacterCount }
     var bodyLoaded: Bool { manuscriptDoc.bodyLoaded }
@@ -97,7 +125,7 @@ final class ProjectSession {
     var editorWindowStart: Int { manuscriptDoc.editorWindowStart }
     var editorText: String { manuscriptDoc.editorText }
     var editorLength: Int { manuscriptDoc.editorLength }
-    var canReadByPage: Bool { manuscriptDoc.canReadByPage }
+    var canReadByPage: Bool { !isPayloadSaveInFlight && manuscriptDoc.canReadByPage }
     var manuscript: String { manuscriptDoc.manuscript }
     var manuscriptLength: Int { manuscriptDoc.manuscriptLength }
     var manuscriptUTF16Length: Int { manuscriptDoc.manuscriptUTF16Length }
@@ -140,17 +168,24 @@ final class ProjectSession {
         }
 
         self.project = initialProject
-        self.payload = initialPayload
+        self.continuationAnchor = initialPayload.continuationAnchor
+        self.bodyAppendReceipts = initialPayload.bodyAppendReceipts
+        self.bodyPromptSendWhole = initialPayload.bodyPromptSendWhole
+        self.bodyPromptTailCodePoints = initialPayload.bodyPromptTailCodePoints
+        self.reFoldBoundary = initialPayload.reFoldBoundary
         self.store = store
         self.isReadOnly = readOnly
 
         self.manuscriptDoc = ManuscriptDocument(
             projectID: project.id,
+            projectTitle: initialProject.title,
             store: store,
             initialManuscript: initialPayload.manuscript,
+            initialChapters: initialPayload.chapters,
             projectBodyCharacterCount: initialProject.bodyCharacterCount,
             projectBodyUTF16Length: initialProject.bodyUTF16Length,
-            meta: meta
+            meta: meta,
+            isReadOnly: readOnly
         )
         self.conversation = ConversationStore(
             messages: initialPayload.messages,
@@ -163,20 +198,13 @@ final class ProjectSession {
 
         wireComposedCollaborators()
 
-        if initialPayload.chapters.isEmpty, !initialPayload.manuscript.isEmpty {
+        if manuscriptDoc.chapters.isEmpty, !initialPayload.manuscript.isEmpty {
             manuscriptDoc.scanChaptersIfNeeded(initialPayload.manuscript)
         }
     }
 
     private func wireComposedCollaborators() {
-        manuscriptDoc.readProjectTitle = { [weak self] in self?.project.title ?? "" }
-        manuscriptDoc.isReadOnly = { [weak self] in self?.isReadOnly ?? true }
-        manuscriptDoc.isPayloadSaveInFlight = { [weak self] in self?.isPayloadSaveInFlight ?? false }
-        manuscriptDoc.readManuscriptBuffer = { [weak self] in self?.payload.manuscript ?? "" }
-        manuscriptDoc.writeManuscriptBuffer = { [weak self] text in self?.payload.manuscript = text }
-        manuscriptDoc.readChapters = { [weak self] in self?.payload.chapters ?? [] }
-        manuscriptDoc.writeChapters = { [weak self] chapters in self?.payload.chapters = chapters }
-        manuscriptDoc.onScheduleBodySave = { [weak self] in self?.scheduleBodySave() }
+        manuscriptDoc.onRequestBodySave = { [weak self] in self?.scheduleBodySave() }
         manuscriptDoc.onDidMutateContent = { [weak self] in self?.recallIndexCache.invalidate() }
         manuscriptDoc.onAdjustOffsets = { [weak self] oldText, newText, baseOffset, editedRange, replacementLength in
             self?.adjustOffsetsForManuscriptEdit(
@@ -205,6 +233,23 @@ final class ProjectSession {
         )
     }
 
+    /// 从组合对象装配 `ProjectPayload` 传输对象，不触发正文延迟解密。
+    func makePayloadSnapshot() -> ProjectPayload {
+        ProjectPayload(
+            manuscript: manuscriptDoc.loadedManuscript,
+            chapters: manuscriptDoc.chapters,
+            messages: conversation.messages,
+            continuationAnchor: continuationAnchor,
+            bodyPromptSendWhole: bodyPromptSendWhole,
+            bodyPromptTailCodePoints: bodyPromptTailCodePoints,
+            reFoldBoundary: reFoldBoundary,
+            composerDraft: conversation.composerDraft,
+            bodyAppendReceipts: bodyAppendReceipts,
+            generatingMessageID: conversation.generatingMessageID,
+            interruptedMessageIDs: conversation.interruptedMessageIDs.isEmpty ? nil : conversation.interruptedMessageIDs
+        )
+    }
+
     // MARK: - 落盘
 
     func scheduleSave() {
@@ -214,9 +259,9 @@ final class ProjectSession {
     }
 
     func invalidateReFoldBoundary(fromTurnIndex turnIndex: Int) {
-        let before = payload.reFoldBoundary
-        payload.reFoldBoundary.invalidate(fromTurnIndex: turnIndex)
-        if payload.reFoldBoundary != before {
+        let before = reFoldBoundary
+        reFoldBoundary.invalidate(fromTurnIndex: turnIndex)
+        if reFoldBoundary != before {
             scheduleSave()
         }
     }
@@ -252,12 +297,31 @@ final class ProjectSession {
 
     func saveNowAndWait() async {
         guard !isReadOnly, !savesQuiesced else { return }
+        lastFlushFailed = false
         nextSaveKind = .all
         flushSave()
-        for _ in 0..<3 {
+        while payloadSaveChannel.isInFlight || payloadSaveChannel.queued != nil {
             await payloadSaveChannel.waitForCompletion()
-            if !payloadSaveChannel.isInFlight { break }
+            if lastFlushFailed { break }
+            if !payloadSaveChannel.isInFlight, payloadSaveChannel.queued != nil {
+                nextSaveKind = .all
+                flushSave()
+            }
         }
+    }
+
+    /// 取消未执行的保存并推进写入令牌，阻止在途写盘覆盖回收站或删除操作。
+    func invalidatePendingSaves() {
+        savesQuiesced = true
+        payloadSaveChannel.invalidateAndReset()
+        manuscriptDoc.isSaveInFlight = false
+        isDirty = false
+        ProjectPersistenceRuntime.advanceWriteToken(for: project.id)
+    }
+
+    /// 取消与当前会话关联的流式生成。
+    func cancelBackgroundWork() {
+        streaming.stop()
     }
 
     func quiesceSaves() async {
@@ -284,48 +348,8 @@ final class ProjectSession {
     }
 
     private static func merge(_ lhs: SaveKind?, _ rhs: SaveKind) -> SaveKind {
-        guard let lhs, lhs != rhs else { return lhs ?? rhs }
-        return .all
-    }
-
-    private nonisolated static func changedPageIndex(
-        previous: String?,
-        current: String,
-        pageStartOffsets: [Int],
-        pageCount: Int
-    ) -> Int {
-        guard let previous else { return 0 }
-        let old = previous as NSString
-        let new = current as NSString
-        let shared = min(old.length, new.length)
-        var index = 0
-        while index < shared, old.character(at: index) == new.character(at: index) {
-            index += 1
-        }
-        if index < shared {
-            index = UTF16Boundary.alignBackward(index, in: new)
-        }
-        return pageIndex(
-            forUTF16Offset: index,
-            pageStartOffsets: pageStartOffsets,
-            pageCount: pageCount
-        )
-    }
-
-    private nonisolated static func pageIndex(
-        forUTF16Offset offset: Int,
-        pageStartOffsets: [Int],
-        pageCount: Int
-    ) -> Int {
-        guard pageCount > 0, pageStartOffsets.count == pageCount else {
-            return max(0, offset / max(1, FileStore.bodyPageSize))
-        }
-        return FileStore.BodyMeta.pageIndex(
-            forUTF16Offset: offset,
-            pageStartOffsets: pageStartOffsets,
-            pageCount: pageCount,
-            pageSize: FileStore.bodyPageSize
-        )
+        guard let lhs else { return rhs }
+        return ProjectSessionPersistence.merge(lhs, rhs)
     }
 
     private func flushSave(bypassQuiesce: Bool = false) {
@@ -340,6 +364,7 @@ final class ProjectSession {
             return
         }
         let generation = payloadSaveChannel.beginInFlight()
+        manuscriptDoc.isSaveInFlight = true
 
         let bodySave = manuscriptDoc.beginSaveSnapshot(payloadOnly: kind == .payloadOnly)
         let hadSnapshotsDirty = conversation.snapshotsDirty
@@ -351,203 +376,52 @@ final class ProjectSession {
         project.updatedAt = Date()
         project.revision += 1
         let baseProjectSnapshot = project
-        var payloadSnapshot = payload
-        conversation.apply(to: &payloadSnapshot)
+        let payloadSnapshot = makePayloadSnapshot()
         let store = self.store
-        Task.detached(priority: .utility) { [weak self] in
-            let writeResult = Self.performDiskWrite(
-                store: store,
-                kind: kind,
-                baseProject: baseProjectSnapshot,
-                payloadSnapshot: payloadSnapshot,
-                snapshotsToSave: snapshotsToSave,
-                windowSnapshot: bodySave.window,
-                bodySnapshot: bodySave.body,
-                previousManuscript: bodySave.previousManuscript,
-                previousPageStartOffsets: bodySave.previousPageStartOffsets,
-                previousPageCount: bodySave.previousPageCount,
-                hasPersistedBodyPages: bodySave.hasPersistedBodyPages
-            )
-            guard let self else { return }
-            await MainActor.run {
-                self.finishFlushSave(
-                    writeResult: writeResult,
-                    bodySnapshot: bodySave.body,
-                    hadBodyDirty: bodySave.hadBodyDirty,
-                    hadSnapshotsDirty: hadSnapshotsDirty,
-                    generation: generation
-                )
-            }
-        }
-    }
+        let projectID = baseProjectSnapshot.id
+        let writeToken = ProjectPersistenceRuntime.currentWriteToken(for: projectID)
 
-    private struct FlushWriteResult {
-        var computedBodyChars: Int?
-        var computedBodyUTF16: Int?
-        var savedBody: Bool
-        var savedMeta: FileStore.BodyMeta?
-        var firstError: Error?
-
-        mutating func record(_ error: Error) {
-            if firstError == nil { firstError = error }
-        }
-    }
-
-    private struct BodyWriteOutcome {
-        var saved = false
-        var meta: FileStore.BodyMeta?
-        var error: Error?
-    }
-
-    private nonisolated static func performDiskWrite(
-        store: FileStore,
-        kind: SaveKind,
-        baseProject: Project,
-        payloadSnapshot: ProjectPayload,
-        snapshotsToSave: [RequestSnapshot]?,
-        windowSnapshot: WindowedEditorState?,
-        bodySnapshot: String?,
-        previousManuscript: String?,
-        previousPageStartOffsets: [Int],
-        previousPageCount: Int,
-        hasPersistedBodyPages: Bool
-    ) -> FlushWriteResult {
-        var projectSnapshot = baseProject
-        var result = FlushWriteResult(savedBody: false)
-        if kind != .payloadOnly {
-            applyBodyCounts(
-                windowSnapshot: windowSnapshot,
-                bodySnapshot: bodySnapshot,
-                project: &projectSnapshot,
-                result: &result
-            )
-        }
-        do {
-            try store.saveProject(projectSnapshot)
-        } catch {
-            result.record(error)
-        }
-        if let snapshotsToSave {
+        Task(priority: .utility) { [weak self] in
+            let writeResult: FlushWriteResult
             do {
-                try store.saveRequestSnapshots(snapshotsToSave, projectID: projectSnapshot.id)
-            } catch {
-                result.record(error)
-            }
-        }
-        let bodyWrite = writeBody(
-            store: store,
-            projectID: projectSnapshot.id,
-            chapters: payloadSnapshot.chapters,
-            windowSnapshot: windowSnapshot,
-            bodySnapshot: bodySnapshot,
-            previousManuscript: previousManuscript,
-            previousPageStartOffsets: previousPageStartOffsets,
-            previousPageCount: previousPageCount
-        )
-        result.savedBody = bodyWrite.saved
-        result.savedMeta = bodyWrite.meta
-        if let error = bodyWrite.error {
-            result.record(error)
-        }
-        if kind == .all || kind == .payloadOnly {
-            writePayload(
-                store: store,
-                payloadSnapshot: payloadSnapshot,
-                projectID: projectSnapshot.id,
-                hasPersistedBodyPages: hasPersistedBodyPages,
-                savedBody: result.savedBody,
-                result: &result
-            )
-        }
-        return result
-    }
-
-    private nonisolated static func applyBodyCounts(
-        windowSnapshot: WindowedEditorState?,
-        bodySnapshot: String?,
-        project: inout Project,
-        result: inout FlushWriteResult
-    ) {
-        let counts: (chars: Int, utf16: Int)
-        if let windowSnapshot {
-            counts = (
-                windowSnapshot.prefixCharacterCount + windowSnapshot.text.count,
-                windowSnapshot.totalLength
-            )
-        } else if let bodySnapshot {
-            counts = (bodySnapshot.count, (bodySnapshot as NSString).length)
-        } else {
-            return
-        }
-        result.computedBodyChars = counts.chars
-        result.computedBodyUTF16 = counts.utf16
-        project.bodyCharacterCount = counts.chars
-        project.bodyUTF16Length = counts.utf16
-    }
-
-    private nonisolated static func writeBody(
-        store: FileStore,
-        projectID: String,
-        chapters: [Chapter],
-        windowSnapshot: WindowedEditorState?,
-        bodySnapshot: String?,
-        previousManuscript: String?,
-        previousPageStartOffsets: [Int],
-        previousPageCount: Int
-    ) -> BodyWriteOutcome {
-        var outcome = BodyWriteOutcome()
-        do {
-            if let windowSnapshot {
-                outcome.meta = try store.saveBodyWindow(
-                    windowSnapshot.text,
-                    startPage: windowSnapshot.startPage,
-                    windowStart: windowSnapshot.start,
-                    prefixCharacterCount: windowSnapshot.prefixCharacterCount,
-                    chapters: chapters,
-                    projectID: projectID
-                )
-            } else if let bodySnapshot {
-                outcome.meta = try store.saveBody(
-                    bodySnapshot,
-                    chapters: chapters,
-                    projectID: projectID,
-                    changedFromPage: changedPageIndex(
-                        previous: previousManuscript,
-                        current: bodySnapshot,
-                        pageStartOffsets: previousPageStartOffsets,
-                        pageCount: previousPageCount
+                writeResult = try await ProjectPersistenceRuntime.runtime(for: projectID).performIO {
+                    guard ProjectPersistenceRuntime.isCurrentWriteToken(writeToken, for: projectID) else {
+                        return FlushWriteResult(savedBody: false, skipped: true)
+                    }
+                    return ProjectSessionPersistence.performDiskWrite(
+                        store: store,
+                        kind: kind,
+                        baseProject: baseProjectSnapshot,
+                        chapters: payloadSnapshot.chapters,
+                        payloadSnapshot: payloadSnapshot,
+                        stripManuscript: { if !$0.manuscript.isEmpty { $0.manuscript = "" } },
+                        snapshotsToSave: snapshotsToSave,
+                        windowSnapshot: bodySave.window,
+                        bodySnapshot: bodySave.body,
+                        previousManuscript: bodySave.previousManuscript,
+                        previousPageStartOffsets: bodySave.previousPageStartOffsets,
+                        previousPageCount: bodySave.previousPageCount,
+                        hasPersistedBodyPages: bodySave.hasPersistedBodyPages
                     )
-                )
-            } else {
-                return outcome
+                }
+            } catch {
+                var failed = FlushWriteResult(savedBody: false)
+                failed.record(error)
+                writeResult = failed
             }
-            outcome.saved = true
-        } catch {
-            outcome.error = error
-        }
-        return outcome
-    }
-
-    private nonisolated static func writePayload(
-        store: FileStore,
-        payloadSnapshot: ProjectPayload,
-        projectID: String,
-        hasPersistedBodyPages: Bool,
-        savedBody: Bool,
-        result: inout FlushWriteResult
-    ) {
-        var payloadForDisk = payloadSnapshot
-        if (savedBody || hasPersistedBodyPages), !payloadForDisk.manuscript.isEmpty {
-            payloadForDisk.manuscript = ""
-        }
-        do {
-            try store.savePayload(payloadForDisk, projectID: projectID)
-        } catch {
-            result.record(error)
+            self?.finishFlushSave(
+                kind: kind,
+                writeResult: writeResult,
+                bodySnapshot: bodySave.body,
+                hadBodyDirty: bodySave.hadBodyDirty,
+                hadSnapshotsDirty: hadSnapshotsDirty,
+                generation: generation
+            )
         }
     }
 
     private func finishFlushSave(
+        kind: SaveKind,
         writeResult: FlushWriteResult,
         bodySnapshot: String?,
         hadBodyDirty: Bool,
@@ -555,6 +429,11 @@ final class ProjectSession {
         generation: Int
     ) {
         guard payloadSaveChannel.generation == generation else { return }
+        manuscriptDoc.isSaveInFlight = false
+        if writeResult.skipped {
+            payloadSaveChannel.endInFlight()
+            return
+        }
         if let chars = writeResult.computedBodyChars, let utf16 = writeResult.computedBodyUTF16 {
             project.bodyCharacterCount = chars
             project.bodyUTF16Length = utf16
@@ -566,11 +445,15 @@ final class ProjectSession {
             failed: writeResult.firstError != nil,
             hadBodyDirty: hadBodyDirty
         )
+        lastFlushFailed = writeResult.firstError != nil
         payloadSaveChannel.endInFlight()
         if let firstError = writeResult.firstError {
             if hadSnapshotsDirty { conversation.snapshotsDirty = true }
+            nextSaveKind = Self.merge(nextSaveKind, kind)
+            if let queued = payloadSaveChannel.takeQueued() {
+                nextSaveKind = Self.merge(nextSaveKind, queued)
+            }
             isDirty = true
-            payloadSaveChannel.clearQueued()
             onSaveError?("保存失败：\(firstError.localizedDescription)")
             return
         }
@@ -581,7 +464,7 @@ final class ProjectSession {
             nextSaveKind = Self.merge(nextSaveKind, queued)
             flushSave()
         } else {
-            isDirty = false
+            isDirty = payloadSaveChannel.hasPendingTask || manuscriptDoc.bodyDirty
         }
     }
 
