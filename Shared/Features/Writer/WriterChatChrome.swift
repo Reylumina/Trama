@@ -79,11 +79,9 @@ struct WriterSelectionBar: View {
 ///
 /// 单独成一个零尺寸视图挂在滚动区背景里：`displayTick` 每次合帧才变一次，
 /// 读它的小视图只让这一层重算，不会把整列气泡和正文栏一起拉进高频更新。
-///
-/// 滚动操作推迟至下一事件循环执行，等待文本追加完成排版后计算准确的滚动目标。
 struct WriterStreamingFollower: View {
     let controller: WriterController
-    let proxy: ScrollViewProxy
+    @Binding var scrollPosition: ScrollPosition
     let isAtBottom: Bool
 
     @State private var pendingScroll: Task<Void, Never>?
@@ -97,7 +95,7 @@ struct WriterStreamingFollower: View {
                     defer { pendingScroll = nil }
                     await Task.yield()
                     guard !Task.isCancelled else { return }
-                    proxy.scrollTo(WriterChatLayout.bottomAnchor, anchor: .bottom)
+                    scrollPosition.scrollTo(edge: .bottom)
                 }
             }
             .onDisappear {

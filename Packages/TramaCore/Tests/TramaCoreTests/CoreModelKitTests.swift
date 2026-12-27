@@ -31,12 +31,6 @@ struct CoreModelKitTests {
         #expect(parsed?["name"]?.stringValue == "muse")
     }
 
-    @Test func appToastSupportsStringLiteralAndInterpolation() {
-        let count = 3
-        let toast: AppToast = "已删除 \(count) 条记录"
-        #expect(toast.message == "已删除 3 条记录")
-    }
-
     @Test func tokenUsageLedgerAggregatesAndClampsCachedTokens() {
         var ledger = TokenUsageLedger()
         ledger.record(

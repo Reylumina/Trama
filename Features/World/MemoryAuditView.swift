@@ -146,8 +146,9 @@ struct MemoryAuditView: View {
                     message: "暂无待处理项。"
                 )
             } else {
+                let depthByNodeID = session.narrative.state?.storyGraph.nodeDepthByID() ?? [:]
                 ForEach(visible) { finding in
-                    findingCard(finding)
+                    findingCard(finding, depthByNodeID: depthByNodeID)
                 }
             }
         } header: {
@@ -155,10 +156,16 @@ struct MemoryAuditView: View {
         }
     }
 
-    private func findingCard(_ finding: MemoryFinding) -> some View {
+    private func findingCard(_ finding: MemoryFinding, depthByNodeID: [String: Int]) -> some View {
         let workspace = session.narrative.state
         let canSync = finding.action == .syncLatestFact
-            && workspace.map { WorldViewSupport.canSyncLatestFact(for: finding, workspace: $0) } == true
+            && workspace.map {
+                WorldViewSupport.canSyncLatestFact(
+                    for: finding,
+                    workspace: $0,
+                    depthByNodeID: depthByNodeID
+                )
+            } == true
         let canCleanBloat = finding.action == .compactEntityPage
             && liveState.map { WorldViewSupport.isAutoSafeCleanable(finding, in: $0) } == true
         let canMarkReady = finding.action == .promoteThreadReady
@@ -227,18 +234,20 @@ struct MemoryAuditView: View {
     }
 
     private func applyCleanup(findings: [MemoryFinding], toastMessage: String?) {
-        do {
-            let cleaned = try MemoryAuditWorkflow.applyMemoryCleanup(
-                findings: findings,
-                session: session
-            )
-            if let toastMessage {
-                store.feedback.showToast(cleaned > 0 ? toastMessage : "暂无变更")
-            } else {
-                store.feedback.showToast(cleaned > 0 ? "已安全整理 \(cleaned) 项" : "没有可自动整理的内容")
+        Task { @MainActor in
+            do {
+                let cleaned = try await MemoryAuditWorkflow.applyMemoryCleanup(
+                    findings: findings,
+                    session: session
+                )
+                if let toastMessage {
+                    store.feedback.showToast(cleaned > 0 ? toastMessage : "暂无变更")
+                } else {
+                    store.feedback.showToast(cleaned > 0 ? "已安全整理 \(cleaned) 项" : "没有可自动整理的内容")
+                }
+            } catch {
+                errorMessage = error.localizedDescription
             }
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 

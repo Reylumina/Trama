@@ -262,17 +262,35 @@ extension ManuscriptRecallIndex {
 
     func recallScored(
         query: String,
-        minimumScore: Double
+        minimumScore: Double,
+        causalLimit: Int? = nil
     ) -> [RecallScore] {
         guard !paragraphs.isEmpty else { return [] }
+        let eligibleParagraphs: [ParagraphChunk]
+        let docRange: Range<Int>?
+        if let causalLimit {
+            let clamped = max(0, min(causalLimit, effectiveUTF16Length))
+            guard let lastEligible = paragraphs.lastIndex(where: { NSMaxRange($0.utf16Range) <= clamped }) else {
+                return []
+            }
+            eligibleParagraphs = Array(paragraphs[...lastEligible])
+            docRange = 0..<(lastEligible + 1)
+        } else {
+            eligibleParagraphs = paragraphs
+            docRange = nil
+        }
+
         let signals = Self.recallSignals(in: query)
+        let scoringPhrases = signals.scoringPhrases.map { $0.lowercased() }.filter { !$0.isEmpty }
+        let strongPhrases = signals.strongPhrases.map { $0.lowercased() }.filter { !$0.isEmpty }
+        let cooccurrenceTerms = signals.cooccurrenceTerms.map { $0.lowercased() }
         let weightedTerms = ManuscriptTokenizer.weightedQueryTerms(for: query).map { term in
             BM25FEngine.QueryTerm(
                 token: term.token,
                 weight: term.token.count <= 1 ? term.weight * 0.2 : term.weight
             )
         }
-        guard !weightedTerms.isEmpty || !signals.scoringPhrases.isEmpty else { return [] }
+        guard !weightedTerms.isEmpty || !scoringPhrases.isEmpty else { return [] }
 
         var combined: [Int: Double] = [:]
         var bm25Scores: [Int: Double] = [:]
@@ -282,32 +300,22 @@ extension ManuscriptRecallIndex {
                 queryTerms: weightedTerms,
                 k1: 1.5,
                 minScore: minimumScore,
-                limit: paragraphs.count
+                limit: eligibleParagraphs.count,
+                documentIndexRange: docRange
             )
             for hit in hits {
                 bm25Scores[hit.id, default: 0] += hit.score
             }
         }
 
-        for paragraph in paragraphs {
-            let chapter = chapterByNumber[paragraph.chapterNumber]
-            let bodyHaystack = paragraph.text.lowercased()
-            let titleHaystack = (
-                (chapter?.title ?? "")
-                    + "\n"
-                    + (chapter?.displayTitle ?? "")
-            ).lowercased()
+        for paragraph in eligibleParagraphs {
+            let bodyHaystack = lowercasedBodyByParagraph[paragraph.paragraphNumber] ?? paragraph.text.lowercased()
+            let titleHaystack = lowercasedTitleByChapter[paragraph.chapterNumber] ?? ""
 
-            let bodyPhraseMatched = signals.scoringPhrases.contains {
-                !$0.isEmpty && bodyHaystack.contains($0.lowercased())
-            }
-            let titlePhraseMatched = signals.scoringPhrases.contains {
-                !$0.isEmpty && titleHaystack.contains($0.lowercased())
-            }
+            let bodyPhraseMatched = scoringPhrases.contains { bodyHaystack.contains($0) }
+            let titlePhraseMatched = scoringPhrases.contains { titleHaystack.contains($0) }
             var hasStrongSignal = false
-            for phrase in signals.strongPhrases {
-                let needle = phrase.lowercased()
-                guard !needle.isEmpty else { continue }
+            for needle in strongPhrases {
                 if bodyHaystack.contains(needle) || titleHaystack.contains(needle) {
                     hasStrongSignal = true
                     break
@@ -315,13 +323,9 @@ extension ManuscriptRecallIndex {
             }
             var bodyCooccurrence = false
             var titleCooccurrence = false
-            if signals.cooccurrenceTerms.count >= 2 {
-                bodyCooccurrence = signals.cooccurrenceTerms.allSatisfy {
-                    bodyHaystack.contains($0.lowercased())
-                }
-                titleCooccurrence = signals.cooccurrenceTerms.allSatisfy {
-                    titleHaystack.contains($0.lowercased())
-                }
+            if cooccurrenceTerms.count >= 2 {
+                bodyCooccurrence = cooccurrenceTerms.allSatisfy { bodyHaystack.contains($0) }
+                titleCooccurrence = cooccurrenceTerms.allSatisfy { titleHaystack.contains($0) }
                 if bodyCooccurrence || titleCooccurrence {
                     hasStrongSignal = true
                 }

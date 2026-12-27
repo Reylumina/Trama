@@ -426,17 +426,17 @@ extension SelfCheck {
             )
             session.narrative.noteUpdated(ws)
 
-            let prunedCount = session.autoPruneMessagesBefore(
+            let prunedCount = session.conversation.autoPruneMessagesBefore(
                 messageID: "m_new",
                 bridgeSummary: "[次日清晨] 旧场冲突已收尾。"
             )
             try expect(
                 prunedCount == 2
-                    && session.payload.messages[0].prunedSummary == "保留作者手写摘要"
-                    && session.payload.messages[1].contextMode == .excluded
-                    && session.payload.messages[2].contextMode == .summaryOnly
-                    && session.payload.messages[2].prunedSummary == "[次日清晨] 旧场冲突已收尾。"
-                    && session.payload.messages[3].contextMode == .normal
+                    && session.conversation.messages[0].prunedSummary == "保留作者手写摘要"
+                    && session.conversation.messages[1].contextMode == .excluded
+                    && session.conversation.messages[2].contextMode == .summaryOnly
+                    && session.conversation.messages[2].prunedSummary == "[次日清晨] 旧场冲突已收尾。"
+                    && session.conversation.messages[3].contextMode == .normal
                     && (session.narrative.state?.reFoldBoundary.boundaryTurnIndex ?? -1) <= 1,
                 "自动收起前场气泡应保留手工摘要与新场消息，并同步收敛 ReFoldBoundary"
             )

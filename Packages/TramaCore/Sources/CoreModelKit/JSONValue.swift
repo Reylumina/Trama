@@ -121,12 +121,3 @@ public enum JSONValue: Codable, Hashable, Sendable {
         objectValue?[key]
     }
 }
-
-/// 线格式请求体的统一编码入口：固定键序并保留斜杠，保证服务端 KV Cache 前缀稳定。
-public enum LLMWireJSON {
-    public static func encode<T: Encodable>(_ value: T) -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return (try? encoder.encode(value)) ?? Data()
-    }
-}

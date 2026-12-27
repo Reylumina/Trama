@@ -176,38 +176,43 @@ extension MuseRecallTools {
         delivered: Set<Int>,
         characterBudget: Int
     ) -> (lower: Int, upper: Int) {
+        func estimatedLength(of number: Int) -> Int {
+            if delivered.contains(number) {
+                return 24
+            }
+            guard let chunk = index.paragraph(number) else { return 0 }
+            // "[P<n>] " + 正文 + 段落分隔 "\n\n" + 可能的章标题预留
+            return chunk.text.count + 16
+        }
+
         var includedLower = target
         var includedUpper = target
+        var usedBudget = estimatedLength(of: target)
+        var lastLowerChapter = index.paragraph(target)?.chapterNumber
+        var lastUpperChapter = lastLowerChapter
         var offset = 1
+
         while includedLower > requestedLower || includedUpper < requestedUpper {
             var expanded = false
-            if target - offset >= requestedLower {
-                let candidateLower = target - offset
-                let probe = renderCandidateBody(
-                    lower: candidateLower,
-                    upper: includedUpper,
-                    index: index,
-                    delivered: delivered,
-                    includeChapterHeaders: true,
-                    characterBudget: characterBudget
-                )
-                if probe.included.count == includedUpper - candidateLower + 1 {
+            let candidateLower = target - offset
+            if candidateLower >= requestedLower, let chunk = index.paragraph(candidateLower) {
+                let headerCost = (chunk.chapterNumber != lastLowerChapter) ? 24 : 0
+                let cost = estimatedLength(of: candidateLower) + headerCost
+                if usedBudget + cost <= characterBudget {
                     includedLower = candidateLower
+                    usedBudget += cost
+                    lastLowerChapter = chunk.chapterNumber
                     expanded = true
                 }
             }
-            if target + offset <= requestedUpper {
-                let candidateUpper = target + offset
-                let probe = renderCandidateBody(
-                    lower: includedLower,
-                    upper: candidateUpper,
-                    index: index,
-                    delivered: delivered,
-                    includeChapterHeaders: true,
-                    characterBudget: characterBudget
-                )
-                if probe.included.count == candidateUpper - includedLower + 1 {
+            let candidateUpper = target + offset
+            if candidateUpper <= requestedUpper, let chunk = index.paragraph(candidateUpper) {
+                let headerCost = (chunk.chapterNumber != lastUpperChapter) ? 24 : 0
+                let cost = estimatedLength(of: candidateUpper) + headerCost
+                if usedBudget + cost <= characterBudget {
                     includedUpper = candidateUpper
+                    usedBudget += cost
+                    lastUpperChapter = chunk.chapterNumber
                     expanded = true
                 }
             }

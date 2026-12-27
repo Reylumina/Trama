@@ -130,10 +130,9 @@ public struct PromptBudget: Equatable, Sendable {
     public static func make(
         inputBudgetTokens: Int,
         reservedOutputTokens: Int,
-        model: String,
-        contextWindowOverride: Int? = nil
+        contextWindow: Int? = nil
     ) throws -> PromptBudget {
-        let rawWindow = contextWindowOverride ?? ModelContextCatalog.contextWindow(for: model)
+        let rawWindow = contextWindow ?? 128_000
         let window = rawWindow > 0 ? min(max(rawWindow, 1024), 1_000_000) : 0
         var outputBudget = min(max(reservedOutputTokens, 1024), 100_000)
         let inputBudget: Int

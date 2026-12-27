@@ -2,9 +2,13 @@
 //
 // 提示词组装基于不可变快照在后台执行，避免长篇正文与历史记录处理阻塞主线程。
 
+import CoreTextKit
 import CoreContextKit
+import CoreTextKit
 import CoreModelKit
+import CoreTextKit
 import Foundation
+import CoreTextKit
 import CoreNarrativeKit
 
 /// 一次写作请求的动作。
@@ -179,7 +183,7 @@ enum WriterPromptBuilder {
         var finalMessages = orchestrated.messages
         var hasContinuationTailTuple = false
         if let fragment = continuationFragment, !fragment.isEmpty {
-            finalMessages.append(.assistant(PromptComposer.codePointTail(fragment, limit: 2_000)))
+            finalMessages.append(.assistant(UTF16Boundary.codePointTail(fragment, limit: 2_000)))
             finalMessages.append(.user(PromptLibrary.continueLastFragmentInstruction))
             hasContinuationTailTuple = true
         }

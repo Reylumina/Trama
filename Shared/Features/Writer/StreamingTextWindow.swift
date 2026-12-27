@@ -13,30 +13,44 @@ struct StreamingTextWindow {
         self.trimStep = max(1, trimStep)
     }
 
-    /// 返回要渲染的文本，以及是否发生了窗口重置（调用方需要整段替换）。
-    mutating func rendered(
+    /// 返回要渲染的切片（零整窗 String 拷贝），以及是否发生了窗口重置与是否需要前置省略号。
+    mutating func renderedSlice(
         _ fullText: String,
         characterCount: Int? = nil
-    ) -> (text: String, reset: Bool) {
+    ) -> (slice: Substring, prefixed: Bool, reset: Bool) {
         let count = characterCount ?? fullText.count
         if count <= maxCharacters {
             let reset = baseOffset != 0
             baseOffset = 0
-            return (fullText, reset)
+            return (fullText[...], false, reset)
         }
         // 文本被替换成更短内容时，旧 baseOffset 可能已经越过新结尾。
         if count <= baseOffset {
             baseOffset = alignedOffset(in: fullText, target: count - maxCharacters)
-            return ("…\n" + String(fullText.dropFirst(baseOffset)), true)
+            let start = fullText.index(fullText.startIndex, offsetBy: baseOffset)
+            return (fullText[start...], true, true)
         }
 
         if baseOffset == 0 || count - baseOffset > maxCharacters + trimStep {
             baseOffset = alignedOffset(in: fullText, target: count - maxCharacters)
-            return ("…\n" + String(fullText.dropFirst(baseOffset)), true)
+            let start = fullText.index(fullText.startIndex, offsetBy: baseOffset)
+            return (fullText[start...], true, true)
         }
 
-        let suffix = String(fullText.suffix(count - baseOffset))
-        return ("…\n" + suffix, false)
+        let start = fullText.index(fullText.startIndex, offsetBy: baseOffset)
+        return (fullText[start...], true, false)
+    }
+
+    /// 兼容旧调用的 `String` 返回版本。
+    mutating func rendered(
+        _ fullText: String,
+        characterCount: Int? = nil
+    ) -> (text: String, reset: Bool) {
+        let result = renderedSlice(fullText, characterCount: characterCount)
+        if result.prefixed {
+            return ("…\n" + result.slice, result.reset)
+        }
+        return (String(result.slice), result.reset)
     }
 
     private static let maxAlignmentLookahead = 500

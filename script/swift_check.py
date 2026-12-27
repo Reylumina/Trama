@@ -62,6 +62,7 @@ class LayerSymbolRule:
     hard: bool = False
     exclude_source_prefixes: tuple[str, ...] = ()
     explicit_symbols: frozenset[str] = frozenset()
+    allow_symbols: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -85,10 +86,41 @@ class PatternRule:
 
 
 UPPER_UI_PREFIXES = ("Features/", "App/", "Shared/Features/", "../Shared/Features/")
-CORE_PREFIXES = ("Core/", "Shared/Core/", "../Shared/Core/")
+CORE_PREFIXES = (
+    "Core/",
+    "Shared/Core/",
+    "../Shared/Core/",
+    "Packages/TramaCore/Sources/",
+    "../Packages/TramaCore/Sources/",
+)
 SHARED_CORE_PREFIXES = ("Shared/Core/", "../Shared/Core/")
 SHARED_LLM_PREFIXES = ("Shared/Core/LLM/", "../Shared/Core/LLM/")
 DESIGN_PREFIXES = ("Core/Design/", "Shared/Core/Design/", "../Shared/Core/Design/")
+NARRATIVE_LEDGER_PREFIXES = (
+    "Core/Narrative/Ledger/",
+    "Packages/TramaCore/Sources/CoreNarrativeKit/Ledger/",
+    "../Packages/TramaCore/Sources/CoreNarrativeKit/Ledger/",
+)
+NARRATIVE_SYNC_PREFIXES = (
+    "Core/Narrative/Sync/",
+    "Packages/TramaCore/Sources/CoreNarrativeKit/Sync/",
+    "../Packages/TramaCore/Sources/CoreNarrativeKit/Sync/",
+)
+NARRATIVE_CONTEXT_PREFIXES = (
+    "Core/Narrative/Context/",
+    "Packages/TramaCore/Sources/CoreNarrativeKit/Context/",
+    "../Packages/TramaCore/Sources/CoreNarrativeKit/Context/",
+)
+NARRATIVE_TOOLS_PREFIXES = (
+    "Core/Narrative/Tools/",
+    "Packages/TramaCore/Sources/CoreNarrativeKit/Tools/",
+    "../Packages/TramaCore/Sources/CoreNarrativeKit/Tools/",
+)
+NARRATIVE_ALL_PREFIXES = (
+    "Core/Narrative/",
+    "Packages/TramaCore/Sources/CoreNarrativeKit/",
+    "../Packages/TramaCore/Sources/CoreNarrativeKit/",
+)
 
 LAYER_SYMBOL_RULES: tuple[LayerSymbolRule, ...] = (
     # Hard structural boundaries (never ratcheted)
@@ -105,31 +137,31 @@ LAYER_SYMBOL_RULES: tuple[LayerSymbolRule, ...] = (
         explicit_symbols=frozenset({"PromptLibrary", "PromptComposer"}),
         hard=True,
     ),
-    # Declarative internal DAG rules (ratcheted to zero during P1/P2)
+    # Declarative internal DAG rules (ratcheted to zero)
     LayerSymbolRule(
         rule_id="ledger-depends-on-sync",
-        source_prefixes=("Core/Narrative/Ledger/",),
-        forbidden_target_prefixes=("Core/Narrative/Sync/",),
+        source_prefixes=NARRATIVE_LEDGER_PREFIXES,
+        forbidden_target_prefixes=NARRATIVE_SYNC_PREFIXES,
     ),
     LayerSymbolRule(
         rule_id="ledger-depends-on-context",
-        source_prefixes=("Core/Narrative/Ledger/",),
-        forbidden_target_prefixes=("Core/Narrative/Context/",),
+        source_prefixes=NARRATIVE_LEDGER_PREFIXES,
+        forbidden_target_prefixes=NARRATIVE_CONTEXT_PREFIXES,
     ),
     LayerSymbolRule(
         rule_id="ledger-depends-on-tools",
-        source_prefixes=("Core/Narrative/Ledger/",),
-        forbidden_target_prefixes=("Core/Narrative/Tools/",),
+        source_prefixes=NARRATIVE_LEDGER_PREFIXES,
+        forbidden_target_prefixes=NARRATIVE_TOOLS_PREFIXES,
     ),
     LayerSymbolRule(
         rule_id="tools-depends-on-sync",
-        source_prefixes=("Core/Narrative/Tools/",),
-        forbidden_target_prefixes=("Core/Narrative/Sync/",),
+        source_prefixes=NARRATIVE_TOOLS_PREFIXES,
+        forbidden_target_prefixes=NARRATIVE_SYNC_PREFIXES,
     ),
     LayerSymbolRule(
         rule_id="tools-depends-on-context",
-        source_prefixes=("Core/Narrative/Tools/",),
-        forbidden_target_prefixes=("Core/Narrative/Context/",),
+        source_prefixes=NARRATIVE_TOOLS_PREFIXES,
+        forbidden_target_prefixes=NARRATIVE_CONTEXT_PREFIXES,
     ),
     LayerSymbolRule(
         rule_id="shared-core-depends-on-app",
@@ -137,12 +169,18 @@ LAYER_SYMBOL_RULES: tuple[LayerSymbolRule, ...] = (
         forbidden_target_prefixes=("Core/", "App/"),
         exclude_source_prefixes=DESIGN_PREFIXES,
     ),
+    LayerSymbolRule(
+        rule_id="shared-features-depends-on-app",
+        source_prefixes=("Shared/Features/", "../Shared/Features/"),
+        forbidden_target_prefixes=("App/",),
+        allow_symbols=frozenset({"LaunchArguments", "Attribution"}),
+    ),
 )
 
 LAYER_IMPORT_RULES: tuple[LayerImportRule, ...] = (
     LayerImportRule(
         rule_id="narrative-imports-ui",
-        source_prefixes=("Core/Narrative/",),
+        source_prefixes=NARRATIVE_ALL_PREFIXES,
         forbidden_imports=frozenset({"UIKit", "SwiftUI"}),
         hard=True,
     ),
@@ -182,17 +220,53 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
     PatternRule(
         rule_id="no-core-userdefaults",
         regex=re.compile(r"\bUserDefaults\.standard\b"),
-        label="direct UserDefaults.standard in Core",
-        source_prefixes=CORE_PREFIXES,
+        label="direct UserDefaults.standard outside PreferencesStore",
         exclude_files=frozenset({
             "Shared/Core/Store/PreferencesStore.swift",
             "../Shared/Core/Store/PreferencesStore.swift",
         }),
     ),
     PatternRule(
+        rule_id="no-unchecked-sendable",
+        regex=re.compile(r"@unchecked\s+Sendable\b"),
+        label="@unchecked Sendable outside allowlisted foundation wrappers",
+        exclude_files=frozenset({
+            "Shared/Core/Store/PreferencesStore.swift",
+            "../Shared/Core/Store/PreferencesStore.swift",
+            "Shared/Core/LLM/URLSessionLLMHTTPExecutor.swift",
+            "../Shared/Core/LLM/URLSessionLLMHTTPExecutor.swift",
+            "Shared/Core/Design/WriterTypography.swift",
+            "../Shared/Core/Design/WriterTypography.swift",
+            "Shared/Features/Reader/ReaderModel.swift",
+            "../Shared/Features/Reader/ReaderModel.swift",
+            "Muse/Core/Store/Session/ProjectSession.swift",
+            "Core/Store/Session/ProjectSession.swift",
+        }),
+    ),
+    PatternRule(
+        rule_id="no-task-detached",
+        regex=re.compile(r"\bTask\.detached\b"),
+        label="Task.detached outside allowlisted background I/O sites",
+        exclude_files=frozenset({
+            "Core/Store/AppStore.swift",
+            "Core/Store/Session/NarrativeCoordinator.swift",
+            "Core/Store/Session/ProjectSession.swift",
+            "Shared/Core/Store/ManuscriptDocument.swift",
+            "../Shared/Core/Store/ManuscriptDocument.swift",
+            "Shared/Core/Store/TextFileCodec.swift",
+            "../Shared/Core/Store/TextFileCodec.swift",
+        }),
+    ),
+    PatternRule(
         rule_id="ui-calls-sync-parser",
         regex=re.compile(r"\b(?:EntityExtractor|DeltaExtractor)\.parse[A-Za-z0-9_]*\b"),
         label="UI references Narrative Sync parsing internal",
+        source_prefixes=UPPER_UI_PREFIXES,
+    ),
+    PatternRule(
+        rule_id="ui-calls-json-extract",
+        regex=re.compile(r"\bJSONExtract\b"),
+        label="UI references JSONExtract directly",
         source_prefixes=UPPER_UI_PREFIXES,
     ),
 )
@@ -339,6 +413,8 @@ def analyze(sources: list[SourceFile]) -> tuple[int, list[Finding]]:
                     continue
                 matched_syms: set[str] = set()
                 for sym in refs:
+                    if sym in srule.allow_symbols:
+                        continue
                     if sym in srule.explicit_symbols:
                         matched_syms.add(sym)
                         continue

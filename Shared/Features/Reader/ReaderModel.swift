@@ -145,7 +145,7 @@ final class ReaderPageSource: @unchecked Sendable {
             if pageStartOffsets.count == pageCount {
                 base = pageStart(for: index)
             }
-            let pageText = page(index)
+            let pageText = searchPage(index)
             guard !pageText.isEmpty else {
                 prefix = ""
                 if pageStartOffsets.count != pageCount {
@@ -177,21 +177,29 @@ final class ReaderPageSource: @unchecked Sendable {
         return results
     }
 
+    private func searchPage(_ index: Int) -> String {
+        loader(index) ?? ""
+    }
+
     private func page(_ index: Int) -> String {
-        return state.withLock { state in
-            if let cached = state.cache[index] {
-                Self.touch(index, in: &state.recency)
-                return cached
-            }
-            let text = loader(index) ?? ""
+        if let cached = state.withLock({ state -> String? in
+            guard let hit = state.cache[index] else { return nil }
+            Self.touch(index, in: &state.recency)
+            return hit
+        }) {
+            return cached
+        }
+        // 在锁外执行磁盘读取与 AES 解密，避免滚动/搜索相互阻塞。
+        let text = loader(index) ?? ""
+        state.withLock { state in
             state.cache[index] = text
             Self.touch(index, in: &state.recency)
             if state.recency.count > cacheLimit, let oldest = state.recency.first {
                 state.recency.removeFirst()
                 if oldest != index { state.cache[oldest] = nil }
             }
-            return text
         }
+        return text
     }
 
     private static func touch(_ index: Int, in recency: inout [Int]) {

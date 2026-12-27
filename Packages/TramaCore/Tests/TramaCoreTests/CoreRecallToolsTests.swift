@@ -30,8 +30,8 @@ struct CoreRecallToolsTests {
 
         let restoreSchema = try #require(MuseRecallTools.definitions.first { $0.name == MuseRecallTools.restoreTurnName }?.parametersJSON)
         #expect(restoreSchema.contains("\"step_range\""))
-        #expect(MuseRecallTools.supportsNativeTools(provider: ProviderSetting(kind: .deepseek)))
-        #expect(!MuseRecallTools.supportsNativeTools(provider: ProviderSetting(kind: .openAICompatible, preset: .openCodeGo)))
+        #expect(!ProviderSetting(kind: .deepseek).disablesNativeTools)
+        #expect(ProviderSetting(kind: .openAICompatible, preset: .openCodeGo).disablesNativeTools)
         #expect(MuseRecallTools.finalRoundConstraint.contains("不要再调用任何工具"))
     }
 

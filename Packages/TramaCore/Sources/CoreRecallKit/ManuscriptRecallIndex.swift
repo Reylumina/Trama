@@ -126,6 +126,8 @@ public struct ManuscriptRecallIndex: Sendable {
     public let sceneByParagraphNumber: [Int: SceneChunk]
     public let titleTokensByChapter: [Int: [String]]
     public let bodyTokensByParagraph: [Int: [String]]
+    let lowercasedTitleByChapter: [Int: String]
+    let lowercasedBodyByParagraph: [Int: String]
     let bm25Index: BM25FEngine.InvertedIndex<Int>
 
     public static let titleFieldSpec = BM25FEngine.FieldSpec(name: "title", weight: 3.0, b: 0.35)
@@ -243,22 +245,30 @@ public struct ManuscriptRecallIndex: Sendable {
         self.sceneByParagraphNumber = sceneLookup
 
         var titles: [Int: [String]] = [:]
-        for chapter in builtChapters {
-            titles[chapter.id] = CJKTokenizerCore.tokenize(
-                chapter.title,
-                stopTokens: ManuscriptTokenizer.stopTokens
-            )
+        var lowerTitles: [Int: String] = [:]
+        let titleTokenLists = CJKTokenizerCore.tokenizeBatch(
+            builtChapters.map(\.title),
+            stopTokens: ManuscriptTokenizer.stopTokens
+        )
+        for (idx, chapter) in builtChapters.enumerated() {
+            titles[chapter.id] = titleTokenLists[idx]
+            lowerTitles[chapter.id] = (chapter.title + "\n" + chapter.displayTitle).lowercased()
         }
         self.titleTokensByChapter = titles
+        self.lowercasedTitleByChapter = lowerTitles
 
         var bodies: [Int: [String]] = [:]
-        for paragraph in builtParagraphs {
-            bodies[paragraph.id] = CJKTokenizerCore.tokenize(
-                paragraph.text,
-                stopTokens: ManuscriptTokenizer.stopTokens
-            )
+        var lowerBodies: [Int: String] = [:]
+        let bodyTokenLists = CJKTokenizerCore.tokenizeBatch(
+            builtParagraphs.map(\.text),
+            stopTokens: ManuscriptTokenizer.stopTokens
+        )
+        for (idx, paragraph) in builtParagraphs.enumerated() {
+            bodies[paragraph.id] = bodyTokenLists[idx]
+            lowerBodies[paragraph.id] = paragraph.text.lowercased()
         }
         self.bodyTokensByParagraph = bodies
+        self.lowercasedBodyByParagraph = lowerBodies
         let documents = builtParagraphs.map { paragraph in
             BM25FEngine.Document(
                 id: paragraph.paragraphNumber,

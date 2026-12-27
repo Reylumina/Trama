@@ -1,6 +1,8 @@
-// 创作页正文插入/追加的系统撤销栈入口（优先窗口 UndoManager，不可用时回退私有栈）。
+// 创作页正文插入/追加的系统撤销栈入口（完全基于 SwiftUI `@Environment(\.undoManager)`）。
 
 import CoreModelKit
+import Foundation
+import Observation
 import UIKit
 
 /// 单次正文插入或追加在 `UndoManager` 上的可逆动作（需由调用方维持强引用）。
@@ -104,35 +106,18 @@ final class WriterBodyUndoAction {
     }
 }
 
-enum WriterUndo {
-    /// 响应链无活跃输入响应者时采用备用撤销栈。
-    @MainActor private static let fallback = UndoManager()
-
-    /// 优先获取当前窗口撤销栈，无可用窗口栈时返回备用撤销栈。
-    @MainActor
-    static func manager() -> UndoManager {
-        windowManager() ?? fallback
-    }
-
-    @MainActor
-    private static func windowManager() -> UndoManager? {
-        let windows = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-        return (windows.first(where: \.isKeyWindow) ?? windows.first)?.undoManager
-    }
-}
-
 /// 撤销栈的可观察状态：菜单里的「撤销 / 重做」要跟着栈顶变化刷新。
 @MainActor
 @Observable
 final class WriterUndoState {
+    static let maxUndoLevels = 50
+
     private(set) var canUndo = false
     private(set) var canRedo = false
     private(set) var undoTitle = "撤销"
     private(set) var redoTitle = "重做"
 
-    private let manager: UndoManager
+    let manager: UndoManager
     /// 通知令牌。deinit 是非隔离上下文，读这个属性不能让编译器报隔离错误；
     /// 令牌只在主线程写入，removeObserver 本身线程安全。
     @ObservationIgnored
@@ -140,6 +125,9 @@ final class WriterUndoState {
 
     init(manager: UndoManager) {
         self.manager = manager
+        if manager.levelsOfUndo == 0 || manager.levelsOfUndo > Self.maxUndoLevels {
+            manager.levelsOfUndo = Self.maxUndoLevels
+        }
         let center = NotificationCenter.default
         for name in [
             Notification.Name.NSUndoManagerDidUndoChange,

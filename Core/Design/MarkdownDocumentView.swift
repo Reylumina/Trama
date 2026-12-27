@@ -7,11 +7,10 @@ import SwiftUI
 /// 渲染一至三级标题、无序/有序列表、引用块、代码块、分隔线与行内样式。
 struct MarkdownDocumentView: View {
     let markdown: String
-    private let blocks: [Block]
+    @State private var blocks: [Block] = []
 
     init(markdown: String) {
         self.markdown = markdown
-        self.blocks = Self.parseBlocks(from: markdown)
     }
 
     enum Block: Identifiable, Equatable, Sendable {
@@ -46,6 +45,9 @@ struct MarkdownDocumentView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
+        .onChange(of: markdown, initial: true) { _, newValue in
+            blocks = Self.parseBlocks(from: newValue)
+        }
     }
 
     @ViewBuilder

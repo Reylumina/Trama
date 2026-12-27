@@ -1,5 +1,4 @@
 import CoreContextKit
-import CoreLLMKit
 import CoreModelKit
 import Foundation
 
@@ -197,11 +196,6 @@ public enum MuseRecallTools {
             """
         ),
     ]
-
-    public static func supportsNativeTools(provider: ProviderSetting?) -> Bool {
-        guard let provider else { return false }
-        return !provider.disablesNativeTools
-    }
 
     public static func execute(
         call: LLMToolCall,

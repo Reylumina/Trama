@@ -364,4 +364,53 @@ struct CoreLLMProviderMetadataTests {
         let uncached = ProviderSetting(id: "ctx-missing", kind: .openAICompatible, model: "brand-new-unknown-model")
         #expect(uncached.resolvedContextWindow(cache: cache) == 128_000)
     }
+
+    @Test("ThinkingResolver.resolve 透传注入的 thinkingCache，不回落全局缓存")
+    func thinkingResolverUsesInjectedCache() throws {
+        let (cache, dir) = try Self.makeIsolatedCache()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        cache.record(
+            providerID: "iso-p",
+            model: "custom-think",
+            spec: RemoteThinkingSpec(supportsReasoning: true, levels: [.low, .high], canDisable: false)
+        )
+        let provider = ProviderSetting(
+            id: "iso-p",
+            kind: .openAICompatible,
+            model: "custom-think",
+            thinkingLevel: .off
+        )
+        let resolved = ThinkingResolver.resolve(
+            intent: .inherit,
+            provider: provider,
+            model: "custom-think",
+            thinkingCache: cache
+        )
+        #expect(resolved.level == .low)
+    }
+
+    @Test(
+        "ModelContextCatalog 返回现役模型与未知模型的本地兜底上下文窗口",
+        arguments: [
+            ("deepseek-flash", 128_000),
+            ("gpt-6.3-astra", 128_000),
+            ("claude-opus-5-6", 200_000),
+            ("gemini-4-neon", 1_000_000),
+            ("gemini-2.5-pro", 1_000_000),
+            ("claude-sonnet-4", 200_000),
+            ("gpt-4.1", 400_000),
+            ("gpt-4o-mini", 128_000),
+            ("deepseek-chat", 128_000),
+            ("qwen3-max", 128_000),
+            ("qwen4-max", 128_000),
+            ("glm-5.4", 128_000),
+            ("kimi-k3.1-pro", 128_000),
+            ("minimax-m4", 128_000),
+            ("unknown-model", 128_000),
+        ]
+    )
+    func modelContextCatalogFallbackWindows(model: String, expected: Int) {
+        #expect(ModelContextCatalog.contextWindow(for: model) == expected)
+    }
 }

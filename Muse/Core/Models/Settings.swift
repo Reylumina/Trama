@@ -163,8 +163,7 @@ extension PromptBudget {
         try make(
             inputBudgetTokens: settings.inputBudgetTokens,
             reservedOutputTokens: settings.reservedOutputTokens,
-            model: model,
-            contextWindowOverride: contextWindowOverride
+            contextWindow: contextWindowOverride ?? ModelContextCatalog.contextWindow(for: model)
         )
     }
 }

@@ -302,60 +302,18 @@ struct TokenUsageSection: View {
     @MainActor
     private func measureContent() async {
         measured = false
-        let projects = store.activeProjects
-        let files = store.fileStore
-        let liveOverrides = projects.reduce(into: [String: String]()) { map, project in
-            if let text = store.loadedSessionManuscriptIfAvailable(for: project.id) {
-                map[project.id] = text
+        let total = store.activeProjects.reduce(0) { partial, project in
+            if let liveText = store.loadedSessionManuscriptIfAvailable(for: project.id) {
+                let trimmed = liveText.trimmingCharacters(in: .whitespacesAndNewlines)
+                return partial + (trimmed.isEmpty ? 0 : TokenEstimator.estimate(trimmed))
             }
+            let chars = max(0, project.bodyCharacterCount ?? 0)
+            guard chars > 0 else { return partial }
+            // 按已持久化的正文字符数直接估算 token，避免为统计体量而解密全部书稿。
+            return partial + Int((Double(chars) * 1.1).rounded(.up)) + 6
         }
-        let total = await Self.totalEstimatedTokens(
-            projects: projects,
-            liveOverrides: liveOverrides,
-            files: files
-        )
-        guard !Task.isCancelled else { return }
         contentTokens = total
         measured = true
-    }
-
-    private nonisolated static func totalEstimatedTokens(
-        projects: [Project],
-        liveOverrides: [String: String],
-        files: FileStore
-    ) async -> Int {
-        projects.reduce(0) { partial, project in
-            let raw = resolveManuscriptText(
-                projectID: project.id,
-                liveOverrides: liveOverrides,
-                files: files
-            )
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return partial }
-            return partial + TokenEstimator.estimate(trimmed)
-        }
-    }
-
-    private nonisolated static func resolveManuscriptText(
-        projectID: String,
-        liveOverrides: [String: String],
-        files: FileStore
-    ) -> String {
-        if let override = liveOverrides[projectID], !override.isEmpty {
-            return override
-        }
-        switch files.loadBodyResult(projectID) {
-        case .loaded(let body):
-            if !body.text.isEmpty { return body.text }
-        case .missing, .corrupted, .keyUnavailable:
-            break
-        }
-        switch files.loadPayloadResult(projectID) {
-        case .loaded(let payload):
-            return payload.manuscript
-        case .missing, .corrupted, .keyUnavailable:
-            return ""
-        }
     }
 }
 

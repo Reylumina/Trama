@@ -24,8 +24,11 @@ struct ReaderPane: View {
     /// 当前定位点（UTF-16 偏移），随视口顶部段落滚动更新。
     @State private var position = ReaderPositionState()
     @State private var offsetSaveTask: Task<Void, Never>?
-    /// `scrollPosition(id:)` 报告的顶部段落起点；跳转时亦驱动该状态以保持单一驱动源。
-    @State private var scrolledBlockStart: Int?
+    /// 跳到目标段落起点（通过独立滚动子视图消费，避免每次滚动重绘整页）。
+    @State private var scrollTarget = ReaderScrollTarget()
+    /// 已构建文档对应的版本与分页模式，切 Tab 回来未变更时跳过重建。
+    @State private var builtRevision: Int?
+    @State private var builtCanReadByPage: Bool?
     @State private var showSettings = false
     @State private var showChapters = false
     @State private var isExportingBody = false
@@ -272,7 +275,7 @@ struct ReaderPane: View {
         Task { @MainActor in
             do {
                 let plain = try await TextFileCodec.loadExport(
-                    session: session,
+                    manuscriptDoc: session.manuscriptDoc,
                     files: files,
                     format: .plainText
                 )
@@ -292,64 +295,25 @@ struct ReaderPane: View {
     // MARK: - 正文
 
     private var readingSurface: some View {
-        ScrollView {
-            LazyVStack(
-                alignment: .leading,
-                spacing: Theme.Layout.paragraphSpacing(
-                    fontSize: scaledBodyFontSize,
-                    lineHeight: lineHeight
-                )
-            ) {
-                if document.blocks.isEmpty {
-                    emptyOrLoadingPlaceholder
-                }
-                ForEach(document.blocks) { block in
-                    ReaderParagraphView(
-                        text: document.text(for: block),
-                        fontSize: CGFloat(fontSize),
-                        lineHeight: lineHeight,
-                        palette: palette,
-                        highlights: highlightMap[block.start] ?? [],
-                        current: currentHighlight(in: block),
-                        isHeading: chapterStarts.contains(block.start)
-                    )
-                    .equatable()
-                    .id(block.start)
-                }
+        ReaderScrollContainer(
+            document: document,
+            position: position,
+            scrollTarget: scrollTarget,
+            fontSize: CGFloat(fontSize),
+            scaledBodyFontSize: scaledBodyFontSize,
+            lineHeight: lineHeight,
+            bodyColumnMaxWidth: bodyColumnMaxWidth,
+            palette: palette,
+            highlightMap: highlightMap,
+            currentMatch: matches.indices.contains(matchIndex) ? matches[matchIndex] : nil,
+            chapterStarts: chapterStarts,
+            isLoadingDocument: isLoadingDocument,
+            reduceMotion: reduceMotion,
+            onBlockChange: { start in
+                scheduleOffsetSave(start)
+                refreshCurrentChapter()
             }
-            .scrollTargetLayout()
-            // 每行不超过 36 个汉字：正文栏封顶后居中。
-            .frame(maxWidth: bodyColumnMaxWidth, alignment: .leading)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, Theme.Layout.readingMargin)
-            .padding(.vertical, Theme.Spacing.l)
-        }
-        .background(ReaderStyle.page(for: palette))
-        .scrollDismissesKeyboard(.interactively)
-        .scrollIndicators(.hidden)
-        .softScrollEdge()
-        // 使用 iOS 17 滚动位置绑定机制，避免为每个段落挂载 GeometryReader 导致重绘；
-        // 跳转统一驱动绑定变量，避免与 scrollTo 冲突。
-        .scrollPosition(id: $scrolledBlockStart, anchor: .top)
-        .onChange(of: scrolledBlockStart) { _, start in
-            guard let start, start != anchorOffset else { return }
-            anchorOffset = start
-            scheduleOffsetSave(start)
-            refreshCurrentChapter()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    @ViewBuilder
-    private var emptyOrLoadingPlaceholder: some View {
-        if isLoadingDocument {
-            ProgressView()
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, Theme.Spacing.xxl)
-        } else {
-            EmptyStateView(symbol: "doc.text", title: "暂无正文")
-                .frame(maxWidth: .infinity)
-        }
+        )
     }
 
     /// 设置字号经 Dynamic Type 换算后的实际字号；正文栏宽度据此计算。
@@ -441,10 +405,8 @@ struct ReaderPane: View {
         anchorOffset = start
         lastOffset = start
         refreshCurrentChapter()
-        // 仅更新滚动位置绑定变量以驱动定位，避免与 scrollTo 冲突。
-        withAnimation(Theme.motion(Theme.motionSelection, reduceMotion: reduceMotion)) {
-            scrolledBlockStart = start
-        }
+        // 仅更新滚动请求，由独立滚动子视图消费。
+        scrollTarget.request(start, animated: true)
     }
 
     private func clamp(_ offset: Int) -> Int {
@@ -507,6 +469,13 @@ struct ReaderPane: View {
     // MARK: - 重建与位置
 
     private func prepare() {
+        let currentRevision = session.manuscriptRevision
+        let currentCanReadByPage = session.canReadByPage
+        if !document.blocks.isEmpty,
+           builtRevision == currentRevision,
+           builtCanReadByPage == currentCanReadByPage {
+            return
+        }
         anchorOffset = max(0, lastOffset)
         if document.blocks.isEmpty { isLoadingDocument = true }
         scheduleRebuild(immediate: true)
@@ -577,9 +546,117 @@ struct ReaderPane: View {
         }
         let index = ReaderLocator.blockIndex(for: clamp(preferredOffset), in: document.blocks)
         anchorOffset = document.blocks[index].start
-        scrolledBlockStart = anchorOffset
+        scrollTarget.request(anchorOffset, animated: false)
+        builtRevision = session.manuscriptRevision
+        builtCanReadByPage = session.canReadByPage
         refreshChapterOffsets()
         performSearch()
+    }
+}
+
+@MainActor
+@Observable
+private final class ReaderScrollTarget {
+    var blockStart: Int?
+    var animated = false
+    var version = 0
+
+    func request(_ start: Int, animated: Bool) {
+        self.blockStart = start
+        self.animated = animated
+        self.version &+= 1
+    }
+}
+
+/// 隔离高频 `scrolledBlockStart` 状态，防止滚动时重绘外层 `ReaderPane`。
+private struct ReaderScrollContainer: View {
+    let document: ReaderDocument
+    let position: ReaderPositionState
+    let scrollTarget: ReaderScrollTarget
+    let fontSize: CGFloat
+    let scaledBodyFontSize: CGFloat
+    let lineHeight: Double
+    let bodyColumnMaxWidth: CGFloat
+    let palette: EditorialPalette
+    let highlightMap: [Int: [NSRange]]
+    let currentMatch: ReaderMatch?
+    let chapterStarts: Set<Int>
+    let isLoadingDocument: Bool
+    let reduceMotion: Bool
+    let onBlockChange: (Int) -> Void
+
+    @State private var scrolledBlockStart: Int?
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(
+                alignment: .leading,
+                spacing: Theme.Layout.paragraphSpacing(
+                    fontSize: scaledBodyFontSize,
+                    lineHeight: lineHeight
+                )
+            ) {
+                if document.blocks.isEmpty {
+                    if isLoadingDocument {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, Theme.Spacing.xxl)
+                    } else {
+                        EmptyStateView(symbol: "doc.text", title: "暂无正文")
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                ForEach(document.blocks) { block in
+                    ReaderParagraphView(
+                        text: document.text(for: block),
+                        fontSize: fontSize,
+                        lineHeight: lineHeight,
+                        palette: palette,
+                        highlights: highlightMap[block.start] ?? [],
+                        current: currentHighlight(in: block),
+                        isHeading: chapterStarts.contains(block.start)
+                    )
+                    .equatable()
+                    .id(block.start)
+                }
+            }
+            .scrollTargetLayout()
+            // 每行不超过 36 个汉字：正文栏封顶后居中。
+            .frame(maxWidth: bodyColumnMaxWidth, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, Theme.Layout.readingMargin)
+            .padding(.vertical, Theme.Spacing.l)
+        }
+        .background(ReaderStyle.page(for: palette))
+        .scrollDismissesKeyboard(.interactively)
+        .scrollIndicators(.hidden)
+        .softScrollEdge()
+        .scrollPosition(id: $scrolledBlockStart, anchor: .top)
+        .onChange(of: scrollTarget.version) { _, _ in
+            guard let target = scrollTarget.blockStart else { return }
+            if scrollTarget.animated {
+                withAnimation(Theme.motion(Theme.motionSelection, reduceMotion: reduceMotion)) {
+                    scrolledBlockStart = target
+                }
+            } else {
+                scrolledBlockStart = target
+            }
+        }
+        .onChange(of: scrolledBlockStart) { _, start in
+            guard let start, start != position.anchorOffset else { return }
+            position.anchorOffset = start
+            onBlockChange(start)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func currentHighlight(in block: ReaderBlock) -> NSRange? {
+        guard let match = currentMatch else { return nil }
+        let start = match.offset - block.start
+        guard start >= 0, start < block.length else { return nil }
+        let length = min(match.length, block.length - start)
+        guard length > 0 else { return nil }
+        return NSRange(location: start, length: length)
     }
 }
 

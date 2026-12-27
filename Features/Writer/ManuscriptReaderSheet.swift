@@ -32,6 +32,7 @@ struct ManuscriptReaderSheet: View {
     @State private var rewritePayload: RewritePayload?
     /// 正文编辑器的撤销栈状态：编辑时 ⋯ 菜单里的「撤销 / 重做」跟着它变。
     @State private var undoState: WriterUndoState?
+    @State private var editorFlusher = ManuscriptTextEditorFlusher()
 
     var body: some View {
         NavigationStack {
@@ -45,16 +46,21 @@ struct ManuscriptReaderSheet: View {
                     dynamicTypeSize: dynamicTypeSize
                 )
                 ManuscriptTextEditor(
-                    text: Binding(
-                        get: { session.editorText },
-                        set: { session.updateEditorText($0) }
-                    ),
+                    text: session.editorText,
                     cursor: editorCursor,
                     scrollRequest: scrollRequest,
                     fontSize: scaledFontSize,
                     lineHeight: lineHeight,
                     revision: session.manuscriptRevision,
                     isEditable: editing,
+                    flusher: editorFlusher,
+                    onTextEdit: { updated, range, replacementLength in
+                        session.updateEditorText(
+                            updated,
+                            editedRange: range,
+                            replacementUTF16Length: replacementLength
+                        )
+                    },
                     onCursorInteraction: onCursorInteraction,
                     onSelectionChange: { range in
                         selection = range
@@ -249,6 +255,7 @@ struct ManuscriptReaderSheet: View {
     }
 
     private func openRewrite() {
+        if editing { editorFlusher.flush() }
         let ns = session.editorText as NSString
         guard selection.length > 0,
               selection.location >= 0,
@@ -294,6 +301,7 @@ struct ManuscriptReaderSheet: View {
     }
 
     private func finishEditing() {
+        editorFlusher.flush()
         session.saveNow()
         session.finishWindowEditing()
         session.noteManuscriptEdited()
@@ -309,6 +317,7 @@ struct ManuscriptReaderSheet: View {
     }
 
     private func jump(to chapter: Chapter) {
+        if editing { editorFlusher.flush() }
         KeyboardSupport.dismiss()
         selection = NSRange(location: 0, length: 0)
         session.reloadEditorWindow(containing: chapter.location)
@@ -322,6 +331,7 @@ struct ManuscriptReaderSheet: View {
     /// 窗口只覆盖书末；向前扩一页，保持编辑器内存有界。
     private func loadEarlier() {
         guard session.isWindowEditing, session.editorWindowStart > 0 else { return }
+        if editing { editorFlusher.flush() }
         KeyboardSupport.dismiss()
         let target = max(0, session.editorWindowStart - 1)
         session.reloadEditorWindow(containing: target)

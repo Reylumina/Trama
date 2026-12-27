@@ -183,65 +183,75 @@ enum Archive {
     }
 
     static func readProjectArchive(_ data: Data) throws -> ProjectArchivePayload {
-        let header = try decodeHeader(data, kind: .project)
-        guard header.format == projectFormat else {
+        guard case .projects(let payload) = try openAny(data) else {
             throw ArchiveError.unsupportedFormat
         }
-        guard header.version == envelopeVersion else {
-            throw ArchiveError.projectVersionUnsupported
-        }
-        let envelope: PlainEnvelope<ProjectArchivePayload>
-        do {
-            envelope = try jsonDecoder.decode(PlainEnvelope<ProjectArchivePayload>.self, from: data)
-        } catch {
-            throw ArchiveError.corruptedDetail(isFull: false, detail: decodingDescription(error))
-        }
-        try validate(envelope.payload)
-        return envelope.payload
+        return payload
     }
 
     static func readFullBackup(_ data: Data) throws -> FullBackupPayload {
-        let header = try decodeHeader(data, kind: .full)
-        guard header.format == fullFormat else {
+        guard case .full(let payload) = try openAny(data) else {
             throw ArchiveError.unsupportedFormat
         }
-        guard header.version == envelopeVersion else {
-            throw ArchiveError.payloadVersionUnsupported
-        }
-        let envelope: PlainEnvelope<FullBackupPayload>
+        return payload
+    }
+
+    /// 单次解码信封与载荷，避免重复完整解析大体积备份。
+    static func openAny(_ data: Data) throws -> AnyArchive {
+        guard !data.isEmpty else { throw ArchiveError.emptyOrDamaged }
+        guard data.count <= maxBytes else { throw ArchiveError.fileTooLarge(isFull: true) }
+        let decoded: AnyArchive
         do {
-            envelope = try jsonDecoder.decode(PlainEnvelope<FullBackupPayload>.self, from: data)
+            decoded = try jsonDecoder.decode(AnyArchiveEnvelope.self, from: data).archive
+        } catch let error as ArchiveError {
+            throw error
         } catch {
             throw ArchiveError.corruptedDetail(isFull: true, detail: decodingDescription(error))
         }
-        try validate(envelope.payload)
-        return envelope.payload
+        switch decoded {
+        case .projects(let payload):
+            try validate(payload)
+        case .full(let payload):
+            try validate(payload)
+        }
+        return decoded
     }
 
-    static func openAny(_ data: Data) throws -> AnyArchive {
-        let header = try decodeHeader(data, kind: .full)
-        if header.format == fullFormat {
-            return .full(try readFullBackup(data))
-        }
-        if header.format == projectFormat {
-            return .projects(try readProjectArchive(data))
-        }
-        throw ArchiveError.unsupportedFormat
-    }
+    private struct AnyArchiveEnvelope: Decodable {
+        let archive: AnyArchive
 
-    private static func decodeHeader(_ data: Data, kind: Kind) throws -> EnvelopeHeader {
-        guard !data.isEmpty else { throw ArchiveError.emptyOrDamaged }
-        guard data.count <= maxBytes else { throw ArchiveError.fileTooLarge(isFull: kind.isFull) }
-        let header: EnvelopeHeader
-        do {
-            header = try jsonDecoder.decode(EnvelopeHeader.self, from: data)
-        } catch {
-            throw ArchiveError.notAnArchive(isFull: kind.isFull)
+        private enum CodingKeys: String, CodingKey {
+            case format, version, compression, payload
         }
-        guard header.compression == plainCompressionName else {
-            throw ArchiveError.unsupportedCompression
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let format: String
+            let version: Int
+            let compression: String
+            do {
+                format = try c.decode(String.self, forKey: .format)
+                version = try c.decode(Int.self, forKey: .version)
+                compression = try c.decode(String.self, forKey: .compression)
+            } catch {
+                throw ArchiveError.notAnArchive(isFull: true)
+            }
+            guard compression == plainCompressionName else {
+                throw ArchiveError.unsupportedCompression
+            }
+            let isFull = format == Archive.fullFormat
+            guard isFull || format == Archive.projectFormat else {
+                throw ArchiveError.unsupportedFormat
+            }
+            guard version == Archive.envelopeVersion else {
+                throw isFull ? ArchiveError.payloadVersionUnsupported : ArchiveError.projectVersionUnsupported
+            }
+            if isFull {
+                archive = .full(try c.decode(FullBackupPayload.self, forKey: .payload))
+            } else {
+                archive = .projects(try c.decode(ProjectArchivePayload.self, forKey: .payload))
+            }
         }
-        return header
     }
 
     private static func decodingDescription(_ error: Error) -> String {

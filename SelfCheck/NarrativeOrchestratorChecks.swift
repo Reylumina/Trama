@@ -505,14 +505,14 @@ extension SelfCheck {
                 messages: [ChatMessage(role: .user, content: "续写")],
                 continuationAnchor: 5,
                 sceneBoundaryOffset: 4,
-                composerDraft: "草稿",
-                requestSnapshots: [RequestSnapshot(modelId: "m1")]
+                composerDraft: "草稿"
             )
             let session = ProjectSession(
                 project: Project(id: projectID, title: "重置测试"),
                 payload: dirtyPayload,
                 store: files
             )
+            session.conversation.requestSnapshots = [RequestSnapshot(modelId: "m1")]
             let sampleEntity = EntityPage(id: "e_lin", kind: .character, name: "林昭", summary: "谨慎")
             _ = try session.narrative.commitDelta(
                 PlotNodeDelta(
@@ -529,12 +529,12 @@ extension SelfCheck {
                     && session.payload.chapters == [chapter]
                     && resetState.entityPages.isEmpty
                     && resetState.activeFacts.isEmpty
-                    && session.payload.messages.isEmpty
+                    && session.conversation.messages.isEmpty
                     && session.narrative.styleTemplate.isEmpty
-                    && session.payload.requestSnapshots.isEmpty
+                    && session.conversation.requestSnapshots.isEmpty
                     && session.payload.continuationAnchor == nil
                     && session.payload.sceneBoundaryOffset == nil
-                    && session.payload.composerDraft.isEmpty,
+                    && session.conversation.composerDraft.isEmpty,
                 "重置本书应保留正文与章节，并彻底清空档案、剧情、世界书与对话状态"
             )
             return "重置本书状态（保留正文）ok"

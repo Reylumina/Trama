@@ -20,6 +20,7 @@ public struct OpenAIResponsesClient: LLMWireCodec {
     private let baseURL: String
     private let apiKey: String
     public let provider: ProviderSetting
+    private let thinkingCache: ModelThinkingCache
 
     public var probeMaxTokens: Int { 16 }
     public var emptyResponseDetail: String { "Responses API 返回空内容" }
@@ -27,11 +28,13 @@ public struct OpenAIResponsesClient: LLMWireCodec {
     public init(
         baseURL: String,
         apiKey: String,
-        provider: ProviderSetting
+        provider: ProviderSetting,
+        thinkingCache: ModelThinkingCache = .shared
     ) {
         self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.apiKey = apiKey
         self.provider = provider
+        self.thinkingCache = thinkingCache
     }
 
     // MARK: - 端点与请求体
@@ -66,9 +69,10 @@ public struct OpenAIResponsesClient: LLMWireCodec {
 
     public static func requestBody(
         for request: LLMRequest,
-        provider: ProviderSetting
+        provider: ProviderSetting,
+        thinkingCache: ModelThinkingCache = .shared
     ) -> Data {
-        let resolved = request.resolveThinking(for: provider)
+        let resolved = request.resolveThinking(for: provider, thinkingCache: thinkingCache)
         var body = ResponsesRequestBody(
             model: request.model,
             input: encodeInputItems(from: request.messages),
@@ -125,11 +129,7 @@ public struct OpenAIResponsesClient: LLMWireCodec {
     }
 
     private static func encodeInputItems(from messages: [LLMMessage]) -> [ResponsesInputItem] {
-        let systemText = messages
-            .filter { $0.role == .system }
-            .map(\.content)
-            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .joined(separator: "\n\n")
+        let systemText = LLMHTTPTransport.systemPromptText(for: messages)
 
         var inputItems: [ResponsesInputItem] = []
         if !systemText.isEmpty {
@@ -177,9 +177,8 @@ public struct OpenAIResponsesClient: LLMWireCodec {
     }
 
     private static func encodeTools(from tools: [LLMToolDefinition]?) -> [ResponsesTool] {
-        (tools ?? []).compactMap { tool in
-            guard let parameters = JSONValue.parse(tool.parametersJSON) else { return nil }
-            return ResponsesTool(
+        LLMHTTPTransport.parsedTools(from: tools).map { tool, parameters in
+            ResponsesTool(
                 type: "function",
                 name: tool.name,
                 description: tool.description,
@@ -204,7 +203,6 @@ public struct OpenAIResponsesClient: LLMWireCodec {
             accept: accept,
             attemptId: attemptId,
             authHeader: apiKey.isEmpty ? nil : ("Authorization", "Bearer \(apiKey)"),
-            provider: provider,
             timeoutInterval: 180
         )
     }
@@ -212,7 +210,7 @@ public struct OpenAIResponsesClient: LLMWireCodec {
     public func makeStreamRequest(for request: LLMRequest) throws -> URLRequest {
         try makeRequest(
             path: "/responses",
-            body: Self.requestBody(for: request, provider: provider),
+            body: Self.requestBody(for: request, provider: provider, thinkingCache: thinkingCache),
             accept: "text/event-stream",
             attemptId: request.attemptId
         )
@@ -221,7 +219,7 @@ public struct OpenAIResponsesClient: LLMWireCodec {
     public func makeCompleteRequest(for request: LLMRequest) throws -> URLRequest {
         try makeRequest(
             path: "/responses",
-            body: Self.requestBody(for: request, provider: provider),
+            body: Self.requestBody(for: request, provider: provider, thinkingCache: thinkingCache),
             attemptId: request.attemptId
         )
     }
@@ -295,6 +293,7 @@ public struct OpenAIResponsesClient: LLMWireCodec {
 
     public struct StreamState {
         fileprivate var toolCalls = ResponsesToolCallAccumulator()
+        fileprivate let decoder = JSONDecoder()
     }
 
     public func makeStreamState() -> StreamState {
@@ -312,7 +311,7 @@ public struct OpenAIResponsesClient: LLMWireCodec {
         collector: inout LLMStreamCollector,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) throws -> Bool {
-        guard let decoded = try? JSONDecoder().decode(ResponsesStreamEvent.self, from: payload) else {
+        guard let decoded = try? state.decoder.decode(ResponsesStreamEvent.self, from: payload) else {
             return false
         }
         try handleStreamEvent(

@@ -17,6 +17,27 @@ public enum CJKTokenizerCore {
         "那里", "这个", "那个", "起来", "下去", "出来", "进来", "回去", "过去", "过来", "似乎", "仿佛",
     ]
 
+    /// 批量分词：在 Apple 平台复用单个 `NLTokenizer(.word)` 实例，避免逐段构造开销。
+    public static func tokenizeBatch(
+        _ texts: [String],
+        stopTokens: Set<String> = baseStopTokens
+    ) -> [[String]] {
+        #if canImport(NaturalLanguage)
+        let cjkTokenizer = NLTokenizer(unit: .word)
+        cjkTokenizer.setLanguage(.simplifiedChinese)
+        let defaultTokenizer = NLTokenizer(unit: .word)
+        return texts.map { text in
+            guard !text.isEmpty else { return [] }
+            let tokenizer = containsCJK(text) ? cjkTokenizer : defaultTokenizer
+            return tokenize(text, using: tokenizer, stopTokens: stopTokens, leadingTokens: [])
+        }
+        #else
+        return texts.map { text in
+            text.isEmpty ? [] : fallbackBigramTokens(text, stopTokens: stopTokens)
+        }
+        #endif
+    }
+
     /// 中文友好分词：Apple 平台优先 `NLTokenizer(.word)` 简体锁定 + 相邻碎片单字 Bigram，
     /// 非 Apple 平台退回确定性 Bigram + ASCII 词切分。
     public static func tokenize(
@@ -26,12 +47,24 @@ public enum CJKTokenizerCore {
     ) -> [String] {
         guard !text.isEmpty else { return [] }
         #if canImport(NaturalLanguage)
-        var tokens = leadingTokens
-
         let tokenizer = NLTokenizer(unit: .word)
         if containsCJK(text) {
             tokenizer.setLanguage(.simplifiedChinese)
         }
+        return tokenize(text, using: tokenizer, stopTokens: stopTokens, leadingTokens: leadingTokens)
+        #else
+        return leadingTokens + fallbackBigramTokens(text, stopTokens: stopTokens)
+        #endif
+    }
+
+    #if canImport(NaturalLanguage)
+    private static func tokenize(
+        _ text: String,
+        using tokenizer: NLTokenizer,
+        stopTokens: Set<String>,
+        leadingTokens: [String]
+    ) -> [String] {
+        var tokens = leadingTokens
         tokenizer.string = text
 
         var singleCJKRun: [Character] = []
@@ -91,10 +124,8 @@ public enum CJKTokenizerCore {
         flushSingleCJKRun()
 
         return tokens.isEmpty ? fallbackBigramTokens(text, stopTokens: stopTokens) : tokens
-        #else
-        return leadingTokens + fallbackBigramTokens(text, stopTokens: stopTokens)
-        #endif
     }
+    #endif
 
     public static func fallbackBigramTokens(
         _ text: String,

@@ -210,8 +210,7 @@ public enum StateReducer {
                 delta.factEvents,
                 nodeID: nodeID,
                 to: &state,
-                activePath: \.activeFacts,
-                historyPath: \.factHistory
+                activePath: \.activeFacts
             )
         )
         recomputeCurrentFactIDs(for: affectedEntityIDs, in: &state)
@@ -219,8 +218,7 @@ public enum StateReducer {
             delta.epistemicBeliefs,
             nodeID: nodeID,
             to: &state,
-            activePath: \.epistemicBeliefs,
-            historyPath: \.beliefHistory
+            activePath: \.epistemicBeliefs
         )
         applyThreadEvents(delta.threadEvents, to: &state)
         applyEpisodicEvents(
@@ -367,14 +365,12 @@ public enum StateReducer {
                 from: merge.sourceID,
                 to: merge.targetID,
                 active: \.activeFacts,
-                history: \.factHistory,
                 in: &state.ledger
             )
             migrateRecords(
                 from: merge.sourceID,
                 to: merge.targetID,
                 active: \.epistemicBeliefs,
-                history: \.beliefHistory,
                 in: &state.ledger
             )
             migrateEventsAndThreads(from: merge.sourceID, to: merge.targetID, in: &state)
@@ -387,50 +383,40 @@ public enum StateReducer {
         from sourceID: String,
         to targetID: String,
         active activePath: WritableKeyPath<NarrativeLedger, [String: T]>,
-        history historyPath: WritableKeyPath<NarrativeLedger, [T]>,
         in ledger: inout NarrativeLedger
     ) {
-        var active = ledger[keyPath: activePath]
-        for (oldKey, original) in Array(active) where original.ownerID == sourceID {
-            active.removeValue(forKey: oldKey)
+        let matchingKeys = ledger[keyPath: activePath].compactMap { key, record in
+            record.ownerID == sourceID ? key : nil
+        }
+        for oldKey in matchingKeys {
+            guard let original = ledger[keyPath: activePath].removeValue(forKey: oldKey) else { continue }
             var migrated = original
             migrated.ownerID = targetID
             let targetSlot = migrated.slotKey
-            if let existing = active[targetSlot],
+            if let existing = ledger[keyPath: activePath][targetSlot],
                existing.authority > migrated.authority
                 || (existing.authority == migrated.authority && existing.recordDate >= migrated.recordDate) {
                 continue
             }
-            active[targetSlot] = migrated
+            ledger[keyPath: activePath][targetSlot] = migrated
         }
-        ledger[keyPath: activePath] = active
-
-        var history = ledger[keyPath: historyPath]
-        for index in history.indices where history[index].ownerID == sourceID {
-            history[index].ownerID = targetID
-        }
-        ledger[keyPath: historyPath] = history
     }
 
     private static func applySlotRecords<T: SlotLedgerRecord>(
         _ records: [T],
         nodeID: String,
         to state: inout NarrativeSnapshot,
-        activePath: WritableKeyPath<NarrativeLedger, [String: T]>,
-        historyPath: WritableKeyPath<NarrativeLedger, [T]>
+        activePath: WritableKeyPath<NarrativeLedger, [String: T]>
     ) -> Set<String> {
-        var active = state.ledger[keyPath: activePath]
-        var history = state.ledger[keyPath: historyPath]
         var affected = Set<String>()
 
         for raw in records where !raw.ownerID.isEmpty {
             guard state.entityPages[raw.ownerID] != nil else { continue }
-            guard var incoming = T.normalized(raw, active: active) else {
+            guard var incoming = T.normalized(raw, active: state.ledger[keyPath: activePath]) else {
                 continue
             }
-            history.append(incoming)
 
-            let candidate = T.existingCandidate(for: incoming, in: active)
+            let candidate = T.existingCandidate(for: incoming, in: state.ledger[keyPath: activePath])
             if let candidate, incoming.authority < candidate.record.authority {
                 if T.isConflicting(incoming, against: candidate.record) {
                     let attempted = incoming.isRetracted ? "<撤回>" : incoming.recordValue
@@ -455,25 +441,23 @@ public enum StateReducer {
                 continue
             }
 
-            let keysToRemove = T.keysToRemove(for: incoming, in: active)
+            let keysToRemove = T.keysToRemove(for: incoming, in: state.ledger[keyPath: activePath])
             if incoming.isRetracted {
                 for key in keysToRemove {
-                    active.removeValue(forKey: key)
+                    state.ledger[keyPath: activePath].removeValue(forKey: key)
                 }
             } else {
                 for key in keysToRemove where key != incoming.slotKey {
-                    active.removeValue(forKey: key)
+                    state.ledger[keyPath: activePath].removeValue(forKey: key)
                 }
                 if incoming.supersedesID == nil {
                     incoming.supersedesID = candidate?.record.id
                 }
-                active[incoming.slotKey] = incoming
+                state.ledger[keyPath: activePath][incoming.slotKey] = incoming
             }
             affected.insert(incoming.ownerID)
         }
 
-        state.ledger[keyPath: activePath] = active
-        state.ledger[keyPath: historyPath] = history
         return affected
     }
 
@@ -514,9 +498,14 @@ public enum StateReducer {
         for entityIDs: Set<String>,
         in state: inout NarrativeSnapshot
     ) {
+        guard !entityIDs.isEmpty else { return }
+        var factIDsByEntity: [String: [String]] = [:]
+        for fact in state.activeFacts.values where !fact.isRetracted && entityIDs.contains(fact.entityID) {
+            factIDsByEntity[fact.entityID, default: []].append(fact.id)
+        }
         for entityID in entityIDs {
             guard var page = state.entityPages[entityID] else { continue }
-            page.currentFactIDs = state.facts(for: entityID).map(\.id)
+            page.currentFactIDs = (factIDsByEntity[entityID] ?? []).sorted()
             state.entityPages[entityID] = page
         }
     }

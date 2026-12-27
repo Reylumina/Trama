@@ -45,7 +45,8 @@ extension SelfCheck {
             try ws2.storyGraph.appendNode(
                 PlotNode(id: "n2", parentID: "n1", summary: "夜探码头", createdAt: t0.addingTimeInterval(20))
             )
-            try expect(!ws2.hasSameRevision(as: ws1), "追加节拍后内容快照必须判定为已变更")
+            ws2.revision &+= 1
+            try expect(!ws2.hasSameRevision(as: ws1), "递增 revision 后必须判定为已变更")
             try files.narrative.saveWorkspace(ws2, previous: ws1, projectID: projectID)
 
             let decoder = JSONDecoder()
@@ -68,6 +69,7 @@ extension SelfCheck {
 
             var ws3 = ws2
             _ = ws3.storyGraph.pruneSubtree { $0.id == "n2" }
+            ws3.revision &+= 1
             try files.narrative.saveWorkspace(ws3, previous: ws2, projectID: projectID)
             guard case .loaded(let reloadedPruned) = files.narrative.loadWorkspaceState(projectID: projectID) else {
                 throw StoreStateError.notLoaded
@@ -79,10 +81,11 @@ extension SelfCheck {
             )
 
             let baseWS = ws3
-            try expect(baseWS.hasSameRevision(as: baseWS), "相同内容快照应判定为一致")
+            try expect(baseWS.hasSameRevision(as: baseWS), "相同 revision 应判定为一致")
             var editedEntityWS = baseWS
             editedEntityWS.entityPages["e_new"] = EntityPage(id: "e_new", kind: .lore, name: "海禁")
-            try expect(!editedEntityWS.hasSameRevision(as: baseWS), "直接改写 entityPages 属性后内容快照必须变化")
+            editedEntityWS.revision &+= 1
+            try expect(!editedEntityWS.hasSameRevision(as: baseWS), "递增 revision 后必须判定为已变更")
 
             var wsOrigZero = NarrativeState(
                 storyGraph: StoryGraph.makeInitial(rootID: "r0", summary: "原开篇", now: t0)
@@ -91,18 +94,19 @@ extension SelfCheck {
             try files.narrative.saveWorkspace(wsOrigZero, previous: nil, projectID: "shard_replace")
             var wsReplacedZero = wsOrigZero
             wsReplacedZero.storyGraph = StoryGraph.makeInitial(rootID: "r0", summary: "重置新开篇", now: t0)
-            try expect(!wsReplacedZero.hasSameRevision(as: wsOrigZero), "整图替换同快照实例必须按内容差异判定为已变更")
+            wsReplacedZero.revision &+= 1
+            try expect(!wsReplacedZero.hasSameRevision(as: wsOrigZero), "整图替换递增 revision 后必须判定为已变更")
             try files.narrative.saveWorkspace(wsReplacedZero, previous: wsOrigZero, projectID: "shard_replace")
             if case .loaded(let reloadedReplaced) = files.narrative.loadWorkspaceState(projectID: "shard_replace") {
                 try expect(
                     reloadedReplaced.storyGraph.nodes["r0"]?.summary == "重置新开篇",
-                    "整图替换同快照后必须真实覆盖落盘"
+                    "整图替换后必须真实覆盖落盘"
                 )
             } else {
                 throw StoreStateError.notLoaded
             }
 
-            return "分片加密落盘 + 时间线直写 + 剪枝同步 + 整图替换与内容判等 ok"
+            return "分片加密落盘 + 时间线直写 + 剪枝同步 + 整图替换与 revision 判等 ok"
         }
 
         // 验证四类实体分化（人物/地点/物件/世界观）、常驻世界观进 Tier 0、触发词唤醒及世界同步模型设置往返。
@@ -717,7 +721,7 @@ extension SelfCheck {
                 "禁用工具时 ReFold 存根不得出现 restore_turn 工具提示"
             )
 
-            _ = session.withdraw(from: "m2")
+            _ = session.conversation.withdraw(from: "m2")
             let invalidatedBoundary = session.narrative.ensureState().reFoldBoundary
             try expect(
                 invalidatedBoundary.boundaryTurnIndex == 0

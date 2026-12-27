@@ -181,10 +181,15 @@ enum TextFileCodec {
             .replacingOccurrences(of: "\r", with: "\n")
     }
 
-    /// 导出纯文本前剥离 Markdown 语法标记并统一换行符。
+    private static let markdownTriggerChars: Set<Character> = [
+        "#", ">", "-", "*", "+", "[", "`", "_", "~",
+    ]
+
+    /// 导出纯文本前剥离 Markdown 语法标记并统一换行符；普通正文行跳过正则直接透传。
     static func plainTextForExport(from source: String) -> String {
         let lines = normalizeNewlines(source).components(separatedBy: "\n")
         var result: [String] = []
+        result.reserveCapacity(lines.count)
         var fenceChar: Character?
         var fenceLength = 0
 
@@ -199,7 +204,10 @@ enum TextFileCodec {
                 if isHorizontalRule(trimmed) {
                     continue
                 }
-                let cleaned = applying(inlineMarkdownRules, to: applying(blockPrefixRules, to: line))
+                let hasBlockPrefix = trimmed.first.map { markdownTriggerChars.contains($0) || $0.isNumber } ?? false
+                let hasInlineMarker = line.contains(where: { markdownTriggerChars.contains($0) })
+                let afterBlock = hasBlockPrefix ? applying(blockPrefixRules, to: line) : line
+                let cleaned = hasInlineMarker ? applying(inlineMarkdownRules, to: afterBlock) : afterBlock
                 result.append(cleaned)
             } else if let active = fenceChar,
                       trimmed.count >= fenceLength,
@@ -222,13 +230,13 @@ enum TextFileCodec {
     }
 
     @MainActor
-    static func loadExport<S: WindowedManuscriptSession>(
-        session: S,
+    static func loadExport(
+        manuscriptDoc: ManuscriptDocument,
         files: FileStore,
         format: BodyExportFormat
     ) async throws -> String {
-        let projectID = session.project.id
-        let loadedText = session.canReadByPage ? nil : session.manuscript
+        let projectID = manuscriptDoc.projectID
+        let loadedText = manuscriptDoc.canReadByPage ? nil : manuscriptDoc.manuscript
         return try await Task.detached(priority: .userInitiated) {
             let raw: String
             if let loadedText {

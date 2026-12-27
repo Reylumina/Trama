@@ -59,15 +59,17 @@ enum MemoryAuditWorkflow {
     static func applyMemoryCleanup(
         findings: [MemoryFinding],
         session: ProjectSession
-    ) throws -> Int {
-        var workspace = session.narrative.ensureState()
-        let cleaned = try MemoryAuditor.applyCleanup(
-            findings: findings,
-            workspace: &workspace
-        )
-        if cleaned > 0 {
-            session.narrative.noteUpdated(workspace)
+    ) async throws -> Int {
+        try await ProjectPersistenceRuntime.withLock(projectID: session.project.id) {
+            var workspace = session.narrative.ensureState()
+            let cleaned = try MemoryAuditor.applyCleanup(
+                findings: findings,
+                workspace: &workspace
+            )
+            if cleaned > 0 {
+                session.narrative.noteUpdated(workspace)
+            }
+            return cleaned
         }
-        return cleaned
     }
 }

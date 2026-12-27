@@ -1,8 +1,9 @@
+import CoreLLMKit
 import CoreModelKit
 import Foundation
 
 /// 集中封装 `UserDefaults` 读写，提供类型安全的偏好访问入口。
-final class PreferencesStore: @unchecked Sendable {
+final class PreferencesStore: ProviderSessionStore, @unchecked Sendable {
     static let shared = PreferencesStore()
 
     private let defaults: UserDefaults
@@ -45,5 +46,13 @@ final class PreferencesStore: @unchecked Sendable {
 
     func setReaderFontSize(_ fontSize: Double) {
         defaults.set(fontSize, forKey: ReaderStorageKey.fontSize)
+    }
+
+    func sessionIdentifier(forKey key: String) -> String? {
+        defaults.string(forKey: key)
+    }
+
+    func setSessionIdentifier(_ value: String, forKey key: String) {
+        defaults.set(value, forKey: key)
     }
 }

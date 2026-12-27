@@ -79,6 +79,30 @@ struct CoreLLMWireCodecTests {
         )
         #expect(responsesTextBody["text"]?["format"]?["type"]?.stringValue == "text")
 
+        let anthropicProvider = ProviderSetting(
+            kind: .anthropic,
+            baseURL: "https://api.anthropic.com",
+            model: "claude-opus-5-6"
+        )
+        let anthropicSchemaBody = try JSONDecoder().decode(
+            JSONValue.self,
+            from: AnthropicClient.requestBody(
+                for: makeRequest(.jsonSchema(name: "answer_schema", schema: schema)),
+                provider: anthropicProvider
+            )
+        )
+        #expect(anthropicSchemaBody["output_config"]?["format"]?["type"]?.stringValue == "json_schema")
+        #expect(anthropicSchemaBody["output_config"]?["format"]?["schema"] == schema)
+
+        let anthropicObjectBody = try JSONDecoder().decode(
+            JSONValue.self,
+            from: AnthropicClient.requestBody(
+                for: makeRequest(.jsonObject),
+                provider: anthropicProvider
+            )
+        )
+        #expect(anthropicObjectBody["output_config"] == nil)
+
         let geminiProvider = ProviderSetting(
             kind: .gemini,
             baseURL: "https://generativelanguage.googleapis.com",

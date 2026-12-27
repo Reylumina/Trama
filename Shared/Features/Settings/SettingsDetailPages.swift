@@ -14,6 +14,7 @@ struct SettingsArchivePage: View {
     @State private var exportFilename = "project.json"
     @State private var exportToast = ""
     @State private var isExporting = false
+    @State private var isImporting = false
 
     var body: some View {
         Form {
@@ -32,6 +33,12 @@ struct SettingsArchivePage: View {
                 }
             )
         }
+        .fileImporter(
+            isPresented: $isImporting,
+            allowedContentTypes: [.item]
+        ) { result in
+            handleImportResult(result)
+        }
         .fileExporter(
             isPresented: $isExporting,
             document: exportDocument,
@@ -48,16 +55,22 @@ struct SettingsArchivePage: View {
         }
     }
 
+    @State private var pendingImportKind: ArchiveImportKind = .project
+
     @MainActor
     private func pickArchive(_ kind: ArchiveImportKind) {
-        DocumentPickerPresenter.present(allowedContentTypes: [.item]) { result in
-            switch result {
-            case .failure(let error):
-                guard !settingsIsUserCancelled(error) else { return }
-                store.feedback.errorMessage = "读取存档失败：\(error.localizedDescription)"
-            case .success(let localURL):
-                pendingImport = ArchiveImportRequest(kind: kind, url: localURL)
-            }
+        pendingImportKind = kind
+        isImporting = true
+    }
+
+    @MainActor
+    private func handleImportResult(_ result: Result<URL, Error>) {
+        switch result {
+        case .failure(let error):
+            guard !settingsIsUserCancelled(error) else { return }
+            store.feedback.errorMessage = "读取存档失败：\(error.localizedDescription)"
+        case .success(let url):
+            pendingImport = ArchiveImportRequest(kind: pendingImportKind, url: url)
         }
     }
 

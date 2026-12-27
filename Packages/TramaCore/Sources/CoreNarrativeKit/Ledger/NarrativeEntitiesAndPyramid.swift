@@ -209,26 +209,13 @@ public struct EntityPage: Identifiable, Codable, Hashable, Sendable {
         }
     }
 
-    /// 渲染为结构化 Markdown 文档，供实体查看与按需工具读取使用。
-    public func renderedMarkdown(
+    /// 结构化分节（供 Markdown 渲染与按需工具读取共享唯一实现）。
+    public func markdownSections(
         resolvedFacts: [WorldFactEvent],
         beliefs: [EpistemicBelief],
         relatedEvents: [EpisodicEvent] = []
-    ) -> String {
-        var sections: [String] = ["# \(name)"]
-        var metaLines: [String] = []
-        if !aliases.isEmpty {
-            metaLines.append("- 别名：\(aliases.joined(separator: "、"))")
-        }
-        if kind == .lore {
-            metaLines.append("- 生效方式：\(activationMode.displayName)")
-        }
-        if !triggerKeywords.isEmpty {
-            metaLines.append("- 触发词：\(triggerKeywords.joined(separator: "、"))")
-        }
-        if !metaLines.isEmpty {
-            sections.append(metaLines.joined(separator: "\n"))
-        }
+    ) -> [(title: String, body: String)] {
+        var sections: [(title: String, body: String)] = []
 
         var overview: [String] = []
         let cleanIdentity = identity.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -238,17 +225,16 @@ public struct EntityPage: Identifiable, Codable, Hashable, Sendable {
             overview.append(cleanSummary)
         }
         if !overview.isEmpty {
-            sections.append("## \(kind.markdownOverviewHeading)\n" + overview.joined(separator: "\n"))
+            sections.append((kind.markdownOverviewHeading, overview.joined(separator: "\n")))
         }
 
         let cleanVoice = voiceProfile.trimmingCharacters(in: .whitespacesAndNewlines)
         if kind == .character, !cleanVoice.isEmpty {
-            sections.append("## 声音档案\n" + cleanVoice)
+            sections.append(("声音档案", cleanVoice))
         }
 
         if !hardBoundaries.isEmpty {
-            let lines = hardBoundaries.map { "- \($0)" }
-            sections.append("## \(kind.boundariesLabel)\n" + lines.joined(separator: "\n"))
+            sections.append((kind.boundariesLabel, hardBoundaries.map { "- \($0)" }.joined(separator: "\n")))
         }
 
         let ownFacts = resolvedFacts
@@ -264,7 +250,7 @@ public struct EntityPage: Identifiable, Codable, Hashable, Sendable {
                 }
                 return "- `\(fact.attribute)`: \(fact.value)"
             }
-            sections.append("## 当前事实\n" + lines.joined(separator: "\n"))
+            sections.append(("当前事实", lines.joined(separator: "\n")))
         }
 
         let ownBeliefs = beliefs
@@ -273,25 +259,53 @@ public struct EntityPage: Identifiable, Codable, Hashable, Sendable {
                 if lhs.topic != rhs.topic { return lhs.topic < rhs.topic }
                 return lhs.id < rhs.id
             }
-        if (kind == .character || !ownBeliefs.isEmpty), !ownBeliefs.isEmpty {
+        if !ownBeliefs.isEmpty {
             let lines = ownBeliefs.map { belief in
                 let secretTag = belief.knowsSecret ? "已掌握" : "尚未知晓/存在盲区"
                 return "- [\(secretTag)] \(belief.topic)：\(belief.believedTruth)"
             }
-            sections.append("## 角色认知 B[c]\n" + lines.joined(separator: "\n"))
+            sections.append(("角色认知 B[c]", lines.joined(separator: "\n")))
         }
 
         if !conflictWarnings.isEmpty {
-            let lines = conflictWarnings.map { "- [冲突] \($0)" }
-            sections.append("## 待确认冲突\n" + lines.joined(separator: "\n"))
+            sections.append(("待确认冲突", conflictWarnings.map { "- [冲突] \($0)" }.joined(separator: "\n")))
         }
 
         if !relatedEvents.isEmpty {
-            let lines = relatedEvents.prefix(6).map { "- \($0.formattedSummaryLine)" }
-            sections.append("## 关联关键事件\n" + lines.joined(separator: "\n"))
+            sections.append(("关联关键事件", relatedEvents.prefix(6).map { "- \($0.formattedSummaryLine)" }.joined(separator: "\n")))
         }
 
-        return sections.joined(separator: "\n\n")
+        return sections
+    }
+
+    /// 渲染为结构化 Markdown 文档，供实体查看与按需工具读取使用。
+    public func renderedMarkdown(
+        resolvedFacts: [WorldFactEvent],
+        beliefs: [EpistemicBelief],
+        relatedEvents: [EpisodicEvent] = []
+    ) -> String {
+        var parts: [String] = ["# \(name)"]
+        var metaLines: [String] = []
+        if !aliases.isEmpty {
+            metaLines.append("- 别名：\(aliases.joined(separator: "、"))")
+        }
+        if kind == .lore {
+            metaLines.append("- 生效方式：\(activationMode.displayName)")
+        }
+        if !triggerKeywords.isEmpty {
+            metaLines.append("- 触发词：\(triggerKeywords.joined(separator: "、"))")
+        }
+        if !metaLines.isEmpty {
+            parts.append(metaLines.joined(separator: "\n"))
+        }
+        for section in markdownSections(
+            resolvedFacts: resolvedFacts,
+            beliefs: beliefs,
+            relatedEvents: relatedEvents
+        ) {
+            parts.append("## \(section.title)\n\(section.body)")
+        }
+        return parts.joined(separator: "\n\n")
     }
 }
 

@@ -14,6 +14,7 @@ public struct GeminiClient: LLMWireCodec {
     private let baseURL: String
     private let apiKey: String
     public let provider: ProviderSetting
+    private let thinkingCache: ModelThinkingCache
 
     public var probeFallbackModel: String? {
         ModelCatalog.latest(for: .gemini) ?? "gemini-4-neon"
@@ -25,11 +26,13 @@ public struct GeminiClient: LLMWireCodec {
     public init(
         baseURL: String,
         apiKey: String,
-        provider: ProviderSetting
+        provider: ProviderSetting,
+        thinkingCache: ModelThinkingCache = .shared
     ) {
         self.baseURL = baseURL
         self.apiKey = apiKey
         self.provider = provider
+        self.thinkingCache = thinkingCache
     }
 
     // MARK: - URL
@@ -60,8 +63,7 @@ public struct GeminiClient: LLMWireCodec {
             body: body,
             accept: accept,
             attemptId: attemptId,
-            authHeader: apiKey.isEmpty ? nil : ("x-goog-api-key", apiKey),
-            provider: provider
+            authHeader: apiKey.isEmpty ? nil : ("x-goog-api-key", apiKey)
         )
     }
 
@@ -70,7 +72,7 @@ public struct GeminiClient: LLMWireCodec {
             .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? request.model
         return try makeRequest(
             v1betaSubpath: "/models/\(encodedModel):streamGenerateContent?alt=sse",
-            body: Self.requestBody(for: request, provider: provider),
+            body: Self.requestBody(for: request, provider: provider, thinkingCache: thinkingCache),
             accept: "text/event-stream",
             attemptId: request.attemptId
         )
@@ -81,7 +83,7 @@ public struct GeminiClient: LLMWireCodec {
             .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? request.model
         return try makeRequest(
             v1betaSubpath: "/models/\(encodedModel):generateContent",
-            body: Self.requestBody(for: request, provider: provider),
+            body: Self.requestBody(for: request, provider: provider, thinkingCache: thinkingCache),
             attemptId: request.attemptId
         )
     }
@@ -92,18 +94,9 @@ public struct GeminiClient: LLMWireCodec {
 
     // MARK: - 请求体组装
 
-    private static func systemPromptText(for request: LLMRequest) -> String {
-        request.messages
-            .filter { $0.role == .system }
-            .map(\.content)
-            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .joined(separator: "\n\n")
-    }
-
     private static func toolDeclarations(for request: LLMRequest) -> [GeminiFunctionDeclaration] {
-        (request.tools ?? []).compactMap { tool in
-            guard let parameters = JSONValue.parse(tool.parametersJSON) else { return nil }
-            return GeminiFunctionDeclaration(
+        LLMHTTPTransport.parsedTools(from: request.tools).map { tool, parameters in
+            GeminiFunctionDeclaration(
                 name: tool.name,
                 description: tool.description,
                 parameters: parameters
@@ -113,9 +106,10 @@ public struct GeminiClient: LLMWireCodec {
 
     public static func requestBody(
         for request: LLMRequest,
-        provider: ProviderSetting
+        provider: ProviderSetting,
+        thinkingCache: ModelThinkingCache = .shared
     ) -> Data {
-        let systemText = systemPromptText(for: request)
+        let systemText = LLMHTTPTransport.systemPromptText(for: request.messages)
         let declarations = toolDeclarations(for: request)
 
         var contents: [GeminiContent] = []
@@ -164,7 +158,7 @@ public struct GeminiClient: LLMWireCodec {
             contents.append(GeminiContent(role: "user", parts: [.text(" ")]))
         }
 
-        let resolved = request.resolveThinking(for: provider)
+        let resolved = request.resolveThinking(for: provider, thinkingCache: thinkingCache)
         var generationConfig = GeminiGenerationConfig(maxOutputTokens: max(1, request.maxTokens))
         if resolved.shouldSendTemperature {
             generationConfig.temperature = min(max(request.temperature, 0.0), 2.0)
@@ -208,6 +202,7 @@ public struct GeminiClient: LLMWireCodec {
 
     public struct StreamState {
         fileprivate var collectedToolCalls: [LLMToolCall] = []
+        fileprivate let decoder = JSONDecoder()
     }
 
     public func makeStreamState() -> StreamState {
@@ -225,7 +220,7 @@ public struct GeminiClient: LLMWireCodec {
         collector: inout LLMStreamCollector,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) throws -> Bool {
-        guard let chunk = try? JSONDecoder().decode(GenerateResponse.self, from: payload) else {
+        guard let chunk = try? state.decoder.decode(GenerateResponse.self, from: payload) else {
             return false
         }
         try handleStreamChunk(
@@ -256,8 +251,8 @@ public struct GeminiClient: LLMWireCodec {
             )
         }
         guard let candidate = chunk.candidates?.first else { return }
-        if let rawReason = candidate.finishReason, !rawReason.isEmpty {
-            collector.finishReason = Self.normalizedFinishReason(rawReason)
+        if let reason = LLMHTTPTransport.normalizedFinishReason(candidate.finishReason) {
+            collector.finishReason = reason
         }
         for part in candidate.content?.parts ?? [] {
             if let fc = part.functionCall {
@@ -309,9 +304,7 @@ public struct GeminiClient: LLMWireCodec {
         let promptTokens = usage?.promptTokenCount ?? 0
         let completionTokens = (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0)
         let totalTokens = usage?.totalTokenCount ?? 0
-        let finishReason = decoded.candidates?.first?.finishReason.map {
-            Self.normalizedFinishReason($0)
-        }
+        let finishReason = LLMHTTPTransport.normalizedFinishReason(decoded.candidates?.first?.finishReason)
         return LLMCompletionPayload(
             text: outputText,
             reasoning: reasoningText,
@@ -326,12 +319,6 @@ public struct GeminiClient: LLMWireCodec {
 
     public func decodeModels(from data: Data) throws -> ExtractedModelList {
         try RemoteModelMetadataExtractor.parseGeminiModels(from: data)
-    }
-
-    private static func normalizedFinishReason(_ raw: String) -> String {
-        let upper = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        if upper == "MAX_TOKENS" { return "length" }
-        return raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     // MARK: - 响应结构

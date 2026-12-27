@@ -328,8 +328,14 @@ struct AnthropicThinking: Encodable {
     var type: String
 }
 
+struct AnthropicOutputFormat: Encodable {
+    var type: String
+    var schema: JSONValue? = nil
+}
+
 struct AnthropicOutputConfig: Encodable {
-    var effort: String
+    var effort: String? = nil
+    var format: AnthropicOutputFormat? = nil
 }
 
 struct AnthropicRequestBody: Encodable {

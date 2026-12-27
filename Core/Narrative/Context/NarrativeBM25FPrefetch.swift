@@ -17,7 +17,7 @@ extension ContextOrchestrator {
         maxOffStageEntities: Int = 2,
         maxEventsOrThreads: Int = 2
     ) -> [String] {
-        let recentTail = PromptComposer.codePointTail(tailText, limit: 600)
+        let recentTail = UTF16Boundary.codePointTail(tailText, limit: 600)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanInstruction.isEmpty || !recentTail.isEmpty else { return [] }
 

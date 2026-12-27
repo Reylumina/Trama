@@ -150,7 +150,7 @@ public enum StyleDistiller {
         return streak
     }
 
-    public struct RegisterProfile: Equatable, Sendable {
+    public struct RegisterProfile: Codable, Equatable, Sendable {
         public var sceneType: String?
         public var tempo: String?
         public var dialogueDensity: String?
@@ -166,6 +166,24 @@ public enum StyleDistiller {
             self.tempo = tempo
             self.dialogueDensity = dialogueDensity
             self.technique = technique
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case sceneType = "scene_type"
+            case tempo
+            case dialogueDensity = "dialogue_density"
+            case technique
+        }
+
+        public var displayLabel: String {
+            let cleanTechnique = technique.trimmingCharacters(in: .whitespacesAndNewlines)
+            var tags: [String] = []
+            if let sceneType, !sceneType.isEmpty { tags.append("场景:\(sceneType)") }
+            if let tempo, !tempo.isEmpty { tags.append("节奏:\(tempo)") }
+            if let dialogueDensity, !dialogueDensity.isEmpty { tags.append("对白:\(dialogueDensity)") }
+            guard !tags.isEmpty else { return cleanTechnique }
+            let header = "[\(tags.joined(separator: "｜"))]"
+            return cleanTechnique.isEmpty ? header : "\(header) \(cleanTechnique)"
         }
     }
 
@@ -271,6 +289,46 @@ public enum StyleDistiller {
         return parts.joined(separator: "\n\n---\n\n")
     }
 
+    public static let exemplarPromptsJSONSchema: JSONValue = .object([
+            "type": .string("object"),
+            "additionalProperties": .bool(false),
+            "required": .array([.string("items")]),
+            "properties": .object([
+                "items": .object([
+                    "type": .string("array"),
+                    "items": .object([
+                        "type": .string("object"),
+                        "additionalProperties": .bool(false),
+                        "required": .array([
+                            .string("scene_type"),
+                            .string("tempo"),
+                            .string("dialogue_density"),
+                            .string("technique"),
+                        ]),
+                        "properties": .object([
+                            "scene_type": .object([
+                                "type": .string("string"),
+                                "enum": .array([.string("动作"), .string("对白"), .string("描写"), .string("心理"), .string("转场")]),
+                            ]),
+                            "tempo": .object([
+                                "type": .string("string"),
+                                "enum": .array([.string("快"), .string("中"), .string("慢")]),
+                            ]),
+                            "dialogue_density": .object([
+                                "type": .string("string"),
+                                "enum": .array([.string("低"), .string("中"), .string("高")]),
+                            ]),
+                            "technique": .object(["type": .string("string")]),
+                        ]),
+                    ]),
+                ]),
+            ]),
+    ])
+
+    private struct ExemplarRegistersEnvelope: Decodable {
+        let items: [RegisterProfile]
+    }
+
     /// 为抽取的原著节选生成结构化语域标签与简短写作技法说明。
     public static func exemplarPromptsMessages(
         for passages: [String],
@@ -278,10 +336,8 @@ public enum StyleDistiller {
     ) -> [LLMMessage] {
         let statHint = fingerprint.map { "参考语言统计：\($0.summaryLine)\n" } ?? ""
         let system = """
-        \(statHint)为下面每段原著节选各输出一行语域标签与写作技法，格式为：
-        [场景:<动作|对白|描写|心理|转场>｜节奏:<快|中|慢>｜对白:<低|中|高>] <25至45字写作技法>
-        例如：[场景:对白｜节奏:中｜对白:高] 以日常物件与动作隔开问答停顿，借细节推进试探。
-        按输入顺序每段输出一行，概括该段的句式、意象或段落技法，不加编号、引号或 Markdown。
+        \(statHint)为下面每段原著节选按输入顺序生成结构化语域标签与 25 至 45 字写作技法说明，仅返回严格 JSON 对象：
+        {"items":[{"scene_type":"动作|对白|描写|心理|转场","tempo":"快|中|慢","dialogue_density":"低|中|高","technique":"..."}]}
         """
         let numbered = passages.enumerated().map { idx, text in
             "[\(idx + 1)]\n\(text)"
@@ -289,70 +345,36 @@ public enum StyleDistiller {
         return [.system(system), .user(numbered)]
     }
 
-    /// 解析语域标签与技法指令；无方括号标签时回退为纯技法文本。
+    /// 解析语域标签展示串；匹配标准结构标签时还原字段，否则回退为纯技法文本。
     public static func parseRegister(from rawLabel: String) -> RegisterProfile {
         let trimmed = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("["),
-              let closeIdx = trimmed.firstIndex(of: "]") else {
+        guard let match = trimmed.firstMatch(of: #/^\[场景:([^｜\]]+)｜节奏:([^｜\]]+)｜对白:([^\]]+)\]\s*(.*)$/#) else {
             return RegisterProfile(technique: trimmed)
         }
-
-        let header = String(trimmed[trimmed.index(after: trimmed.startIndex)..<closeIdx])
-        let rest = String(trimmed[trimmed.index(after: closeIdx)...])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        var sceneType: String?
-        var tempo: String?
-        var dialogueDensity: String?
-
-        let normalizedHeader = header
-            .replacingOccurrences(of: "|", with: "｜")
-            .replacingOccurrences(of: ":", with: "：")
-        for part in normalizedHeader.components(separatedBy: "｜") {
-            let kv = part.components(separatedBy: "：")
-            guard kv.count >= 2 else { continue }
-            let key = kv[0].trimmingCharacters(in: .whitespacesAndNewlines)
-            let val = kv[1].trimmingCharacters(in: .whitespacesAndNewlines)
-            if key.contains("场景") {
-                if val.contains("动作") || val.contains("打斗") || val.contains("战斗") {
-                    sceneType = "动作"
-                } else if val.contains("对白") || val.contains("对话") {
-                    sceneType = "对白"
-                } else if val.contains("心理") || val.contains("独白") {
-                    sceneType = "心理"
-                } else if val.contains("转场") || val.contains("过渡") {
-                    sceneType = "转场"
-                } else if val.contains("描写") || val.contains("叙述") || val.contains("氛围") {
-                    sceneType = "描写"
-                }
-            } else if key.contains("节奏") {
-                if val.contains("快") { tempo = "快" }
-                else if val.contains("慢") { tempo = "慢" }
-                else if val.contains("中") { tempo = "中" }
-            } else if key.contains("对白") {
-                if val.contains("高") { dialogueDensity = "高" }
-                else if val.contains("低") { dialogueDensity = "低" }
-                else if val.contains("中") { dialogueDensity = "中" }
-            }
-        }
-
+        let rest = String(match.output.4).trimmingCharacters(in: .whitespacesAndNewlines)
         return RegisterProfile(
-            sceneType: sceneType,
-            tempo: tempo,
-            dialogueDensity: dialogueDensity,
+            sceneType: String(match.output.1),
+            tempo: String(match.output.2),
+            dialogueDensity: String(match.output.3),
             technique: rest.isEmpty ? trimmed : rest
         )
     }
 
-    /// 解析反推指令列表；若行数不匹配或为空则按位置安全回退。
-    public static func parseExemplarPrompts(_ raw: String, count: Int) -> [String] {
-        let lines = raw.split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        guard lines.count == count else { return [] }
-        return lines.map { line in
-            let cleaned = line.replacing(#/^(\[\d+\]|\d+[\.、\)]|[-•])\s*/#, with: "")
-            return String(cleaned.prefix(140))
+    /// 解析结构化语域标签数组；若 JSON 无效或数量不匹配则返回空数组。
+    public static func parseExemplarRegisters(_ raw: String, count: Int) -> [RegisterProfile] {
+        guard let json = JSONExtract.extractFirstJSONObject(from: raw),
+              let data = json.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(ExemplarRegistersEnvelope.self, from: data),
+              decoded.items.count == count else {
+            return []
+        }
+        return decoded.items.map { item in
+            RegisterProfile(
+                sceneType: item.sceneType?.trimmingCharacters(in: .whitespacesAndNewlines),
+                tempo: item.tempo?.trimmingCharacters(in: .whitespacesAndNewlines),
+                dialogueDensity: item.dialogueDensity?.trimmingCharacters(in: .whitespacesAndNewlines),
+                technique: String(item.technique.trimmingCharacters(in: .whitespacesAndNewlines).prefix(140))
+            )
         }
     }
 

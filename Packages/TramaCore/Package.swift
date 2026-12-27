@@ -22,19 +22,19 @@ let package = Package(
         ),
         .target(
             name: "CoreModelKit",
-            dependencies: ["CoreTextKit"]
+            dependencies: []
         ),
         .target(
             name: "CoreContextKit",
-            dependencies: ["CoreTextKit", "CoreModelKit"]
+            dependencies: ["CoreModelKit"]
         ),
         .target(
             name: "CoreLLMKit",
-            dependencies: ["CoreTextKit", "CoreModelKit", "CoreContextKit"]
+            dependencies: ["CoreModelKit", "CoreContextKit"]
         ),
         .target(
             name: "CoreRecallKit",
-            dependencies: ["CoreTextKit", "CoreModelKit", "CoreContextKit", "CoreLLMKit"]
+            dependencies: ["CoreTextKit", "CoreModelKit", "CoreContextKit"]
         ),
         .target(
             name: "CoreNarrativeKit",

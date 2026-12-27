@@ -99,7 +99,7 @@ extension ContextOrchestrator {
             activeSceneText = causalPrefix
         }
         let limit = max(1, tailCodePointLimitOverride ?? tailTier.rawValue)
-        let tailText = activeSceneText.isEmpty ? "" : PromptComposer.codePointTail(activeSceneText, limit: limit)
+        let tailText = activeSceneText.isEmpty ? "" : UTF16Boundary.codePointTail(activeSceneText, limit: limit)
         return TailSlice(
             causalPrefix: causalPrefix,
             causalCutoff: causalCutoff,

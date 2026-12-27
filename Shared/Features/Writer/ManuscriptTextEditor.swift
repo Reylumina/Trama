@@ -13,6 +13,17 @@ struct ManuscriptScrollRequest: Equatable {
     let location: Int
 }
 
+/// 外部触发编辑器同步提交挂起输入的句柄。
+@MainActor
+final class ManuscriptTextEditorFlusher {
+    fileprivate var handler: (() -> Void)?
+
+    /// 立即取消防抖定时器并把 `UITextView` 中尚未提交的文本与光标写回会话。
+    func flush() {
+        handler?()
+    }
+}
+
 /// 正文编辑器。
 ///
 /// 用 UITextView 而不是 SwiftUI 的 `TextEditor`，是为了拿到真实光标偏移（「插入正文」
@@ -20,8 +31,8 @@ struct ManuscriptScrollRequest: Equatable {
 /// 双向同步，只更新当前加载的分页窗口，不拼回全文。
 struct ManuscriptTextEditor: UIViewRepresentable {
 
-    /// 当前窗口的正文文本（由外部接到 `session.updateEditorText`）。
-    @Binding var text: String
+    /// 当前窗口的正文文本（由外部接到 `session.editorText`）。
+    var text: String
 
     /// 光标的 UTF-16 偏移。负数表示还没拿到（初始状态），此时按末尾处理。
     @Binding var cursor: Int
@@ -42,6 +53,12 @@ struct ManuscriptTextEditor: UIViewRepresentable {
 
     /// 阅读状态传 false：不弹键盘、不触发编辑回调，但仍可滚动与选择插入位置。
     var isEditable: Bool = true
+
+    /// 退出编辑或切窗前同步冲刷挂起文本的句柄。
+    var flusher: ManuscriptTextEditorFlusher? = nil
+
+    /// 文本编辑提交回调：附带原文本坐标系中的编辑范围与替换后 UTF-16 长度（不确定时为 `nil`）。
+    var onTextEdit: ((_ updatedText: String, _ editedRange: NSRange?, _ replacementUTF16Length: Int) -> Void)? = nil
 
     /// 用户亲手点过正文/挪过光标时回调；用来区分「默认文末」和「明确插入点」。
     var onCursorInteraction: (() -> Void)? = nil
@@ -90,18 +107,20 @@ struct ManuscriptTextEditor: UIViewRepresentable {
         context.coordinator.appliedTheme = palette.theme
         // 延迟绑定代理，防止初始化设置触发状态同步回调。
         view.delegate = context.coordinator
+        context.coordinator.bindFlusher(to: view)
         context.coordinator.reportUndoManagerIfNeeded(view.undoManager)
         return view
     }
 
     static func dismantleUIView(_ uiView: UITextView, coordinator: Coordinator) {
         uiView.delegate = nil
-        coordinator.cancelPendingWrites()
+        coordinator.flushAndClear(from: uiView)
     }
 
     func updateUIView(_ uiView: UITextView, context: Context) {
         // 视图重建后委托手里还握着旧的 Binding，每次都换新。
         context.coordinator.parent = self
+        context.coordinator.bindFlusher(to: uiView)
         context.coordinator.reportUndoManagerIfNeeded(uiView.undoManager)
 
         if uiView.isEditable != isEditable {
@@ -193,11 +212,36 @@ struct ManuscriptTextEditor: UIViewRepresentable {
         private var pendingCursor: Task<Void, Never>?
         /// 是否有还没提交给 session 的输入。没有就不必重复提交同一份文本。
         private var hasPendingText = false
+        /// 当前防抖窗口内累积的编辑范围（原文本 UTF-16 坐标系）与替换长度。
+        private var pendingEditRange: NSRange?
+        private var pendingReplacementLength = 0
+        private var editSpanUncertain = false
         private weak var lastReportedUndoManager: UndoManager?
 
         init(_ parent: ManuscriptTextEditor) {
             self.parent = parent
             super.init()
+        }
+
+        func bindFlusher(to textView: UITextView) {
+            parent.flusher?.handler = { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                self.flushPending(from: textView)
+            }
+        }
+
+        func flushAndClear(from textView: UITextView) {
+            flushPending(from: textView)
+            parent.flusher?.handler = nil
+        }
+
+        private func flushPending(from textView: UITextView) {
+            pendingCommit?.cancel()
+            pendingCommit = nil
+            commitText(from: textView)
+            pendingCursor?.cancel()
+            pendingCursor = nil
+            commitCursor(from: textView)
         }
 
         func reportUndoManagerIfNeeded(_ manager: UndoManager?) {
@@ -216,13 +260,20 @@ struct ManuscriptTextEditor: UIViewRepresentable {
             pendingCursor?.cancel()
             pendingCursor = nil
             hasPendingText = false
+            pendingEditRange = nil
+            pendingReplacementLength = 0
+            editSpanUncertain = false
         }
 
         private func commitText(from textView: UITextView) {
             guard hasPendingText else { return }
             hasPendingText = false
-            // 不做整串比较：这里是 56 万字的正文，比较本身就要遍历一遍。
-            parent.text = textView.text ?? ""
+            let range = editSpanUncertain ? nil : pendingEditRange
+            let replacementLength = pendingReplacementLength
+            pendingEditRange = nil
+            pendingReplacementLength = 0
+            editSpanUncertain = false
+            parent.onTextEdit?(textView.text ?? "", range, replacementLength)
         }
 
         private func commitCursor(from textView: UITextView) {
@@ -230,6 +281,45 @@ struct ManuscriptTextEditor: UIViewRepresentable {
             if parent.cursor != location {
                 parent.cursor = location
             }
+        }
+
+        func textView(
+            _ textView: UITextView,
+            shouldChangeTextIn range: NSRange,
+            replacementText text: String
+        ) -> Bool {
+            if textView.markedTextRange != nil {
+                editSpanUncertain = true
+                return true
+            }
+            let replacementLength = (text as NSString).length
+            guard !editSpanUncertain else { return true }
+            if !hasPendingText || pendingEditRange == nil {
+                pendingEditRange = range
+                pendingReplacementLength = replacementLength
+                return true
+            }
+            guard var existing = pendingEditRange else { return true }
+            let oldStart = existing.location
+            let oldRepEnd = oldStart + pendingReplacementLength
+            let editEnd = range.location + range.length
+            if range.location >= oldStart && editEnd <= oldRepEnd {
+                pendingReplacementLength = pendingReplacementLength - range.length + replacementLength
+            } else if range.location >= oldRepEnd {
+                let gap = range.location - oldRepEnd
+                existing.length += gap + range.length
+                pendingReplacementLength += gap + replacementLength
+            } else if editEnd <= oldStart {
+                let gap = oldStart - editEnd
+                existing.location = range.location
+                existing.length += gap + range.length
+                pendingReplacementLength += gap + replacementLength
+            } else {
+                editSpanUncertain = true
+                return true
+            }
+            pendingEditRange = existing
+            return true
         }
 
         func textViewDidChange(_ textView: UITextView) {
@@ -246,12 +336,7 @@ struct ManuscriptTextEditor: UIViewRepresentable {
 
         func textViewDidEndEditing(_ textView: UITextView) {
             // 收起键盘或离开页面时立即提交，刷新防抖窗口内未落盘的输入。
-            pendingCommit?.cancel()
-            pendingCommit = nil
-            commitText(from: textView)
-            pendingCursor?.cancel()
-            pendingCursor = nil
-            commitCursor(from: textView)
+            flushPending(from: textView)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {

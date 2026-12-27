@@ -53,8 +53,7 @@ extension Archive {
     @discardableResult
     static func restore(
         _ backups: [ProjectBackup],
-        into files: FileStore,
-        beforeCommit: (() throws -> Void)? = nil
+        into files: FileStore
     ) throws -> [Project] {
         guard !backups.isEmpty else { throw ArchiveError.emptyProjectArchive }
         var restored: [Project] = []
@@ -98,7 +97,6 @@ extension Archive {
                     chapters: payload.chapters,
                     projectID: project.id
                 )
-                try beforeCommit?()
                 try files.commitStagedProject(projectID: project.id, stagingRoot: stagingRoot)
             } catch {
                 throw ArchiveError.writeFailed(error.localizedDescription)
@@ -106,6 +104,14 @@ extension Archive {
             restored.append(project)
         }
         return restored
+    }
+
+    @discardableResult
+    static func mergeProjectUniverseEntries(
+        _ backups: [ProjectBackup],
+        into settings: inout AppSettings
+    ) -> Bool {
+        false
     }
 
     // MARK: - 设置合并

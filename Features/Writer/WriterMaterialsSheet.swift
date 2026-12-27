@@ -111,7 +111,7 @@ struct WriterMaterialsSheet: View {
             }
             AppValueRow(
                 title: "提示词回看",
-                value: "\(session.payload.requestSnapshots.count) 条记录"
+                value: "\(session.conversation.requestSnapshots.count) 条记录"
             )
         } header: {
             AppSectionHeader(title: "续写")

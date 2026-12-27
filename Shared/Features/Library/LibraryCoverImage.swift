@@ -76,8 +76,8 @@ struct LibraryCoverImage: View {
             return
         }
 
-        // 缓存键采用长度与前 64 字符组合，避免滚动书架时在主线程对完整 Base64 字符串执行耗时哈希计算。
-        let key = "\(raw.count)-\(raw.prefix(64))"
+        // 使用内容哈希作为缓存键，避免等长 PNG 文件头碰撞导致封面串图。
+        let key = ContentHash.of(raw)
         if let cached = await CoverThumbnailCache.shared.image(for: key) {
             image = cached
             return

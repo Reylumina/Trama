@@ -1,9 +1,10 @@
+import CoreContextKit
 import CoreModelKit
+import CoreRecallKit
 import CoreTextKit
 import Foundation
 import Observation
 import os
-import CoreRecallKit
 
 /// 同一书稿与续写锚点对应的只读召回索引缓存，供后台装配与工具轮次复用。
 final class RecallIndexCache: @unchecked Sendable {
@@ -29,11 +30,16 @@ final class RecallIndexCache: @unchecked Sendable {
             effectiveUTF16Length: effectiveLength,
             contentHash: ContentHash.of(manuscript)
         )
+        if let cached = state.withLock({ cache -> ManuscriptRecallIndex? in
+            cache.key == key ? cache.index : nil
+        }) {
+            return cached
+        }
+        let built = ManuscriptRecallIndex(causalPrefix: prefix)
         return state.withLock { cache in
-            if cache.key == key, let cachedIndex = cache.index {
-                return cachedIndex
+            if cache.key == key, let existing = cache.index {
+                return existing
             }
-            let built = ManuscriptRecallIndex(causalPrefix: prefix)
             cache.key = key
             cache.index = built
             return built
@@ -50,120 +56,156 @@ final class RecallIndexCache: @unchecked Sendable {
 
 /// 单个书项目的编辑态。
 ///
-/// 负责持有内存中的项目 Payload、防抖持久化状态变更，以及正文与对话的事务级操作。
-/// 模型调用与提示词装配由上层编排，本类不包含业务生成逻辑。
+/// 通过组合持有 `manuscriptDoc`、`conversation` 与 `streaming`，消除大协议 Mixin 与双端重复样板。
 @MainActor
 @Observable
-final class ProjectSession: WindowedManuscriptSession {
+final class ProjectSession {
     var project: Project
     var payload: ProjectPayload
+
+    let manuscriptDoc: ManuscriptDocument
+    let conversation: ConversationStore
+    let streaming: StreamingRunEngine
+    @ObservationIgnored let recallIndexCache = RecallIndexCache()
     /// 有未落盘的改动时为 true，UI 可以显示「保存中」。
     var isDirty = false
     /// 解密/解码失败时只读打开；所有保存入口直接返回，避免覆盖原文件。
     var isReadOnly = false
 
-    /// 正文被「结构性地」改过几次（插入、撤销、导入替换）。
-    ///
-    /// 用户逐字输入通过 `updateManuscript` 处理，视为内部改动：正文编辑器自身为输入源，
-    /// 无需重新回灌文本。插入、撤销及导入正文属于外部变更，编辑器需整体替换文本内容。
-    /// 采用版本计数而非字符串全量比对，避免大体量文本在视图重绘时产生不必要的等值比较开销。
-    var manuscriptRevision = 0
-
-    /// 正文字数缓存。
-    ///
-    /// `String.count` 时间复杂度为 O(n)，大文本高频求值会阻塞主线程。
-    /// 字数统计随章节扫描在后台异步更新，界面读取缓存值（至多滞后单次防抖周期）。
-    var manuscriptCharacterCount: Int
-
     let store: FileStore
-    /// 同一时间只允许一次编码/写盘，避免多个编码任务并发抢占 CPU 与内存峰值导致输入或滚动卡顿。
     enum SaveKind: Equatable {
-        /// 写正文页、body.meta 与 project.json，payload.json 不动。
         case bodyOnly
-        /// 写 payload.json 与 project.json（生成期检查点）：不含正文页，也不再带整份正文。
         case payloadOnly
-        /// 正文页、body.meta、payload.json 与 project.json 都写。
         case all
     }
 
-    /// 防抖窗口：正文边打边存，2 秒足够合并连续输入。
     @ObservationIgnored let payloadSaveChannel = DebouncedSaveChannel<SaveKind>(debounceInterval: .seconds(2))
     var isPayloadSaveInFlight: Bool { payloadSaveChannel.isInFlight }
-    /// 外部要整体替换磁盘内容（导入覆盖）期间暂停一切保存。
-    ///
-    /// 仅在 `quiesceSaves()` 中标记：当内存数据与磁盘新数据并存时，
-    /// 避免防抖保存将磁盘上的导入结果误覆盖。
     @ObservationIgnored var savesQuiesced = false
-    /// 下一次落盘的范围；默认 `.all`，正文单次落盘后回落为 `.bodyOnly`。
     @ObservationIgnored var nextSaveKind: SaveKind = .all
-    /// 章节扫描的防抖任务。
-    @ObservationIgnored var chapterScanTask: Task<Void, Never>?
-    /// 章节扫描的代号。后发起的扫描结果才允许写回，避免慢任务覆盖新书。
-    @ObservationIgnored var chapterScanGeneration = 0
-    /// 正文密文是否已解密进内存。打开书时只读 body.meta，编辑/阅读/请求时才置 true。
-    @ObservationIgnored var bodyLoaded: Bool
-    /// 正文有未落盘的改动。
-    var bodyDirty = false
-    /// 上一次成功写盘的正文快照，用来只重写变化页。
-    var lastSavedManuscript: String?
-    /// 保存时落下的块索引；阅读页按块取页，不必拼全文。
-    @ObservationIgnored var bodyBlocks: [BodyBlock]?
-    @ObservationIgnored var bodyPageCount = 0
-    @ObservationIgnored var bodyUTF16Length = 0
-    @ObservationIgnored var bodyPageStartOffsets: [Int] = []
-    @ObservationIgnored let recallIndexCache = RecallIndexCache()
+    @ObservationIgnored var onSaveError: ((String) -> Void)?
 
-    /// 编辑器窗口状态：仅保留正文末尾指定页数，起止均对齐分页边界。
-    /// 避免编辑与保存时将全量文本加载至内存。
-    @ObservationIgnored var editorWindow: WindowedEditorState?
+    // MARK: - 便捷只读/转发入口（单一真相源在组合对象内）
+
+    var manuscriptRevision: Int { manuscriptDoc.manuscriptRevision }
+    var manuscriptCharacterCount: Int { manuscriptDoc.manuscriptCharacterCount }
+    var bodyLoaded: Bool { manuscriptDoc.bodyLoaded }
+    var bodyDirty: Bool { manuscriptDoc.bodyDirty }
+    var bodyBlocks: [BodyBlock]? { manuscriptDoc.bodyBlocks }
+    var bodyPageCount: Int { manuscriptDoc.bodyPageCount }
+    var bodyUTF16Length: Int { manuscriptDoc.bodyUTF16Length }
+    var bodyPageStartOffsets: [Int] { manuscriptDoc.bodyPageStartOffsets }
+    var isWindowEditing: Bool { manuscriptDoc.isWindowEditing }
+    var editorWindowStart: Int { manuscriptDoc.editorWindowStart }
+    var editorText: String { manuscriptDoc.editorText }
+    var editorLength: Int { manuscriptDoc.editorLength }
+    var canReadByPage: Bool { manuscriptDoc.canReadByPage }
+    var manuscript: String { manuscriptDoc.manuscript }
+    var manuscriptLength: Int { manuscriptDoc.manuscriptLength }
+    var manuscriptUTF16Length: Int { manuscriptDoc.manuscriptUTF16Length }
+
+    func editorLocalCursor(_ global: Int) -> Int { manuscriptDoc.editorLocalCursor(global) }
+    func editorGlobalCursor(_ local: Int) -> Int { manuscriptDoc.editorGlobalCursor(local) }
+    func pageStartOffset(for pageIndex: Int) -> Int { manuscriptDoc.pageStartOffset(for: pageIndex) }
+    func bodyPage(_ index: Int) -> String? { manuscriptDoc.bodyPage(index) }
+    func beginWindowedEditing() { manuscriptDoc.beginWindowedEditing() }
+    func updateEditorText(_ text: String, editedRange: NSRange? = nil, replacementUTF16Length: Int = 0) {
+        manuscriptDoc.updateEditorText(text, editedRange: editedRange, replacementUTF16Length: replacementUTF16Length)
+    }
+    func reloadEditorWindow(containing offset: Int) { manuscriptDoc.reloadEditorWindow(containing: offset) }
+    func finishWindowEditing() { manuscriptDoc.finishWindowEditing() }
+    func loadManuscriptIfNeeded() { manuscriptDoc.loadManuscriptIfNeeded() }
+    func readManuscriptTail(maxUTF16: Int) -> String { manuscriptDoc.readManuscriptTail(maxUTF16: maxUTF16) }
+    func noteManuscriptEdited() { manuscriptDoc.noteManuscriptEdited() }
+    func refreshDerivedValues() { manuscriptDoc.refreshDerivedValues() }
+    func scanChaptersIfNeeded(_ source: String, updatesCharacterCount: Bool = false) {
+        manuscriptDoc.scanChaptersIfNeeded(source, updatesCharacterCount: updatesCharacterCount)
+    }
 
     init(
         project: Project,
         payload: ProjectPayload,
         store: FileStore,
-        readOnly: Bool = false
+        readOnly: Bool = false,
+        hasPreloadedBodyMeta: Bool = false,
+        preloadedBodyMeta: FileStore.BodyMeta? = nil,
+        preloadedSnapshots: [RequestSnapshot]? = nil
     ) {
         self.project = project
-        self.payload = payload
+        var initialPayload = payload
+        _ = initialPayload.recoverInterruptedGeneration()
+        self.payload = initialPayload
         self.store = store
         self.isReadOnly = readOnly
-        self.bodyLoaded = !payload.manuscript.isEmpty
-        self.lastSavedManuscript = bodyLoaded ? payload.manuscript : nil
-        self.manuscriptCharacterCount = payload.manuscript.isEmpty
-            ? (project.bodyCharacterCount ?? 0)
-            : payload.manuscript.count
-        // 旧 project.json 没有正文字段时，用 body.meta 补齐（不碰正文密文）。
-        // 块索引/页数也在这里读出来，阅读页打开时直接用。
-        let meta = store.loadBodyMeta(project.id)
-        self.bodyBlocks = meta?.blocks
-        self.bodyPageCount = meta?.pageCount ?? 0
-        self.bodyUTF16Length = meta?.utf16Length ?? project.bodyUTF16Length ?? 0
-        self.bodyPageStartOffsets = meta?.pageStartOffsets ?? []
-        if payload.manuscript.isEmpty, let meta {
-            self.manuscriptCharacterCount = meta.characterCount
+
+        let meta = hasPreloadedBodyMeta ? preloadedBodyMeta : store.loadBodyMeta(project.id)
+        if initialPayload.manuscript.isEmpty, let meta {
             self.project.bodyCharacterCount = meta.characterCount
             self.project.bodyUTF16Length = meta.utf16Length
         }
-        // 若上次进程在生成中途异常退出：将断点状态转换为明确的中断标记。
-        _ = self.payload.recoverInterruptedGeneration()
-        // 章节信息属于派生索引，缺失时置于后台异步扫描补齐，避免阻塞会话初始化。
-        if payload.chapters.isEmpty, !payload.manuscript.isEmpty {
-            scanChaptersIfNeeded(payload.manuscript)
+
+        self.manuscriptDoc = ManuscriptDocument(
+            projectID: project.id,
+            store: store,
+            initialManuscript: initialPayload.manuscript,
+            projectBodyCharacterCount: self.project.bodyCharacterCount,
+            projectBodyUTF16Length: self.project.bodyUTF16Length,
+            meta: meta
+        )
+        self.conversation = ConversationStore(
+            messages: initialPayload.messages,
+            composerDraft: initialPayload.composerDraft,
+            generatingMessageID: initialPayload.generatingMessageID,
+            interruptedMessageIDs: initialPayload.interruptedMessageIDs ?? [],
+            requestSnapshots: preloadedSnapshots ?? store.loadRequestSnapshots(project.id)
+        )
+        self.streaming = StreamingRunEngine()
+
+        wireComposedCollaborators()
+
+        if initialPayload.chapters.isEmpty, !initialPayload.manuscript.isEmpty {
+            manuscriptDoc.scanChaptersIfNeeded(initialPayload.manuscript)
         }
     }
 
-    // MARK: - 正文变更回调
+    private func wireComposedCollaborators() {
+        manuscriptDoc.readProjectTitle = { [weak self] in self?.project.title ?? "" }
+        manuscriptDoc.isReadOnly = { [weak self] in self?.isReadOnly ?? true }
+        manuscriptDoc.isPayloadSaveInFlight = { [weak self] in self?.isPayloadSaveInFlight ?? false }
+        manuscriptDoc.readManuscriptBuffer = { [weak self] in self?.payload.manuscript ?? "" }
+        manuscriptDoc.writeManuscriptBuffer = { [weak self] text in self?.payload.manuscript = text }
+        manuscriptDoc.readChapters = { [weak self] in self?.payload.chapters ?? [] }
+        manuscriptDoc.writeChapters = { [weak self] chapters in self?.payload.chapters = chapters }
+        manuscriptDoc.onScheduleBodySave = { [weak self] in self?.scheduleBodySave() }
+        manuscriptDoc.onDidMutateContent = { [weak self] in self?.recallIndexCache.invalidate() }
+        manuscriptDoc.onAdjustOffsets = { [weak self] oldText, newText, baseOffset, editedRange, replacementLength in
+            self?.adjustOffsetsForManuscriptEdit(
+                oldText: oldText,
+                newText: newText,
+                baseOffset: baseOffset,
+                editedRange: editedRange,
+                replacementUTF16Length: replacementLength
+            )
+        }
+        manuscriptDoc.onReadOnlyTriggered = { [weak self] message in
+            self?.isReadOnly = true
+            self?.onSaveError?(message)
+        }
 
-    /// 正文内容变更后失效长文召回的索引缓存。
-    func didMutateManuscriptContent() {
-        recallIndexCache.invalidate()
+        conversation.onScheduleSave = { [weak self] in self?.scheduleSave() }
+        conversation.onInvalidateReFoldBoundary = { [weak self] turnIndex in
+            self?.invalidateReFoldBoundary(fromTurnIndex: turnIndex)
+        }
+
+        streaming.bind(
+            conversation: conversation,
+            scheduleCheckpoint: { [weak self] in self?.scheduleGenerationCheckpoint() },
+            saveNow: { [weak self] in self?.saveNow() },
+            saveNowAndWait: { [weak self] in await self?.saveNowAndWait() }
+        )
     }
 
     // MARK: - 落盘
-
-    /// 落盘失败时通知外层。`AppStore` 在创建会话时接到全局错误条：
-    /// 磁盘满/写入失败不能静默把「保存中」熄掉，让用户误以为已保存。
-    @ObservationIgnored var onSaveError: ((String) -> Void)?
 
     func scheduleSave() {
         guard !isReadOnly, !savesQuiesced else { return }
@@ -171,7 +213,6 @@ final class ProjectSession: WindowedManuscriptSession {
         scheduleSaveTask()
     }
 
-    /// 历史消息被删改、撤回或重插后，同步收拢 ReFold 边界并持久化。
     func invalidateReFoldBoundary(fromTurnIndex turnIndex: Int) {
         let before = payload.reFoldBoundary
         payload.reFoldBoundary.invalidate(fromTurnIndex: turnIndex)
@@ -180,20 +221,14 @@ final class ProjectSession: WindowedManuscriptSession {
         }
     }
 
-    /// 正文与章节改动的保存入口；不主动改写 `nextSaveKind`，避免把已排队保存降级为只写正文。
     func scheduleBodySave() {
         guard !isReadOnly, !savesQuiesced else { return }
-        // 如果已经排了一次全量保存，不能被降级成只写正文。
         scheduleSaveTask()
     }
 
-    /// 生成期检查点：只重写 payload.json 里新收的增量与生成标记。
-    ///
-    /// 不走 `.all`：正文页没变，`payload.manuscript` 还在内存里；每 3 秒把
-    /// 56 万字正文重新编码一遍纯属浪费。正文有未落盘的改动时才升级成全量。
     func scheduleGenerationCheckpoint() {
         guard !isReadOnly, !savesQuiesced else { return }
-        if nextSaveKind == .all || bodyDirty || editorWindow != nil {
+        if nextSaveKind == .all || manuscriptDoc.bodyDirty || manuscriptDoc.isWindowEditing {
             nextSaveKind = .all
         } else {
             nextSaveKind = .payloadOnly
@@ -215,26 +250,16 @@ final class ProjectSession: WindowedManuscriptSession {
         flushSave()
     }
 
-    /// 落盘并等写盘真正结束。
-    ///
-    /// `saveNow()` 只负责起后台写盘；导出、退后台、切书这些「接下来要读磁盘」
-    /// 的路径必须等它落完，否则会读到上一版内容。
     func saveNowAndWait() async {
         guard !isReadOnly, !savesQuiesced else { return }
         nextSaveKind = .all
         flushSave()
-        // 写盘期间可能又排了下一轮（编辑仍在继续）：最多再等两轮。
         for _ in 0..<3 {
             await payloadSaveChannel.waitForCompletion()
             if !payloadSaveChannel.isInFlight { break }
         }
     }
 
-    /// 导入覆盖同名书之前调用：停掉挂起保存，等正在进行的写盘结束。
-    ///
-    /// 返回后没有挂起保存、也没有进行中的写盘。在 `resumeSaving()` 或
-    /// `replaceLoadedState(...)` 之前，任何编辑都只留在内存，不落盘。
-    /// 挂起的编辑会先落一次盘：导入失败时用户刚打的字不能丢。
     func quiesceSaves() async {
         payloadSaveChannel.cancelDebounce()
         payloadSaveChannel.clearQueued()
@@ -254,18 +279,15 @@ final class ProjectSession: WindowedManuscriptSession {
         isDirty = false
     }
 
-    /// 这本书没有被导入覆盖（或写盘失败回滚）时恢复保存。
     func resumeSaving() {
         savesQuiesced = false
     }
 
-    /// 两类范围合并：相同就保持，不同就升级成全量。
     private static func merge(_ lhs: SaveKind?, _ rhs: SaveKind) -> SaveKind {
         guard let lhs, lhs != rhs else { return lhs ?? rhs }
         return .all
     }
 
-    /// 两段正文从哪一页开始不同；只在后台写盘时调用。
     private nonisolated static func changedPageIndex(
         previous: String?,
         current: String,
@@ -313,58 +335,46 @@ final class ProjectSession: WindowedManuscriptSession {
         let kind = nextSaveKind
         nextSaveKind = .bodyOnly
 
-        // 上一次编码还没结束时不要并排再起一个，只记一个“待保存”。
-        // 完成后用最新 payload 再写一次，保证最后一次修改一定落盘。
         guard !payloadSaveChannel.isInFlight else {
             payloadSaveChannel.enqueue(kind, merge: Self.merge)
             return
         }
         let generation = payloadSaveChannel.beginInFlight()
 
-        // 正文没加载过、也没改过，就不要拿空串覆盖正文页。
-        // payload-only 检查点不碰正文页，也不去动 bodyDirty 标记。
-        let windowSnapshot = kind == .payloadOnly ? nil : editorWindow
-        let bodySnapshot: String? = (kind == .payloadOnly || windowSnapshot != nil)
-            ? nil
-            : ((bodyLoaded || bodyDirty) ? payload.manuscript : nil)
-        let hadBodyDirty = bodyDirty
-        if kind != .payloadOnly {
-            bodyDirty = false
+        let bodySave = manuscriptDoc.beginSaveSnapshot(payloadOnly: kind == .payloadOnly)
+        let hadSnapshotsDirty = conversation.snapshotsDirty
+        let snapshotsToSave: [RequestSnapshot]? = hadSnapshotsDirty ? conversation.requestSnapshots : nil
+        if hadSnapshotsDirty {
+            conversation.snapshotsDirty = false
         }
 
         project.updatedAt = Date()
         project.revision += 1
         let baseProjectSnapshot = project
-        // payload 是值类型，拷一份丢后台去编码写盘。整份 JSON 编码 56 万字的正文
-        // 在主线程做会掉帧，这活儿不该占 UI 线程。
-        let payloadSnapshot = payload
-        // 只要正文页已落盘（或在本次写入中即将落盘），写 payload.json 时一律裁掉 manuscript，
-        // 避免 `.all` 保存把 500K+ 字正文重复序列化进 payload.json。
-        let hasPersistedBodyPages = bodyPageCount > 0 || lastSavedManuscript != nil
+        var payloadSnapshot = payload
+        conversation.apply(to: &payloadSnapshot)
         let store = self.store
-        let previousManuscript = lastSavedManuscript
-        let previousPageStartOffsets = bodyPageStartOffsets
-        let previousPageCount = bodyPageCount
-        // 先保留 dirty，等编码真正结束再清；期间界面显示“保存中”是对的。
         Task.detached(priority: .utility) { [weak self] in
             let writeResult = Self.performDiskWrite(
                 store: store,
                 kind: kind,
                 baseProject: baseProjectSnapshot,
                 payloadSnapshot: payloadSnapshot,
-                windowSnapshot: windowSnapshot,
-                bodySnapshot: bodySnapshot,
-                previousManuscript: previousManuscript,
-                previousPageStartOffsets: previousPageStartOffsets,
-                previousPageCount: previousPageCount,
-                hasPersistedBodyPages: hasPersistedBodyPages
+                snapshotsToSave: snapshotsToSave,
+                windowSnapshot: bodySave.window,
+                bodySnapshot: bodySave.body,
+                previousManuscript: bodySave.previousManuscript,
+                previousPageStartOffsets: bodySave.previousPageStartOffsets,
+                previousPageCount: bodySave.previousPageCount,
+                hasPersistedBodyPages: bodySave.hasPersistedBodyPages
             )
             guard let self else { return }
             await MainActor.run {
                 self.finishFlushSave(
                     writeResult: writeResult,
-                    bodySnapshot: bodySnapshot,
-                    hadBodyDirty: hadBodyDirty,
+                    bodySnapshot: bodySave.body,
+                    hadBodyDirty: bodySave.hadBodyDirty,
+                    hadSnapshotsDirty: hadSnapshotsDirty,
                     generation: generation
                 )
             }
@@ -394,6 +404,7 @@ final class ProjectSession: WindowedManuscriptSession {
         kind: SaveKind,
         baseProject: Project,
         payloadSnapshot: ProjectPayload,
+        snapshotsToSave: [RequestSnapshot]?,
         windowSnapshot: WindowedEditorState?,
         bodySnapshot: String?,
         previousManuscript: String?,
@@ -415,6 +426,13 @@ final class ProjectSession: WindowedManuscriptSession {
             try store.saveProject(projectSnapshot)
         } catch {
             result.record(error)
+        }
+        if let snapshotsToSave {
+            do {
+                try store.saveRequestSnapshots(snapshotsToSave, projectID: projectSnapshot.id)
+            } catch {
+                result.record(error)
+            }
         }
         let bodyWrite = writeBody(
             store: store,
@@ -480,7 +498,7 @@ final class ProjectSession: WindowedManuscriptSession {
         var outcome = BodyWriteOutcome()
         do {
             if let windowSnapshot {
-                try store.saveBodyWindow(
+                outcome.meta = try store.saveBodyWindow(
                     windowSnapshot.text,
                     startPage: windowSnapshot.startPage,
                     windowStart: windowSnapshot.start,
@@ -489,7 +507,7 @@ final class ProjectSession: WindowedManuscriptSession {
                     projectID: projectID
                 )
             } else if let bodySnapshot {
-                try store.saveBody(
+                outcome.meta = try store.saveBody(
                     bodySnapshot,
                     chapters: chapters,
                     projectID: projectID,
@@ -504,7 +522,6 @@ final class ProjectSession: WindowedManuscriptSession {
                 return outcome
             }
             outcome.saved = true
-            outcome.meta = store.loadBodyMeta(projectID)
         } catch {
             outcome.error = error
         }
@@ -534,6 +551,7 @@ final class ProjectSession: WindowedManuscriptSession {
         writeResult: FlushWriteResult,
         bodySnapshot: String?,
         hadBodyDirty: Bool,
+        hadSnapshotsDirty: Bool,
         generation: Int
     ) {
         guard payloadSaveChannel.generation == generation else { return }
@@ -541,37 +559,32 @@ final class ProjectSession: WindowedManuscriptSession {
             project.bodyCharacterCount = chars
             project.bodyUTF16Length = utf16
         }
-        if writeResult.savedBody { lastSavedManuscript = bodySnapshot }
-        if let savedMeta = writeResult.savedMeta {
-            bodyBlocks = savedMeta.blocks
-            bodyPageCount = savedMeta.pageCount
-            bodyUTF16Length = savedMeta.utf16Length
-            bodyPageStartOffsets = savedMeta.pageStartOffsets
-            manuscriptCharacterCount = savedMeta.characterCount
-        }
+        manuscriptDoc.applySaveResult(
+            savedBody: writeResult.savedBody,
+            bodySnapshot: bodySnapshot,
+            savedMeta: writeResult.savedMeta,
+            failed: writeResult.firstError != nil,
+            hadBodyDirty: hadBodyDirty
+        )
         payloadSaveChannel.endInFlight()
         if let firstError = writeResult.firstError {
-            // 保持 dirty，但不再自动重试：磁盘满时每 2 秒重试只会更糟。
-            if hadBodyDirty { bodyDirty = true }
+            if hadSnapshotsDirty { conversation.snapshotsDirty = true }
             isDirty = true
             payloadSaveChannel.clearQueued()
             onSaveError?("保存失败：\(firstError.localizedDescription)")
             return
         }
         if savesQuiesced {
-            // 静默期若有排队改动，保留 isDirty 交由 quiesceSaves 补写，避免丢弃写盘期间的新编辑。
             let hadQueued = payloadSaveChannel.takeQueued() != nil
             isDirty = hadQueued
         } else if let queued = payloadSaveChannel.takeQueued() {
             nextSaveKind = Self.merge(nextSaveKind, queued)
-            // 快照之后 payload 又变了：用最新内容再写一次。
             flushSave()
         } else {
             isDirty = false
         }
     }
 
-    /// 跨线程分页读取正文切片（优先逐页加载密文），供提示词组装与长文召回复用。
     nonisolated static func loadManuscriptPages(
         projectID: String,
         canReadByPage: Bool,
@@ -590,4 +603,8 @@ final class ProjectSession: WindowedManuscriptSession {
     }
 }
 
-extension ProjectSession: ManagedProjectSession {}
+extension ProjectSession: ManagedProjectSession {
+    var hasPendingAuxSave: Bool { conversation.snapshotsDirty }
+    var isStreaming: Bool { streaming.isGenerating }
+    func flushPendingStreamDelta() { streaming.checkpoint() }
+}

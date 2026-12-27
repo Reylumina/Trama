@@ -1,4 +1,3 @@
-import CoreModelKit
 import Foundation
 
 /// 流式 `<think>...</think>` 标签剥离状态机：按标签边界自动拆分为 `.reasoning` 与 `.delta`，支持标签被 SSE 分片截断。

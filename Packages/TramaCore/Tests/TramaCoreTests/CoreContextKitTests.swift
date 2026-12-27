@@ -1,4 +1,5 @@
 import CoreContextKit
+import CoreLLMKit
 import CoreModelKit
 import Foundation
 import Testing
@@ -12,24 +13,6 @@ struct CoreContextKitTests {
     )
     func tokenEstimatorMatchesExpectedFormula(text: String, expected: Int) {
         #expect(TokenEstimator.estimate(text) == expected)
-    }
-
-    @Test(
-        "ModelContextCatalog 返回现役模型与未知模型的本地兜底上下文窗口",
-        arguments: [
-            ("deepseek-flash", 1_000_000),
-            ("gpt-6.3-astra", 1_000_000),
-            ("claude-opus-5-6", 1_000_000),
-            ("gemini-4-neon", 1_000_000),
-            ("qwen4-max", 1_000_000),
-            ("glm-5.4", 1_000_000),
-            ("kimi-k3.1-pro", 1_000_000),
-            ("minimax-m4", 1_000_000),
-            ("unknown-model", 128_000),
-        ]
-    )
-    func tokenEstimatorContextWindow(model: String, expected: Int) {
-        #expect(ModelContextCatalog.contextWindow(for: model) == expected)
     }
 
     @Test func tokenEstimatorScalarsAndSlices() {
@@ -72,16 +55,14 @@ struct CoreContextKitTests {
         let plan = try PromptBudget.make(
             inputBudgetTokens: 32_768,
             reservedOutputTokens: 30_000,
-            model: "deepseek-flash",
-            contextWindowOverride: 64_000
+            contextWindow: 64_000
         )
         #expect(plan.effectiveInputBudget == 32_768)
 
         let followModel = try PromptBudget.make(
             inputBudgetTokens: 0,
             reservedOutputTokens: 30_000,
-            model: "deepseek-flash",
-            contextWindowOverride: 1_000_000
+            contextWindow: 1_000_000
         )
         #expect(followModel.effectiveInputBudget == 1_000_000 - 30_000 - 1_024)
 
@@ -89,8 +70,7 @@ struct CoreContextKitTests {
             try PromptBudget.make(
                 inputBudgetTokens: 8_000,
                 reservedOutputTokens: 8_000,
-                model: "unknown-model",
-                contextWindowOverride: 8_192
+                contextWindow: 8_192
             )
         }
     }
@@ -236,5 +216,36 @@ struct CoreContextKitTests {
         }
         #expect(chunks.first?.startCodePoint == 0)
         #expect(chunks.last?.endCodePoint == scalars.count)
+    }
+
+    @Test("ReFoldManager 在 allowRestoreTool=true 时仍不跨折叠边界去重活跃窗口工具结果")
+    func reFoldDoesNotDeduplicateAcrossFoldBoundaryWhenRestoreEnabled() {
+        let duplicateOutput = "第 12 页：" + String(repeating: "旧码头账册记录盐引去向。", count: 14)
+        let history: [LLMMessage] = [
+            .user("第零轮：" + String(repeating: "旧日船契。", count: 60)),
+            .assistant("第一轮：" + String(repeating: "码头往事。", count: 60)),
+            .toolResult(callID: "tc_old", content: duplicateOutput),
+            .user("第二轮：" + String(repeating: "核对账册。", count: 8)),
+            .assistant("第二轮回复：" + String(repeating: "查验细节。", count: 8)),
+            .toolResult(callID: "tc_new", content: duplicateOutput),
+            .user("最近第一轮。"),
+            .assistant("最近回复一。"),
+            .user("最近第二轮。"),
+            .assistant("最近回复二。"),
+            .user("最近第三轮。"),
+            .assistant("最近回复三。"),
+        ]
+        let plan = ReFoldManager.apply(
+            history: history,
+            boundary: ReFoldBoundary(boundaryTurnIndex: 0, stride: 3),
+            effectiveInputBudget: 1_024,
+            allowRestoreTool: true
+        )
+        let joined = plan.messages.map(\.content).joined(separator: "\n")
+        #expect(plan.updatedBoundary.boundaryTurnIndex >= 3)
+        #expect(plan.deduplicatedToolCount == 0)
+        #expect(plan.updatedBoundary.deduplicatedStubs.isEmpty)
+        #expect(!joined.contains("重复工具结果"))
+        #expect(joined.contains("旧码头账册记录盐引去向"))
     }
 }

@@ -2,6 +2,7 @@
 //
 // 集中管理正文与气泡排版换算，确保流式视图与静态气泡具有一致的高度与行距。
 
+import CoreModelKit
 import Foundation
 import SwiftUI
 import UIKit
@@ -15,7 +16,8 @@ enum WriterTypography {
     }
 
     private final class AttributedDocCacheKey: NSObject, @unchecked Sendable {
-        let text: String
+        let contentHash: String
+        let textLength: Int
         let fontSize: CGFloat
         let lineHeight: Double
         let alignsLastLine: Bool
@@ -23,14 +25,16 @@ enum WriterTypography {
         let darkColor: ColorSignature
 
         init(
-            text: String,
+            contentHash: String,
+            textLength: Int,
             fontSize: CGFloat,
             lineHeight: Double,
             alignsLastLine: Bool,
             lightColor: ColorSignature,
             darkColor: ColorSignature
         ) {
-            self.text = text
+            self.contentHash = contentHash
+            self.textLength = textLength
             self.fontSize = fontSize
             self.lineHeight = lineHeight
             self.alignsLastLine = alignsLastLine
@@ -41,7 +45,8 @@ enum WriterTypography {
 
         override func isEqual(_ object: Any?) -> Bool {
             guard let other = object as? AttributedDocCacheKey else { return false }
-            return text == other.text
+            return textLength == other.textLength
+                && contentHash == other.contentHash
                 && fontSize == other.fontSize
                 && lineHeight == other.lineHeight
                 && alignsLastLine == other.alignsLastLine
@@ -51,7 +56,8 @@ enum WriterTypography {
 
         override var hash: Int {
             var hasher = Hasher()
-            hasher.combine(text)
+            hasher.combine(contentHash)
+            hasher.combine(textLength)
             hasher.combine(fontSize)
             hasher.combine(lineHeight)
             hasher.combine(alignsLastLine)
@@ -67,6 +73,7 @@ enum WriterTypography {
     private static let documentCache: NSCache<AttributedDocCacheKey, NSAttributedString> = {
         let cache = NSCache<AttributedDocCacheKey, NSAttributedString>()
         cache.countLimit = 64
+        cache.totalCostLimit = 4 * 1_024 * 1_024
         return cache
     }()
     /// 正文行高倍数。流式气泡、正文编辑器、阅读页默认 1.3。
@@ -190,7 +197,7 @@ enum WriterTypography {
             foregroundColor: foregroundColor
         )
         if let cacheKey {
-            documentCache.setObject(result, forKey: cacheKey)
+            documentCache.setObject(result, forKey: cacheKey, cost: result.length * 4)
         }
         return result
     }
@@ -208,7 +215,8 @@ enum WriterTypography {
             return nil
         }
         return AttributedDocCacheKey(
-            text: text,
+            contentHash: ContentHash.of(text),
+            textLength: text.utf16.count,
             fontSize: fontSize,
             lineHeight: lineHeight,
             alignsLastLine: alignsLastLine,

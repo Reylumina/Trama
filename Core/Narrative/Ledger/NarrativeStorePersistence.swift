@@ -10,13 +10,14 @@ extension NarrativeStore {
 
     private struct SaveContext {
         let projectID: String
+        let narrativeDir: URL
         let entitiesDir: URL
         let encoder: JSONEncoder
         let fileManager: FileManager
         let canDiff: Bool
     }
 
-    /// 增量落盘叙事状态：按内容快照判脏，剧情时间线直接加密原子写入 `story_graph.json`。
+    /// 通过同目录暂存区原子提交叙事状态，避免中途崩溃或写失败导致 `narrative/*` 半写入。
     func saveWorkspace(
         _ workspace: NarrativeState,
         previous: NarrativeState?,
@@ -24,58 +25,76 @@ extension NarrativeStore {
         expectedWriteToken: UInt64? = nil
     ) throws {
         do {
-            try Self.withProjectLock(for: projectID) {
-                if let expectedWriteToken {
-                    let currentToken = Self.currentWriteToken(for: projectID)
-                    guard currentToken == expectedWriteToken else {
-                        Self.logger.debug(
-                            "跳过过期叙事写入 projectID=\(projectID, privacy: .private) expected=\(expectedWriteToken) current=\(currentToken)"
-                        )
-                        return
-                    }
-                }
-                if let previous, workspace.hasSameRevision(as: previous), hasWorkspace(projectID: projectID) {
+            if let expectedWriteToken {
+                let currentToken = Self.currentWriteToken(for: projectID)
+                guard currentToken == expectedWriteToken else {
+                    Self.logger.debug(
+                        "跳过过期叙事写入 projectID=\(projectID, privacy: .private) expected=\(expectedWriteToken) current=\(currentToken)"
+                    )
                     return
                 }
+            }
+            if let previous, workspace.hasSameRevision(as: previous), hasWorkspace(projectID: projectID) {
+                return
+            }
 
-                let fm = FileManager.default
-                let dir = narrativeDirectory(projectID)
-                let entDir = entitiesDirectory(projectID)
-                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                try fm.createDirectory(at: entDir, withIntermediateDirectories: true)
+            let fm = FileManager.default
+            let targetDir = narrativeDirectory(projectID)
+            let parentDir = targetDir.deletingLastPathComponent()
+            let stagingDir = parentDir.appendingPathComponent(".narrative-staging-\(UUID().uuidString)", isDirectory: true)
+            let stagingEntitiesDir = stagingDir.appendingPathComponent("entities", isDirectory: true)
+            defer {
+                if fm.fileExists(atPath: stagingDir.path) {
+                    try? fm.removeItem(at: stagingDir)
+                }
+            }
 
-                let canDiff = previous != nil
-                    && fm.fileExists(atPath: manifestURL(projectID).path)
-                    && fm.fileExists(atPath: storyGraphURL(projectID).path)
-                    && fm.fileExists(atPath: pyramidURL(projectID).path)
-                let ctx = SaveContext(
-                    projectID: projectID,
-                    entitiesDir: entDir,
-                    encoder: Self.makeEncoder(),
-                    fileManager: fm,
-                    canDiff: canDiff
-                )
+            try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+            if fm.fileExists(atPath: targetDir.path) {
+                try fm.copyItem(at: targetDir, to: stagingDir)
+                try fm.createDirectory(at: stagingEntitiesDir, withIntermediateDirectories: true)
+            } else {
+                try fm.createDirectory(at: stagingEntitiesDir, withIntermediateDirectories: true)
+            }
 
-                let graphChanged = try writeStoryGraphIfNeeded(workspace, previous: previous, ctx: ctx)
-                try writeLedgersIfNeeded(workspace, previous: previous, graphChanged: graphChanged, ctx: ctx)
-                try writePyramidIfNeeded(workspace, previous: previous, ctx: ctx)
+            let canDiff = previous != nil
+                && fm.fileExists(atPath: stagingDir.appendingPathComponent("manifest.json").path)
+                && fm.fileExists(atPath: stagingDir.appendingPathComponent("story_graph.json").path)
+                && fm.fileExists(atPath: stagingDir.appendingPathComponent("pyramid.json").path)
+            let ctx = SaveContext(
+                projectID: projectID,
+                narrativeDir: stagingDir,
+                entitiesDir: stagingEntitiesDir,
+                encoder: Self.makeEncoder(),
+                fileManager: fm,
+                canDiff: canDiff
+            )
 
-                let sortedIDs = workspace.entityPages.keys.sorted()
-                let (entitiesChanged, expectedEntityFiles) = try writeEntitiesIfNeeded(
-                    workspace,
-                    previous: previous,
-                    sortedEntityIDs: sortedIDs,
-                    ctx: ctx
-                )
-                try writeManifestIfNeeded(
-                    workspace,
-                    previous: previous,
-                    sortedEntityIDs: sortedIDs,
-                    entitiesChanged: entitiesChanged,
-                    ctx: ctx
-                )
-                // 仅在 manifest.json 落盘后再清理孤立文件，防止崩溃时 manifest 引用已删文件导致叙事状态损坏。
-                pruneOrphanEntityFiles(expectedEntityFiles, in: entDir, fileManager: fm)
+            let graphChanged = try writeStoryGraphIfNeeded(workspace, previous: previous, ctx: ctx)
+            try writeLedgersIfNeeded(workspace, previous: previous, graphChanged: graphChanged, ctx: ctx)
+            try writePyramidIfNeeded(workspace, previous: previous, ctx: ctx)
+
+            let sortedIDs = workspace.entityPages.keys.sorted()
+            let (entitiesChanged, expectedEntityFiles) = try writeEntitiesIfNeeded(
+                workspace,
+                previous: previous,
+                sortedEntityIDs: sortedIDs,
+                ctx: ctx
+            )
+            try writeManifestIfNeeded(
+                workspace,
+                previous: previous,
+                sortedEntityIDs: sortedIDs,
+                entitiesChanged: entitiesChanged,
+                ctx: ctx
+            )
+            pruneOrphanEntityFiles(expectedEntityFiles, in: stagingEntitiesDir, fileManager: fm)
+
+            // 原子切换暂存目录至正式 `narrative/` 目录。
+            if fm.fileExists(atPath: targetDir.path) {
+                _ = try fm.replaceItemAt(targetDir, withItemAt: stagingDir)
+            } else {
+                try fm.moveItem(at: stagingDir, to: targetDir)
             }
         } catch {
             Self.logger.error(
@@ -94,7 +113,7 @@ extension NarrativeStore {
         if graphChanged {
             try fileStore.writeEncrypted(
                 try ctx.encoder.encode(workspace.storyGraph),
-                to: storyGraphURL(ctx.projectID)
+                to: ctx.narrativeDir.appendingPathComponent("story_graph.json")
             )
         }
         return graphChanged
@@ -106,7 +125,8 @@ extension NarrativeStore {
         graphChanged: Bool,
         ctx: SaveContext
     ) throws {
-        let ledgersPathExists = ctx.fileManager.fileExists(atPath: ledgersURL(ctx.projectID).path)
+        let targetURL = ctx.narrativeDir.appendingPathComponent("ledgers.json")
+        let ledgersPathExists = ctx.fileManager.fileExists(atPath: targetURL.path)
         let headChanged = previous?.storyGraph.headNodeID != workspace.storyGraph.headNodeID
         let currentLedger = NarrativeLedger(state: workspace)
         let previousLedger = previous.map { NarrativeLedger(state: $0) }
@@ -123,7 +143,7 @@ extension NarrativeStore {
         }
         try fileStore.writeEncrypted(
             try ctx.encoder.encode(currentLedger),
-            to: ledgersURL(ctx.projectID)
+            to: targetURL
         )
     }
 
@@ -138,7 +158,7 @@ extension NarrativeStore {
         let bundle = PyramidBundle(pyramid: workspace.pyramid, anchorIndex: workspace.anchorIndex)
         try fileStore.writeEncrypted(
             try ctx.encoder.encode(bundle),
-            to: pyramidURL(ctx.projectID)
+            to: ctx.narrativeDir.appendingPathComponent("pyramid.json")
         )
     }
 
@@ -181,7 +201,6 @@ extension NarrativeStore {
             || previous?.schemaVersion != workspace.schemaVersion
             || previous?.reFoldBoundary != workspace.reFoldBoundary
             || previous?.preservedStyle != workspace.preservedStyle
-            || previous?.latestStyleLint != workspace.latestStyleLint
             || previous?.pendingSyncNodeIDs != workspace.pendingSyncNodeIDs
             || previous?.syncedManuscriptUTF16Offset != workspace.syncedManuscriptUTF16Offset
             || previous?.activePOVCharacterID != workspace.activePOVCharacterID
@@ -194,7 +213,6 @@ extension NarrativeStore {
             schemaVersion: workspace.schemaVersion,
             reFoldBoundary: workspace.reFoldBoundary,
             preservedStyle: workspace.preservedStyle,
-            latestStyleLint: workspace.latestStyleLint,
             entityIDs: sortedEntityIDs,
             pendingSyncNodeIDs: workspace.pendingSyncNodeIDs,
             syncedManuscriptUTF16Offset: workspace.syncedManuscriptUTF16Offset,
@@ -203,7 +221,7 @@ extension NarrativeStore {
         )
         try fileStore.writeEncrypted(
             try ctx.encoder.encode(manifest),
-            to: manifestURL(ctx.projectID)
+            to: ctx.narrativeDir.appendingPathComponent("manifest.json")
         )
     }
 

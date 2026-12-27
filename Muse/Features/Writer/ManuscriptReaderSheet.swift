@@ -33,7 +33,9 @@ struct ManuscriptReaderSheet: View {
     @State private var rewritePayload: RewritePayload?
     /// 正文编辑器的撤销栈状态：编辑时 ⋯ 菜单里的「撤销 / 重做」跟着它变。
     @State private var undoState: WriterUndoState?
+    @State private var editorFlusher = ManuscriptTextEditorFlusher()
     @State private var isExportingBody = false
+    @State private var isImportingBody = false
     @State private var bodyExportDocument = PlainTextFileDocument()
     @State private var bodyExportFilename = "正文.txt"
     @State private var bodyExportContentType: UTType = .plainText
@@ -104,6 +106,20 @@ struct ManuscriptReaderSheet: View {
                     finishEditing()
                 }
             }
+            .fileImporter(
+                isPresented: $isImportingBody,
+                allowedContentTypes: TextFileCodec.importContentTypes
+            ) { result in
+                switch result {
+                case .failure(let error):
+                    guard !settingsIsUserCancelled(error) else { return }
+                    store.feedback.errorMessage = "读取正文失败：\(error.localizedDescription)"
+                case .success(let url):
+                    Task { @MainActor in
+                        await loadImportedBody(from: url)
+                    }
+                }
+            }
             .sensoryFeedback(.selection, trigger: editing)
         }
     }
@@ -114,16 +130,21 @@ struct ManuscriptReaderSheet: View {
             dynamicTypeSize: dynamicTypeSize
         )
         return ManuscriptTextEditor(
-            text: Binding(
-                get: { session.editorText },
-                set: { session.updateEditorText($0) }
-            ),
+            text: session.editorText,
             cursor: editorCursor,
             scrollRequest: scrollRequest,
             fontSize: scaledFontSize,
             lineHeight: lineHeight,
             revision: session.manuscriptRevision,
             isEditable: editing,
+            flusher: editorFlusher,
+            onTextEdit: { updated, range, replacementLength in
+                session.updateEditorText(
+                    updated,
+                    editedRange: range,
+                    replacementUTF16Length: replacementLength
+                )
+            },
             onCursorInteraction: onCursorInteraction,
             onSelectionChange: { selection = $0 },
             onUndoManagerReady: { manager in
@@ -306,6 +327,7 @@ struct ManuscriptReaderSheet: View {
     }
 
     private func openRewrite() {
+        if editing { editorFlusher.flush() }
         let ns = session.editorText as NSString
         guard selection.length > 0,
               selection.location >= 0,
@@ -351,6 +373,7 @@ struct ManuscriptReaderSheet: View {
     }
 
     private func finishEditing() {
+        editorFlusher.flush()
         session.saveNow()
         session.finishWindowEditing()
         session.noteManuscriptEdited()
@@ -366,6 +389,7 @@ struct ManuscriptReaderSheet: View {
     }
 
     private func jump(to chapter: Chapter) {
+        if editing { editorFlusher.flush() }
         KeyboardSupport.dismiss()
         selection = NSRange(location: 0, length: 0)
         session.reloadEditorWindow(containing: chapter.location)
@@ -379,6 +403,7 @@ struct ManuscriptReaderSheet: View {
     /// 窗口只覆盖书末；向前扩一页，保持编辑器内存有界。
     private func loadEarlier() {
         guard session.isWindowEditing, session.editorWindowStart > 0 else { return }
+        if editing { editorFlusher.flush() }
         KeyboardSupport.dismiss()
         let target = max(0, session.editorWindowStart - 1)
         session.reloadEditorWindow(containing: target)
@@ -392,17 +417,7 @@ struct ManuscriptReaderSheet: View {
     // MARK: - TXT / Markdown 导入导出
 
     private func pickBodyImport() {
-        DocumentPickerPresenter.present(allowedContentTypes: TextFileCodec.importContentTypes) { result in
-            switch result {
-            case .failure(let error):
-                guard !settingsIsUserCancelled(error) else { return }
-                store.feedback.errorMessage = "读取正文失败：\(error.localizedDescription)"
-            case .success(let url):
-                Task { @MainActor in
-                    await loadImportedBody(from: url)
-                }
-            }
-        }
+        isImportingBody = true
     }
 
     @MainActor
@@ -437,19 +452,23 @@ struct ManuscriptReaderSheet: View {
         let title = session.project.title
         let files = store.fileStore
         Task { @MainActor in
-            let output = await TextFileCodec.loadExport(
-                session: session,
-                files: files,
-                format: format
-            )
-            guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                store.feedback.errorMessage = "当前作品暂无可导出的正文。"
-                return
+            do {
+                let output = try await TextFileCodec.loadExport(
+                    manuscriptDoc: session.manuscriptDoc,
+                    files: files,
+                    format: format
+                )
+                guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    store.feedback.errorMessage = "当前作品暂无可导出的正文。"
+                    return
+                }
+                bodyExportDocument = PlainTextFileDocument(text: output)
+                bodyExportFilename = TextFileCodec.exportFilename(title: title, format: format)
+                bodyExportContentType = format.contentType
+                isExportingBody = true
+            } catch {
+                store.feedback.errorMessage = error.localizedDescription
             }
-            bodyExportDocument = PlainTextFileDocument(text: output)
-            bodyExportFilename = TextFileCodec.exportFilename(title: title, format: format)
-            bodyExportContentType = format.contentType
-            isExportingBody = true
         }
     }
 }

@@ -91,13 +91,17 @@ public struct LLMRequest: Sendable {
             && !(toolChoiceName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
     }
 
-    public func resolveThinking(for provider: ProviderSetting) -> ResolvedThinking {
+    public func resolveThinking(
+        for provider: ProviderSetting,
+        thinkingCache: ModelThinkingCache = .shared
+    ) -> ResolvedThinking {
         ThinkingResolver.resolve(
             intent: thinkingIntent,
             provider: provider,
             model: model,
             forcesTool: hasForcedToolChoice,
-            omitThinking: omitThinking
+            omitThinking: omitThinking,
+            thinkingCache: thinkingCache
         )
     }
 }

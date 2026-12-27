@@ -21,9 +21,18 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var destination: AppDestination = RootView.launchDestination
-    @State private var activeProjectID: String? = RootView.launchProjectID
     @State private var session: ProjectSession?
     @State private var libraryVisible = false
+
+    /// 活跃书稿 ID 唯一真相源位于 `store.sessionRegistry.activeProjectID`。
+    private var activeProjectID: String? {
+        store.sessionRegistry.activeProjectID
+    }
+
+    private func selectActiveProject(_ id: String?) {
+        store.sessionRegistry.activeProjectID = id
+        PreferencesStore.shared.setActiveProjectID(id, forKey: Self.activeProjectKey)
+    }
 
     private var openingBook: Bool {
         activeProject != nil && session == nil
@@ -43,14 +52,10 @@ struct RootView: View {
         .task(id: activeProjectID) {
             await handleActiveProjectChange()
         }
-        .onChange(of: activeProjectID) { _, newValue in
-            store.sessionRegistry.activeProjectID = activeProject?.id ?? newValue
-        }
         .onChange(of: activeProject?.id) { _, newValue in
             guard newValue == nil, activeProjectID != nil else { return }
-            store.sessionRegistry.activeProjectID = nil
             session = nil
-            activeProjectID = store.activeProjects.first?.id
+            selectActiveProject(store.activeProjects.first?.id)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
@@ -93,7 +98,7 @@ struct RootView: View {
 
     private func handleAppear() {
         if activeProjectID == nil {
-            activeProjectID = store.activeProjects.first?.id
+            selectActiveProject(RootView.launchProjectID ?? store.activeProjects.first?.id)
         }
         #if DEBUG
         if LaunchArguments.opensLibrary {
@@ -104,17 +109,16 @@ struct RootView: View {
 
     private func handleActiveProjectChange() async {
         guard let project = activeProject else {
-            store.sessionRegistry.activeProjectID = nil
             session = nil
-            PreferencesStore.shared.setActiveProjectID(nil, forKey: Self.activeProjectKey)
+            if activeProjectID != nil {
+                selectActiveProject(nil)
+            }
             await store.sessionRegistry.trimCache(keeping: [])
-            if let fallback = store.activeProjects.first, activeProjectID != fallback.id {
-                activeProjectID = fallback.id
+            if let fallback = store.activeProjects.first {
+                selectActiveProject(fallback.id)
             }
             return
         }
-        store.sessionRegistry.activeProjectID = project.id
-        PreferencesStore.shared.setActiveProjectID(project.id, forKey: Self.activeProjectKey)
         if let cached = store.sessionRegistry.session(for: project.id) {
             session = cached
             await store.sessionRegistry.trimCache(keeping: [project.id])
@@ -128,7 +132,7 @@ struct RootView: View {
     }
 
     private func openProjectFromLibrary(_ project: Project) {
-        activeProjectID = project.id
+        selectActiveProject(project.id)
         libraryVisible = false
         // 从书架打开书稿时，设置页回到灵感页；已在阅读或灵感页则保持当前 Tab。
         if destination == .settings {

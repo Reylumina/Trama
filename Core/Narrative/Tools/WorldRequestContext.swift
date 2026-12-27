@@ -47,7 +47,8 @@ struct WorldRequestContext {
         failOnLength: Bool = true,
         thinkingIntent: ThinkingIntent = .disabled,
         temperature: Double = structuredTaskTemperature,
-        maxTokens: Int = NarrativeConfig.Sync.stageMaxTokens
+        maxTokens: Int = NarrativeConfig.Sync.stageMaxTokens,
+        responseFormat: LLMResponseFormat? = nil
     ) -> LLMRequest {
         LLMRequest(
             model: provider.resolvedModel,
@@ -56,7 +57,8 @@ struct WorldRequestContext {
             temperature: temperature,
             maxTokens: max(provider.maxTokens, maxTokens),
             thinkingIntent: thinkingIntent,
-            failOnLength: failOnLength
+            failOnLength: failOnLength,
+            responseFormat: responseFormat
         )
     }
 
@@ -78,8 +80,8 @@ struct WorldRequestContext {
         )
     }
 
-    /// 结构化同步请求统一走退避重试：固定关闭思考、完整输出门控与统一输出预算。
-    func completeStructured(
+    /// 纯文本后台任务请求（如金字塔摘要巩固），显式声明 `.text` 响应格式。
+    func completePlainText(
         _ messages: [LLMMessage],
         temperature: Double = Self.structuredTaskTemperature,
         maxTokens: Int = NarrativeConfig.Sync.stageMaxTokens,
@@ -91,7 +93,32 @@ struct WorldRequestContext {
             failOnLength: true,
             thinkingIntent: .disabled,
             temperature: temperature,
-            maxTokens: maxTokens
+            maxTokens: maxTokens,
+            responseFormat: .text
+        )
+        return try await Self.completeWithBackoff(
+            client: client,
+            request: request,
+            maxAttempts: maxAttempts
+        )
+    }
+
+    /// 结构化 JSON 同步请求统一走退避重试：固定关闭思考、完整输出门控与 JSON 响应格式契约。
+    func completeStructured(
+        _ messages: [LLMMessage],
+        temperature: Double = Self.structuredTaskTemperature,
+        maxTokens: Int = NarrativeConfig.Sync.stageMaxTokens,
+        maxAttempts: Int = 3,
+        responseFormat: LLMResponseFormat = .jsonObject
+    ) async throws -> String {
+        let request = Self.request(
+            provider: provider,
+            messages: messages,
+            failOnLength: true,
+            thinkingIntent: .disabled,
+            temperature: temperature,
+            maxTokens: maxTokens,
+            responseFormat: responseFormat
         )
         return try await Self.completeWithBackoff(
             client: client,

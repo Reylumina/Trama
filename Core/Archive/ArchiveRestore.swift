@@ -55,8 +55,7 @@ extension Archive {
     @discardableResult
     static func restore(
         _ backups: [ProjectBackup],
-        into files: FileStore,
-        beforeCommit: (() throws -> Void)? = nil
+        into files: FileStore
     ) throws -> [Project] {
         guard !backups.isEmpty else { throw ArchiveError.emptyProjectArchive }
         var restored: [Project] = []
@@ -111,7 +110,6 @@ extension Archive {
                         projectID: project.id
                     )
                 }
-                try beforeCommit?()
                 try files.commitStagedProject(projectID: project.id, stagingRoot: stagingRoot)
             } catch {
                 throw ArchiveError.writeFailed(error.localizedDescription)
@@ -153,6 +151,20 @@ extension Archive {
             result.corpusEnabled = local.corpusEnabled
         }
         return result
+    }
+
+    /// 单书导入时把备份携带的宇宙条目按 ID 合并入本机设置，返回是否有新增条目。
+    @discardableResult
+    static func mergeProjectUniverseEntries(
+        _ backups: [ProjectBackup],
+        into settings: inout AppSettings
+    ) -> Bool {
+        let imported = backups.flatMap(\.universeEntries)
+        guard !imported.isEmpty else { return false }
+        let merged = mergedUniverseEntries(imported, with: settings.universeEntries)
+        guard merged.count != settings.universeEntries.count else { return false }
+        settings.universeEntries = merged
+        return true
     }
 
     static func mergedUniverseEntries(

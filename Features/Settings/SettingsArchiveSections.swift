@@ -195,7 +195,6 @@ struct FullArchiveSection: View {
         let sessions = projects.compactMap { store.sessionRegistry.session(for: $0.id) }
         let files = store.fileStore
         let settings = store.settings
-        let universeEntries = store.settings.universeEntries
         Task { @MainActor in
             defer { isPreparingExport = false }
             do {
@@ -205,8 +204,7 @@ struct FullArchiveSection: View {
                 let data = try await Self.buildFullArchiveData(
                     projects: projects,
                     files: files,
-                    settings: settings,
-                    universeEntries: universeEntries
+                    settings: settings
                 )
                 onExportReady(data, Archive.filename(kind: .full))
             } catch {
@@ -218,15 +216,15 @@ struct FullArchiveSection: View {
     private nonisolated static func buildFullArchiveData(
         projects: [Project],
         files: FileStore,
-        settings: AppSettings,
-        universeEntries: [UniverseEntry]
+        settings: AppSettings
     ) async throws -> Data {
+        // 宇宙条目统一随 settings.universeEntries 保存一次，避免在每本书内重复写入 N+1 份。
         let backups = try projects.map { project -> Archive.ProjectBackup in
             let narrative = try loadArchiveNarrative(files: files, project: project, isFull: true)
             return Archive.ProjectBackup(
                 project: project,
                 payload: try files.loadVerifiedFullPayload(project.id),
-                universeEntries: universeEntries,
+                universeEntries: [],
                 narrative: narrative
             )
         }

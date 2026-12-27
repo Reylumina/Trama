@@ -37,10 +37,7 @@ enum ArchiveFixture {
                 ChatMessage(id: "m-user-1", role: .user, content: "第一轮要求"),
                 msg1,
             ],
-            readerOffset: 12,
-            readerBookmarkOffset: 34,
-            enabledUniverseEntryIDs: ["wb-global"],
-            requestSnapshots: [RequestSnapshot(modelId: "m1", omittedHistoryMessages: 3)]
+            enabledUniverseEntryIDs: ["wb-global"]
         )
         var firstNarrative = NarrativeState(storyGraph: StoryGraph.makeInitial())
         _ = firstNarrative.applyLedgerDelta(

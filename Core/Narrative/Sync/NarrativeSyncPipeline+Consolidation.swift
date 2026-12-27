@@ -5,12 +5,10 @@ import Foundation
 
 extension NarrativeSyncPipeline {
 
-    static func finalizeSyncBatch(
+    func finalizeSyncBatch(
         chunksCount: Int,
         fullUTF16Length: Int,
         metrics: inout ChunkSyncMetrics,
-        session: ProjectSession,
-        context: WorldRequestContext,
         onProgress: (@MainActor @Sendable (ManuscriptSyncProgress) -> Void)?
     ) async -> ManuscriptSyncResult {
         if !metrics.newlyCreatedEntityIDs.isEmpty {
@@ -26,16 +24,12 @@ extension NarrativeSyncPipeline {
             )
         }
         let removedDuplicates = await deduplicateNewlyCreatedEntities(
-            candidateIDs: metrics.newlyCreatedEntityIDs,
-            context: context,
-            session: session
+            candidateIDs: metrics.newlyCreatedEntityIDs
         )
         metrics.entitiesAdded = max(0, metrics.entitiesAdded - removedDuplicates)
 
         await consolidateTouchedEntitiesIfNeeded(
             touchCounts: metrics.entityTouchCounts,
-            context: context,
-            session: session,
             progress: ManuscriptSyncProgress(
                 completedChunks: chunksCount,
                 totalChunks: max(chunksCount, 1),
@@ -67,10 +61,8 @@ extension NarrativeSyncPipeline {
         )
     }
 
-    private static func deduplicateNewlyCreatedEntities(
-        candidateIDs: [String],
-        context: WorldRequestContext,
-        session: ProjectSession
+    private func deduplicateNewlyCreatedEntities(
+        candidateIDs: [String]
     ) async -> Int {
         let uniqueCandidateIDs = NarrativeTextUtilities.deduplicatedNonEmptyStrings(candidateIDs)
         guard !uniqueCandidateIDs.isEmpty else { return 0 }
@@ -144,12 +136,8 @@ extension NarrativeSyncPipeline {
         return removedCount
     }
 
-    /// 条件触发终态实体整理 Pass：清理被反复改写或近况膨胀实体的跨字段重复与过时近况，
-    /// 以头节点账本修订补丁落盘，不新增剧情节点，仅更新档案与近况（`episodicEvents` 为空）。
-    private static func consolidateTouchedEntitiesIfNeeded(
+    private func consolidateTouchedEntitiesIfNeeded(
         touchCounts: [String: Int],
-        context: WorldRequestContext,
-        session: ProjectSession,
         progress: ManuscriptSyncProgress,
         onProgress: (@MainActor @Sendable (ManuscriptSyncProgress) -> Void)?
     ) async {

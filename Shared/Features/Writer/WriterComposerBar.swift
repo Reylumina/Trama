@@ -152,8 +152,8 @@ struct WriterComposerBar: View {
     /// 草稿仅在收键盘或离开页面时写回 `session.payload`，避免输入期间高频触发 `@Observable` 整页重算。
     private func saveDraft() {
         let text = model.text
-        guard session.payload.composerDraft != text else { return }
-        session.payload.composerDraft = text
+        guard session.conversation.composerDraft != text else { return }
+        session.conversation.composerDraft = text
         session.scheduleSave()
     }
 

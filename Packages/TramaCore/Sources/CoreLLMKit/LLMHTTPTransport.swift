@@ -182,6 +182,34 @@ public struct UnconfiguredLLMHTTPExecutor: LLMHTTPExecutor {
 }
 
 public enum LLMHTTPTransport {
+    /// 规范化各协议结束原因：将 `max_tokens` / `MAX_TOKENS` 统一为 `"length"`。
+    static func normalizedFinishReason(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.uppercased() == "MAX_TOKENS" { return "length" }
+        return trimmed.lowercased()
+    }
+
+    /// 合并所有非空系统提示消息。
+    static func systemPromptText(for messages: [LLMMessage]) -> String {
+        messages
+            .filter { $0.role == .system }
+            .map(\.content)
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .joined(separator: "\n\n")
+    }
+
+    /// 解析工具定义中的 JSON Schema 参数，跳过无法解析的条目。
+    static func parsedTools(
+        from tools: [LLMToolDefinition]?
+    ) -> [(tool: LLMToolDefinition, parameters: JSONValue)] {
+        (tools ?? []).compactMap { tool in
+            guard let parameters = JSONValue.parse(tool.parametersJSON) else { return nil }
+            return (tool, parameters)
+        }
+    }
+
     /// 规范化基础地址并拼接子路径；若传入 `versionPrefix`（如 `/v1`、`/v1beta`），避免重复拼接。
     public static func endpointURL(
         base: String,
@@ -213,7 +241,6 @@ public enum LLMHTTPTransport {
         attemptId: String? = nil,
         authHeader: (field: String, value: String)? = nil,
         extraHeaders: [String: String] = [:],
-        provider: ProviderSetting? = nil,
         timeoutInterval: TimeInterval? = nil
     ) -> URLRequest {
         var request = URLRequest(url: url)

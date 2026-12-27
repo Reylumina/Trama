@@ -492,7 +492,9 @@ struct WorldPane: View {
             var message = runError.message
             if let raw = runError.rawResponse, !raw.isEmpty {
                 lastRawResponse = raw
-                message += "\n\n原始响应片段：\n" + JSONExtract.snippet(raw, limit: 240)
+                let trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                let snippet = trimmedRaw.count > 240 ? String(trimmedRaw.prefix(240)) + "…" : trimmedRaw
+                message += "\n\n原始响应片段：\n" + snippet
             }
             store.feedback.errorMessage = message
         } else {

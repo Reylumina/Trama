@@ -77,12 +77,14 @@ public enum BM25FEngine {
 
         public let documentIDs: [ID]
         public let documentCount: Int
-        public let docFreq: [String: Int]
         public let avgFieldLength: [String: Double]
         public let postings: [String: PostingList]
 
         private let fieldSpecs: [FieldSpec]
         private let documentFieldLengths: [[Int]]
+        /// 前缀和表（长度为 `documentCount + 1`），用于 O(F) 计算任意 `documentIndexRange` 的字段平均长度。
+        private let prefixFieldTotals: [[Int]]
+        private let prefixFieldNonEmpty: [[Int]]
         private let fieldAverageLengths: [Double]
         private let recencyBiases: [Double]
 
@@ -95,9 +97,12 @@ public enum BM25FEngine {
 
             var lengthsByDocument: [[Int]] = []
             lengthsByDocument.reserveCapacity(documents.count)
+            var prefixTotals: [[Int]] = [[Int](repeating: 0, count: fieldCount)]
+            prefixTotals.reserveCapacity(documents.count + 1)
+            var prefixNonEmpty: [[Int]] = [[Int](repeating: 0, count: fieldCount)]
+            prefixNonEmpty.reserveCapacity(documents.count + 1)
             var fieldTokenTotals = [Int](repeating: 0, count: fieldCount)
             var fieldNonEmptyCounts = [Int](repeating: 0, count: fieldCount)
-            var buildingDocFreq: [String: Int] = [:]
             var buildingPostings: [String: MutablePostingList] = [:]
 
             for (docIndex, document) in documents.enumerated() {
@@ -124,9 +129,10 @@ public enum BM25FEngine {
                     }
                 }
                 lengthsByDocument.append(fieldLengths)
+                prefixTotals.append(fieldTokenTotals)
+                prefixNonEmpty.append(fieldNonEmptyCounts)
 
                 for (token, perField) in tokenFrequencies {
-                    buildingDocFreq[token, default: 0] += 1
                     var frequencies = [Int](repeating: 0, count: fieldCount)
                     for (fieldIndex, count) in perField {
                         frequencies[fieldIndex] = count
@@ -154,7 +160,6 @@ public enum BM25FEngine {
             self.fieldSpecs = activeSpecs
             self.documentIDs = documents.map(\.id)
             self.documentCount = documents.count
-            self.docFreq = buildingDocFreq
             self.avgFieldLength = averagesByField
             self.postings = buildingPostings.mapValues { postingList in
                 PostingList(
@@ -164,6 +169,8 @@ public enum BM25FEngine {
                 )
             }
             self.documentFieldLengths = lengthsByDocument
+            self.prefixFieldTotals = prefixTotals
+            self.prefixFieldNonEmpty = prefixNonEmpty
             self.fieldAverageLengths = averageLengths
             self.recencyBiases = documents.map(\.recencyBias)
         }
@@ -194,20 +201,14 @@ public enum BM25FEngine {
             let scopeDocumentCount = scope.count
             let averages: [Double]
             if isScoped {
-                var totals = [Int](repeating: 0, count: fieldCount)
-                var nonEmpty = [Int](repeating: 0, count: fieldCount)
-                for docIndex in scope {
-                    let lengths = documentFieldLengths[docIndex]
-                    for fieldIndex in 0..<fieldCount where lengths[fieldIndex] > 0 {
-                        totals[fieldIndex] += lengths[fieldIndex]
-                        nonEmpty[fieldIndex] += 1
-                    }
-                }
+                let lowTotals = prefixFieldTotals[scope.lowerBound]
+                let highTotals = prefixFieldTotals[scope.upperBound]
+                let lowNonEmpty = prefixFieldNonEmpty[scope.lowerBound]
+                let highNonEmpty = prefixFieldNonEmpty[scope.upperBound]
                 averages = (0..<fieldCount).map { fieldIndex in
-                    max(
-                        1.0,
-                        Double(totals[fieldIndex]) / Double(max(1, nonEmpty[fieldIndex]))
-                    )
+                    let total = highTotals[fieldIndex] - lowTotals[fieldIndex]
+                    let nonEmpty = highNonEmpty[fieldIndex] - lowNonEmpty[fieldIndex]
+                    return max(1.0, Double(total) / Double(max(1, nonEmpty)))
                 }
             } else {
                 averages = fieldAverageLengths
@@ -232,12 +233,10 @@ public enum BM25FEngine {
                     endOffset = postingList.count
                 }
 
-                let df = isScoped
-                    ? endOffset - startOffset
-                    : docFreq[queryTerm.token, default: 0]
+                let df = endOffset - startOffset
                 guard df > 0 else { continue }
 
-                let idf = log((docCount - Double(df) + 0.5) / (Double(df) + 0.5) + 1.0)
+                let idf = BM25FEngine.bm25IDF(docCount: docCount, df: Double(df))
                 let documentIndices = postingList.documentIndices
                 let fieldFrequencies = postingList.fieldFrequencies
 
@@ -250,22 +249,31 @@ public enum BM25FEngine {
                         let rawFreq = fieldFrequencies[base + fieldIndex]
                         guard rawFreq > 0 else { continue }
                         let spec = fieldSpecs[fieldIndex]
-                        let fieldLength = Double(docFieldLengths[fieldIndex])
-                        let norm = (1.0 - spec.b) + spec.b * (fieldLength / averages[fieldIndex])
-                        pseudoTF += spec.weight * (Double(rawFreq) / max(0.1, norm))
+                        pseudoTF += BM25FEngine.weightedNormalizedTF(
+                            rawFreq: rawFreq,
+                            fieldLength: docFieldLengths[fieldIndex],
+                            avgLength: averages[fieldIndex],
+                            spec: spec
+                        )
                     }
                     guard pseudoTF > 0 else { continue }
-                    let saturated = (pseudoTF * (safeK1 + 1.0)) / (pseudoTF + safeK1)
-                    candidateScores[docIndex, default: 0.0] += queryTerm.weight * idf * saturated
+                    candidateScores[docIndex, default: 0.0] += BM25FEngine.termContribution(
+                        pseudoTF: pseudoTF,
+                        idf: idf,
+                        k1: safeK1,
+                        queryWeight: queryTerm.weight
+                    )
                 }
             }
 
             let scored = candidateScores.compactMap { docIndex, rawScore -> (docIndex: Int, hit: ScoredHit<ID>)? in
                 guard rawScore >= minScore else { return nil }
-                let bias = 0.05 * min(1.0, max(0.0, recencyBiases[docIndex]))
                 return (
                     docIndex: docIndex,
-                    hit: ScoredHit(id: documentIDs[docIndex], score: rawScore + bias)
+                    hit: ScoredHit(
+                        id: documentIDs[docIndex],
+                        score: rawScore + BM25FEngine.recencyBonus(recencyBiases[docIndex])
+                    )
                 )
             }
 
@@ -340,7 +348,35 @@ public enum BM25FEngine {
         }
     }
 
-    /// 按预分词字段对单文档打分。
+    private static func bm25IDF(docCount: Double, df: Double) -> Double {
+        log((docCount - df + 0.5) / (df + 0.5) + 1.0)
+    }
+
+    private static func weightedNormalizedTF(
+        rawFreq: Int,
+        fieldLength: Int,
+        avgLength: Double,
+        spec: FieldSpec
+    ) -> Double {
+        let norm = (1.0 - spec.b) + spec.b * (Double(fieldLength) / avgLength)
+        return spec.weight * (Double(rawFreq) / max(0.1, norm))
+    }
+
+    private static func termContribution(
+        pseudoTF: Double,
+        idf: Double,
+        k1: Double,
+        queryWeight: Double
+    ) -> Double {
+        let saturated = (pseudoTF * (k1 + 1.0)) / (pseudoTF + k1)
+        return queryWeight * idf * saturated
+    }
+
+    private static func recencyBonus(_ recencyBias: Double) -> Double {
+        0.05 * min(1.0, max(0.0, recencyBias))
+    }
+
+    /// 按预分词字段对单文档打分（与 `InvertedIndex.search` 共用统一 BM25F 公式）。
     public static func score(
         termFrequencies: [String: [String: Int]],
         fieldLengths: [String: Int],
@@ -366,20 +402,25 @@ public enum BM25FEngine {
             var pseudoTF = 0.0
             for spec in activeSpecs {
                 guard let rawFreq = termFrequencies[spec.name]?[q.token], rawFreq > 0 else { continue }
-                let fieldLen = Double(fieldLengths[spec.name, default: 0])
-                let avgLen = stats.averageFieldLengths[spec.name] ?? 1.0
-                let norm = (1.0 - spec.b) + spec.b * (fieldLen / avgLen)
-                pseudoTF += spec.weight * (Double(rawFreq) / max(0.1, norm))
+                pseudoTF += weightedNormalizedTF(
+                    rawFreq: rawFreq,
+                    fieldLength: fieldLengths[spec.name, default: 0],
+                    avgLength: stats.averageFieldLengths[spec.name] ?? 1.0,
+                    spec: spec
+                )
             }
             guard pseudoTF > 0 else { continue }
 
-            let idf = log((docCount - df + 0.5) / (df + 0.5) + 1.0)
-            let saturated = (pseudoTF * (safeK1 + 1.0)) / (pseudoTF + safeK1)
-            score += q.weight * idf * saturated
+            score += termContribution(
+                pseudoTF: pseudoTF,
+                idf: bm25IDF(docCount: docCount, df: df),
+                k1: safeK1,
+                queryWeight: q.weight
+            )
         }
 
         guard score >= minScore else { return nil }
-        return score + 0.05 * min(1.0, max(0.0, recencyBias))
+        return score + recencyBonus(recencyBias)
     }
 
     /// 对多字段文档集合执行标准 BM25F 排序；重复检索应优先复用 `InvertedIndex`。

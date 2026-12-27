@@ -69,7 +69,7 @@ enum CommitCoordinator {
             pageIndex: startPage,
             baseUTF16Offset: safeOffset + leadingUTF16
         )
-        workspace.latestStyleLint = lintReport
+        session.narrative.updateStyleLint(lintReport)
 
         let nodeID = "commit_\(UUID().uuidString)"
         let anchor = TextSpanAnchor.make(
@@ -130,7 +130,7 @@ enum CommitCoordinator {
         )
 
         if store.settings.sleepTimeStateSync, trimmed.count >= NarrativeConfig.Sync.commitMinimumChars {
-            let commitGeneration = NarrativeSyncGate.advanceCommitGeneration(for: session.project.id)
+            let commitGeneration = ProjectPersistenceRuntime.advanceCommitGeneration(for: session.project.id)
             NarrativeSyncPipeline.scheduleColdDeltaSync(
                 excerpt: trimmed,
                 nodeID: nodeID,
@@ -181,7 +181,7 @@ enum CommitCoordinator {
 
     /// 重做对应采纳提交：将已撤销的剧情节拍放回图谱、恢复机械锚点，并在增量尚未抽取时重新入队待同步。
     static func redoCommit(_ receipt: NarrativeCommitReceipt, session: ProjectSession) {
-        _ = NarrativeSyncGate.advanceCommitGeneration(for: receipt.projectID)
+        _ = ProjectPersistenceRuntime.advanceCommitGeneration(for: receipt.projectID)
         guard var workspace = session.narrative.state else { return }
         do {
             let trimmed = receipt.acceptedText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -215,9 +215,9 @@ enum CommitCoordinator {
     }
 
     static func cancelPendingSync(projectID: String) {
-        _ = NarrativeSyncGate.advanceCommitGeneration(for: projectID)
+        _ = ProjectPersistenceRuntime.advanceCommitGeneration(for: projectID)
         Task {
-            await NarrativeSyncGate.shared.cancelScheduledTask(projectID: projectID)
+            await ProjectPersistenceRuntime.cancelScheduledTask(projectID: projectID)
         }
     }
 }

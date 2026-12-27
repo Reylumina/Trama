@@ -1,13 +1,13 @@
 import Foundation
 
 /// 全局轻提示值：一次展示一条，动作按钮与文案随同一条提示原子替换或清除。
-public struct AppToast: Equatable {
-    public let id: UUID
-    public var message: String
-    public var actionTitle: String?
-    public var action: (() -> Void)?
+struct AppToast: Equatable {
+    let id: UUID
+    var message: String
+    var actionTitle: String?
+    var action: (() -> Void)?
 
-    public init(
+    init(
         id: UUID = UUID(),
         message: String,
         actionTitle: String? = nil,
@@ -19,17 +19,17 @@ public struct AppToast: Equatable {
         self.action = action
     }
 
-    public static func == (lhs: AppToast, rhs: AppToast) -> Bool {
+    static func == (lhs: AppToast, rhs: AppToast) -> Bool {
         lhs.id == rhs.id
     }
 }
 
 extension AppToast: ExpressibleByStringInterpolation {
-    public init(stringLiteral value: String) {
+    init(stringLiteral value: String) {
         self.init(message: value)
     }
 
-    public init(stringInterpolation: DefaultStringInterpolation) {
+    init(stringInterpolation: DefaultStringInterpolation) {
         self.init(message: String(stringInterpolation: stringInterpolation))
     }
 }

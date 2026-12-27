@@ -1,6 +1,6 @@
+import CoreNarrativeKit
 import CoreTextKit
 import Foundation
-import CoreNarrativeKit
 
 struct ManuscriptSyncChunk: Equatable {
     let text: String
@@ -51,7 +51,7 @@ struct ManuscriptSyncResult: Equatable {
 
 extension NarrativeSyncPipeline {
 
-    /// 按自然段或换行边界切分未同步的正文区间（UTF-16 安全，不截断代理对），并为续段附带按段落对齐的只读前情参考。
+    /// 按自然段或换行边界切分未同步的正文区间（UTF-16 安全，不截断代理对）。
     static func splitIntoSyncChunks(
         fullText: String,
         startUTF16: Int,
@@ -141,7 +141,6 @@ extension NarrativeSyncPipeline {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// 沿上次同步位置分段抽取出档案、事实、关键事件、伏笔与剧情节点，每段即时落盘以支持断点续跑。
     @discardableResult
     static func syncManuscript(
         session: ProjectSession,
@@ -151,12 +150,9 @@ extension NarrativeSyncPipeline {
         onProgress: (@MainActor @Sendable (ManuscriptSyncProgress) -> Void)? = nil
     ) async throws -> ManuscriptSyncResult {
         let context = try WorldRequestContext.makeForNarrativeSync(store: store)
-
-        let projectID = session.project.id
-        return try await NarrativeSyncGate.shared.withLock(projectID: projectID) {
-            try await syncManuscriptLocked(
-                session: session,
-                context: context,
+        let pipeline = NarrativeSyncPipeline(session: session, context: context)
+        return try await ProjectPersistenceRuntime.withLock(projectID: pipeline.projectID) {
+            try await pipeline.syncManuscriptLocked(
                 rescanFromStart: rescanFromStart,
                 targetChunkUTF16: targetChunkUTF16,
                 onProgress: onProgress
@@ -173,29 +169,44 @@ extension NarrativeSyncPipeline {
         var entityTouchCounts: [String: Int] = [:]
     }
 
-    private static func resetWorkspaceForFullRescan(_ workspace: inout NarrativeState) {
+    static func resetWorkspaceForFullRescan(_ workspace: inout NarrativeState) {
         workspace.syncedManuscriptUTF16Offset = 0
-        // 仅清理未挂接非同步子节点的老旧同步节点，防止重扫全书时重复堆叠剧情线。
-        let isSyncNode: (PlotNode) -> Bool = { $0.origin == .manuscriptSync }
-        let prunableSyncIDs = Set(
-            workspace.storyGraph.nodes.values
-                .filter { node in
-                    isSyncNode(node)
-                        && !workspace.storyGraph.descendants(of: node.id).contains { !isSyncNode($0) }
+        let nodes = workspace.storyGraph.nodes
+        var childrenByParent: [String: [String]] = [:]
+        for node in nodes.values {
+            if let parentID = node.parentID {
+                childrenByParent[parentID, default: []].append(node.id)
+            }
+        }
+        let isSyncNode: (String) -> Bool = { nodes[$0]?.origin == .manuscriptSync }
+        var hasNonSyncDescendant: [String: Bool] = [:]
+        var prunableSyncIDs = Set<String>()
+
+        func containsNonSyncDescendant(_ id: String) -> Bool {
+            if let cached = hasNonSyncDescendant[id] { return cached }
+            var found = false
+            for childID in childrenByParent[id] ?? [] {
+                if !isSyncNode(childID) || containsNonSyncDescendant(childID) {
+                    found = true
+                    break
                 }
-                .map(\.id)
-        )
+            }
+            hasNonSyncDescendant[id] = found
+            return found
+        }
+
+        for id in nodes.keys where isSyncNode(id) && !containsNonSyncDescendant(id) {
+            prunableSyncIDs.insert(id)
+        }
         if !prunableSyncIDs.isEmpty {
             _ = workspace.storyGraph.pruneSubtree { prunableSyncIDs.contains($0.id) }
         }
-        // 重扫必须同步重置活账本、机械锚点与金字塔，消除旧同步节点的残留状态。
         workspace.realignLedgersToHead()
         workspace.anchorIndex = AnchorIndex()
         workspace.pyramid = NarrativePyramid()
     }
 
-    private static func prepareSyncChunks(
-        session: ProjectSession,
+    private func prepareSyncChunks(
         startOffset: Int,
         targetChunkUTF16: Int
     ) -> [ManuscriptSyncChunk] {
@@ -204,7 +215,7 @@ extension NarrativeSyncPipeline {
         let sliceBaseOffset = pageSlices.first?.utf16Start ?? 0
         let windowText = pageSlices.map(\.text).joined()
         let relativeStart = max(0, startOffset - sliceBaseOffset)
-        return splitIntoSyncChunks(
+        return Self.splitIntoSyncChunks(
             fullText: windowText,
             startUTF16: relativeStart,
             targetChunkUTF16: targetChunkUTF16
@@ -218,22 +229,19 @@ extension NarrativeSyncPipeline {
         }
     }
 
-    private static func syncManuscriptLocked(
-        session: ProjectSession,
-        context: WorldRequestContext,
+    private func syncManuscriptLocked(
         rescanFromStart: Bool,
         targetChunkUTF16: Int,
         onProgress: (@MainActor @Sendable (ManuscriptSyncProgress) -> Void)?
     ) async throws -> ManuscriptSyncResult {
         var workspace = session.narrative.ensureState()
         if rescanFromStart {
-            resetWorkspaceForFullRescan(&workspace)
+            Self.resetWorkspaceForFullRescan(&workspace)
             session.narrative.noteUpdated(workspace)
         }
 
         let fullUTF16Length = session.manuscriptUTF16Length
         let chunks = prepareSyncChunks(
-            session: session,
             startOffset: workspace.syncedManuscriptUTF16Offset,
             targetChunkUTF16: targetChunkUTF16
         )
@@ -259,8 +267,6 @@ extension NarrativeSyncPipeline {
                 chunk,
                 index: index,
                 totalCount: chunks.count,
-                session: session,
-                context: context,
                 pageSize: pageSize,
                 metrics: &metrics,
                 onProgress: onProgress
@@ -271,25 +277,20 @@ extension NarrativeSyncPipeline {
             chunksCount: chunks.count,
             fullUTF16Length: fullUTF16Length,
             metrics: &metrics,
-            session: session,
-            context: context,
             onProgress: onProgress
         )
     }
 
-    private static func syncSingleChunk(
+    private func syncSingleChunk(
         _ chunk: ManuscriptSyncChunk,
         index: Int,
         totalCount: Int,
-        session: ProjectSession,
-        context: WorldRequestContext,
         pageSize: Int,
         metrics: inout ChunkSyncMetrics,
         onProgress: (@MainActor @Sendable (ManuscriptSyncProgress) -> Void)?
     ) async throws {
         let nodeID = "sync_\(UUID().uuidString)"
         let pageIndex = max(0, chunk.utf16Start / pageSize)
-        let projectID = session.project.id
 
         onProgress?(
             ManuscriptSyncProgress(
@@ -301,14 +302,7 @@ extension NarrativeSyncPipeline {
                 stageLabel: "提取档案"
             )
         )
-        let stage1 = try await extractEntityStage(
-            chunk: chunk,
-            nodeID: nodeID,
-            pageIndex: pageIndex,
-            session: session,
-            context: context,
-            projectID: projectID
-        )
+        let stage1 = try await extractEntityStage(chunk: chunk, nodeID: nodeID, pageIndex: pageIndex)
 
         onProgress?(
             ManuscriptSyncProgress(
@@ -320,20 +314,14 @@ extension NarrativeSyncPipeline {
                 stageLabel: "提取剧情"
             )
         )
-        let stage2 = try await extractPlotStage(
-            chunk: chunk,
-            workingWorkspace: stage1.workingWorkspace,
-            context: context,
-            projectID: projectID
-        )
+        let stage2 = try await extractPlotStage(chunk: chunk, workingWorkspace: stage1.workingWorkspace)
 
         let chunkCounts = try commitFullRescanChunk(
             chunk: chunk,
             nodeID: nodeID,
             pageIndex: pageIndex,
             stage1: stage1,
-            stage2: stage2,
-            session: session
+            stage2: stage2
         )
         metrics.newlyCreatedEntityIDs.append(contentsOf: chunkCounts.newEntityIDs)
         metrics.entitiesAdded += chunkCounts.newEntityIDs.count

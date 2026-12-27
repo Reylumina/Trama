@@ -22,10 +22,23 @@ struct RootView: View {
 
     /// 当前一级 Tab；可用启动参数 `-initialTab` 覆盖（供截图流水线使用）。
     @State private var destination: AppDestination = RootView.launchDestination
-    @State private var activeProjectID: String? = RootView.launchProjectID
     @State private var session: ProjectSession?
     @State private var libraryVisible = false
     @State private var resetNarrativeAlertVisible = false
+
+    /// 活跃书稿 ID 唯一真相源位于 `store.sessionRegistry.activeProjectID`。
+    private var activeProjectID: String? {
+        store.sessionRegistry.activeProjectID
+    }
+
+    private func selectActiveProject(_ id: String?) {
+        let oldValue = store.sessionRegistry.activeProjectID
+        store.sessionRegistry.activeProjectID = id
+        PreferencesStore.shared.setActiveProjectID(id, forKey: Self.activeProjectKey)
+        if let oldValue, oldValue != id {
+            store.sessionRegistry.cancelWorldTask(for: oldValue)
+        }
+    }
 
     /// 书稿已选中但会话尚未解码完成。此时不显示空状态，避免切换书稿时产生界面闪烁。
     private var openingBook: Bool {
@@ -47,19 +60,11 @@ struct RootView: View {
         .task(id: activeProjectID) {
             await handleActiveProjectChange()
         }
-        .onChange(of: activeProjectID) { oldValue, newValue in
-            store.sessionRegistry.activeProjectID = activeProject?.id
-            // 切换书稿：必须终止旧书稿正在执行的世界任务，防止其向已驱逐的会话写盘。
-            if let oldValue, oldValue != newValue {
-                store.sessionRegistry.cancelWorldTask(for: oldValue)
-            }
-        }
         .onChange(of: activeProject?.id) { _, newValue in
             // 当前书被移进回收站/彻底删除时，task(id:) 不会因为同一 id 重跑。
             guard newValue == nil, activeProjectID != nil else { return }
-            store.sessionRegistry.activeProjectID = nil
             session = nil
-            activeProjectID = store.activeProjects.first?.id
+            selectActiveProject(store.activeProjects.first?.id)
         }
         .onChange(of: scenePhase) { _, phase in
             // 应用进入后台时立即同步向系统申请后台执行时间，再将挂起的编辑内容落盘。
@@ -126,7 +131,7 @@ struct RootView: View {
 
     private func handleAppear() {
         if activeProjectID == nil {
-            activeProjectID = store.activeProjects.first?.id
+            selectActiveProject(RootView.launchProjectID ?? store.activeProjects.first?.id)
         }
         #if DEBUG
         if LaunchArguments.opensLibrary {
@@ -137,20 +142,17 @@ struct RootView: View {
 
     private func handleActiveProjectChange() async {
         guard let project = activeProject else {
-            store.sessionRegistry.activeProjectID = nil
             session = nil
-            // 没有当前书稿时清除该键：创作页依赖此键判断书稿切换，
-            // 保留旧 id 会导致原面板误判为同一书稿而未能停止后台任务。
-            PreferencesStore.shared.setActiveProjectID(nil, forKey: Self.activeProjectKey)
+            if activeProjectID != nil {
+                selectActiveProject(nil)
+            }
             await store.sessionRegistry.trimCache(keeping: [])
             // 上次打开的书被删除或放进回收站：落到最近一本，不留空白页。
-            if let fallback = store.activeProjects.first, activeProjectID != fallback.id {
-                activeProjectID = fallback.id
+            if let fallback = store.activeProjects.first {
+                selectActiveProject(fallback.id)
             }
             return
         }
-        store.sessionRegistry.activeProjectID = project.id
-        PreferencesStore.shared.setActiveProjectID(project.id, forKey: Self.activeProjectKey)
         if let cached = store.sessionRegistry.session(for: project.id) {
             session = cached
             await store.sessionRegistry.trimCache(keeping: [project.id])
@@ -169,7 +171,7 @@ struct RootView: View {
                 store: store,
                 activeProjectID: activeProjectID,
                 onOpen: { project in
-                    activeProjectID = project.id
+                    selectActiveProject(project.id)
                     libraryVisible = false
                     // 从书架打开书稿时，默认导航至「创作」页。
                     destination = .compose

@@ -1,4 +1,4 @@
-// 提示词回看：倒序列出 `ProjectPayload.requestSnapshots`，详情保留原始消息顺序与预算。
+// 提示词回看：倒序列出 `session.conversation.requestSnapshots`，详情保留原始消息顺序与预算。
 
 import CoreModelKit
 import SwiftUI
@@ -13,7 +13,7 @@ struct RequestSnapshotsSheet: View {
     @State private var pendingDelete: RequestSnapshot?
 
     private var ordered: [RequestSnapshot] {
-        session.payload.requestSnapshots.sorted { $0.createdAt > $1.createdAt }
+        session.conversation.requestSnapshots.sorted { $0.createdAt > $1.createdAt }
     }
 
     private var cacheStats: LLMTokenUsage.CacheStats {
@@ -28,10 +28,10 @@ struct RequestSnapshotsSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { toolbarContent }
                 .deleteConfirmationDialog("清空回看记录？", isPresented: $confirmingClear, actionTitle: "清空") {
-                    session.clearRequestSnapshots()
+                    session.conversation.clearRequestSnapshots()
                 }
                 .deleteConfirmationDialog({ _ in "删除此回看记录？" }, item: $pendingDelete) { snapshot in
-                    session.deleteRequestSnapshots([snapshot.id])
+                    session.conversation.deleteRequestSnapshots([snapshot.id])
                 }
                 .sheet(item: $selected) { snapshot in
                     RequestSnapshotDetail(snapshot: snapshot)

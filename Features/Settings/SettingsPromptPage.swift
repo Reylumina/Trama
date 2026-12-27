@@ -2,6 +2,7 @@
 //
 // 承载全局写作基准与写作行为开关。
 
+import CoreContextKit
 import CoreModelKit
 import SwiftUI
 import UIKit

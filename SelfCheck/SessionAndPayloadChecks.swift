@@ -1,4 +1,4 @@
-﻿#if DEBUG
+#if DEBUG
 import CoreContextKit
 import CoreLLMKit
 import CoreModelKit
@@ -45,7 +45,7 @@ extension SelfCheck {
 
         check("prompt.tailBody") {
             let body = String(repeating: "字", count: 20_000)
-            let tail = PromptComposer.codePointTail(body, limit: 5000)
+            let tail = UTF16Boundary.codePointTail(body, limit: 5000)
             try expect(tail.count == 5000, "末尾切片应为 5000，实际 \(tail.count)")
             return "20000 → \(tail.count) 码点"
         }
@@ -67,11 +67,6 @@ extension SelfCheck {
             let branches = payload.messages.first { $0.id == "m-assistant-1" }
             try expect(branches?.variants.count == 2 && branches?.selectedVariant == 1,
                        "有两个版本的回复应选中第 2 版")
-            try expect(payload.requestSnapshots.count == 1
-                        && payload.requestSnapshots[0].omittedHistoryMessages == 3,
-                       "请求快照没解出来")
-            try expect(payload.readerOffset == 12 && payload.readerBookmarkOffset == 34,
-                       "阅读位置丢失")
             try expect(payload.enabledUniverseEntryIDs == ["wb-global"],
                        "本书启用的宇宙条目丢失")
             try expect(backup.settings.globalPreset == "FIXTURE_PRESET",
@@ -212,17 +207,18 @@ extension SelfCheck {
 
             var didFail = false
             do {
-                _ = try Archive.restore(
-                    [backup("新稿正文")],
-                    into: files
-                ) {
-                    throw InjectedFailure()
-                }
+                let badProject = Project(id: "../invalid", title: "坏项目")
+                let badBackup = Archive.ProjectBackup(
+                    project: badProject,
+                    payload: ProjectPayload(manuscript: "新稿正文"),
+                    universeEntries: []
+                )
+                _ = try Archive.restore([badBackup], into: files)
             } catch let error as ArchiveError {
-                guard case .writeFailed = error else { throw error }
+                guard case .invalidProjectID = error else { throw error }
                 didFail = true
             }
-            try expect(didFail, "注入写盘失败后 restore 没有报错")
+            try expect(didFail, "非法项目 ID 应触发失败并保持旧稿完整")
             let kept = try files.loadVerifiedFullPayload(project.id).manuscript
             try expect(kept == "旧稿正文", "导入失败后旧正文被改坏：\(kept)")
             let staging = root.appendingPathComponent("staging", isDirectory: true)
@@ -489,6 +485,53 @@ extension SelfCheck {
             session.scheduleSave()
             try expect(session.isDirty, "覆盖后保存入口仍被拦住")
             return "覆盖导入复位会话与分页缓存 ok"
+        }
+
+        check("manuscriptDoc.windowTailAppendAndUndoPreserveWindow") {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("trama-window-tail-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = FileStore(root: root)
+            let project = Project(title: "窗口尾追加")
+            try files.saveProject(project)
+            let body = (0..<40).map { "第\($0 + 1)段正文内容，用于生成足够多的分页。" }.joined(separator: "\n\n")
+            _ = try files.saveBody(body, chapters: [], projectID: project.id)
+            var diskPayload = ProjectPayload()
+            diskPayload.manuscript = ""
+            try files.savePayload(diskPayload, projectID: project.id)
+
+            let session = ProjectSession(project: project, payload: diskPayload, store: files)
+            session.beginWindowedEditing()
+            try expect(session.manuscriptDoc.isWindowEditing, "应进入尾部窗口编辑模式")
+            let windowStartBefore = session.manuscriptDoc.editorWindowStart
+            let lenBefore = session.manuscriptLength
+
+            let receipt = session.appendToManuscript("新追加的尾段。")
+            try expect(session.manuscriptDoc.isWindowEditing, "尾页追加不应坍缩编辑器窗口")
+            try expect(session.manuscriptDoc.editorWindowStart == windowStartBefore, "窗口起点不应变化")
+            try expect(session.manuscriptLength > lenBefore, "全文长度应增长")
+            try expect(session.editorText.hasSuffix("新追加的尾段。"), "窗口文本末尾应包含新段")
+            try expect(receipt.location == lenBefore, "撤销凭据应指向追加前末尾")
+
+            let undone = session.undoLastBodyAppend()
+            try expect(undone != nil, "窗口内撤销末尾追加应成功")
+            try expect(session.manuscriptDoc.isWindowEditing, "窗口内撤销不应坍缩编辑器窗口")
+            try expect(session.manuscriptLength == lenBefore, "撤销后全文长度应还原")
+            return "尾部窗口追加与撤销保持窗口态 ok"
+        }
+
+        check("session.composedConversationAndStreamingOwnership") {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("trama-composed-session-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = FileStore(root: root)
+            let project = Project(title: "组合会话")
+            let session = ProjectSession(project: project, payload: ProjectPayload(), store: files)
+            _ = session.conversation.addUserMessage("你好")
+            try expect(session.conversation.messages.count == 1, "ConversationStore 应持有消息")
+            try expect(!session.isStreaming, "初始状态不应处于流式中")
+            try expect(!session.streaming.isGenerating, "StreamingRunEngine 初始应为空闲")
+            return "ConversationStore/StreamingRunEngine 所有权 ok"
         }
 
         runArchiveAndStoreChecks()

@@ -24,12 +24,8 @@ struct ProjectPayload: Codable {
     static let defaultBodyPromptTailCodePoints = 4_000
     /// 输入框未发出的草稿。
     var composerDraft: String
-    /// 历史请求快照，记录每次生成实际发出的完整 messages 与预算，用于「提示词回看」。
-    var requestSnapshots: [RequestSnapshot]
     /// 「插入正文」的凭据栈，用于撤销。
     var bodyAppendReceipts: [BodyAppendReceipt]
-    /// 上一次撤销的插入凭据。
-    var lastBodyAppendUndo: BodyAppendReceipt?
     /// 正在流式生成的消息 ID。进程异常终止后，下次启动据此将消息标记为中断状态。
     var generatingMessageID: String?
     /// 已中断的消息 ID 列表。
@@ -44,9 +40,7 @@ struct ProjectPayload: Codable {
         bodyPromptTailCodePoints: Int = ProjectPayload.defaultBodyPromptTailCodePoints,
         reFoldBoundary: ReFoldBoundary = ReFoldBoundary(),
         composerDraft: String = "",
-        requestSnapshots: [RequestSnapshot] = [],
         bodyAppendReceipts: [BodyAppendReceipt] = [],
-        lastBodyAppendUndo: BodyAppendReceipt? = nil,
         generatingMessageID: String? = nil,
         interruptedMessageIDs: [String]? = nil
     ) {
@@ -58,9 +52,7 @@ struct ProjectPayload: Codable {
         self.bodyPromptTailCodePoints = bodyPromptTailCodePoints
         self.reFoldBoundary = reFoldBoundary
         self.composerDraft = composerDraft
-        self.requestSnapshots = requestSnapshots
         self.bodyAppendReceipts = bodyAppendReceipts
-        self.lastBodyAppendUndo = lastBodyAppendUndo
         self.generatingMessageID = generatingMessageID
         self.interruptedMessageIDs = interruptedMessageIDs
     }

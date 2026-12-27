@@ -4,8 +4,6 @@ import NaturalLanguage
 #endif
 
 /// 与领域无关的中文分句、句级去重与长度裁剪工具。
-///
-/// 叙事文本切句、合并去重与长度裁剪工具。
 public enum NarrativeTextUtilities {
     private static let comparisonPunctuation = Set("，,。；;：:！？!?、·•・\"'“”‘’「」『』（）()【】[]—-… \t\r\n")
     private static let sentenceTerminators: Set<Character> = ["。", "！", "？", "!", "?", "；", ";"]
@@ -53,9 +51,11 @@ public enum NarrativeTextUtilities {
         guard !paragraphs.isEmpty else { return [] }
 
         var sentences: [String] = []
+        #if canImport(NaturalLanguage)
+        let tokenizer = NLTokenizer(unit: .sentence)
+        #endif
         for para in paragraphs {
             #if canImport(NaturalLanguage)
-            let tokenizer = NLTokenizer(unit: .sentence)
             tokenizer.string = para
             var paraSentences: [String] = []
             tokenizer.enumerateTokens(in: para.startIndex..<para.endIndex) { range, _ in

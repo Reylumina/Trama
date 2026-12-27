@@ -1,6 +1,10 @@
+import CoreTextKit
 import CoreContextKit
+import CoreTextKit
 import CoreModelKit
+import CoreTextKit
 import Foundation
+import CoreTextKit
 import CoreRecallKit
 
 /// 一次灵感请求的动作。
@@ -121,14 +125,12 @@ enum MusePromptBuilder {
             before: snapshot.continuationAnchor
         )
         let rawTailLimit = max(256, snapshot.bodyPromptTailCodePoints)
-        let rawTail = PromptComposer.codePointTail(causalPrefix, limit: rawTailLimit)
+        let rawTail = UTF16Boundary.codePointTail(causalPrefix, limit: rawTailLimit)
         let explicitTail = resolveExplicitTail(
             for: snapshot.explicitBodyRange,
             causalPrefix: causalPrefix
         )
-        let providerSupportsTools = MuseRecallTools.supportsNativeTools(
-            provider: snapshot.settings.activeProvider
-        )
+        let providerSupportsTools = snapshot.settings.activeProvider.map { !$0.disablesNativeTools } ?? false
         let toolsRequested = snapshot.enableReadOnlyTools ?? snapshot.settings.enableRecallTools
         let enableTools = toolsRequested && providerSupportsTools && snapshot.streamingEnabled
         let mode = resolvePromptMode(
@@ -165,7 +167,7 @@ enum MusePromptBuilder {
         try checkpoint()
 
         let trimmedFragment = actionContext.continuationFragment.map {
-            PromptComposer.codePointTail($0, limit: 2_000)
+            UTF16Boundary.codePointTail($0, limit: 2_000)
         }
         let fragmentMessages: [LLMMessage] = (trimmedFragment?.isEmpty ?? true)
             ? []
@@ -302,7 +304,7 @@ enum MusePromptBuilder {
     ) -> String? {
         switch bodyRange {
         case .tail(let count), .anchorPrefix(let count):
-            return PromptComposer.codePointTail(causalPrefix, limit: max(1, count))
+            return UTF16Boundary.codePointTail(causalPrefix, limit: max(1, count))
         case .full:
             return nil
         }
@@ -541,7 +543,7 @@ enum MusePromptBuilder {
         if snapshot.bodyPromptSendWhole || causalPrefix.unicodeScalars.count <= rawTailLimit {
             baselineTailText = causalPrefix
         } else {
-            baselineTailText = PromptComposer.codePointTail(
+            baselineTailText = UTF16Boundary.codePointTail(
                 causalPrefix,
                 limit: rawTailLimit
             )

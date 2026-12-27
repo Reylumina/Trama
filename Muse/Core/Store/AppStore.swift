@@ -117,18 +117,23 @@ final class AppStore {
         }
         let store = fileStore
         let id = project.id
-        let state = await Task.detached(priority: .userInitiated) {
-            store.loadPayloadResult(id, as: ProjectPayload.self)
+        let preloaded = await Task.detached(priority: .userInitiated) {
+            let (payloadResult, bodyMeta) = store.loadPayloadAndMeta(id, as: ProjectPayload.self)
+            let snapshots = store.loadRequestSnapshots(id)
+            return (payloadResult, bodyMeta, snapshots)
         }.value
         if let existing = sessionRegistry.session(for: project.id) {
             return existing
         }
-        let decoded = decodedPayload(state, project: project)
+        let decoded = decodedPayload(preloaded.0, project: project)
         let session = attachSaveErrorHandler(ProjectSession(
             project: project,
             payload: decoded.payload,
             store: fileStore,
-            readOnly: decoded.readOnly
+            readOnly: decoded.readOnly,
+            hasPreloadedBodyMeta: true,
+            preloadedBodyMeta: preloaded.1,
+            preloadedSnapshots: preloaded.2
         ))
         sessionRegistry.store(session, for: project.id)
         return session
@@ -309,7 +314,6 @@ final class AppStore {
     ) -> ProjectPayload? {
         var payload = session.payload
         payload.bodyAppendReceipts = []
-        payload.lastBodyAppendUndo = nil
         payload.generatingMessageID = nil
         payload.interruptedMessageIDs = nil
         guard includeManuscript else {

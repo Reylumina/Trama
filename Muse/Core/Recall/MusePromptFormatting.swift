@@ -1,6 +1,10 @@
+import CoreTextKit
 import CoreContextKit
+import CoreTextKit
 import CoreModelKit
+import CoreTextKit
 import Foundation
+import CoreTextKit
 import CoreRecallKit
 
 /// 灵感提示词的静态前缀、改写模板、召回段落格式化与消息规范化辅助方法。
@@ -81,7 +85,7 @@ extension MusePromptBuilder {
         let safeEnd = rawEnd < nsManuscript.length
             ? nsManuscript.rangeOfComposedCharacterSequence(at: rawEnd).location
             : rawEnd
-        let beforeContext = PromptComposer.codePointTail(
+        let beforeContext = UTF16Boundary.codePointTail(
             nsManuscript.substring(to: safeStart),
             limit: 500
         )
@@ -177,7 +181,7 @@ extension MusePromptBuilder {
         if !prefix.isEmpty { messages.append(.system(prefix)) }
         if !instruction.isEmpty { messages.append(.user(instruction)) }
         if let fragment = continuationFragment, !fragment.isEmpty {
-            messages.append(.assistant(PromptComposer.codePointTail(fragment, limit: 2_000)))
+            messages.append(.assistant(UTF16Boundary.codePointTail(fragment, limit: 2_000)))
             messages.append(.user(PromptLibrary.continueLastFragmentInstruction))
         }
         return TokenEstimator.estimate(messages: messages)
@@ -192,9 +196,9 @@ extension MusePromptBuilder {
         if !cleanInstruction.isEmpty { return cleanInstruction }
         if let fragment = continuationFragment?.trimmingCharacters(in: .whitespacesAndNewlines),
            !fragment.isEmpty {
-            return PromptComposer.codePointTail(fragment, limit: 1_000)
+            return UTF16Boundary.codePointTail(fragment, limit: 1_000)
         }
-        return PromptComposer.codePointTail(tailText, limit: 1_000)
+        return UTF16Boundary.codePointTail(tailText, limit: 1_000)
     }
 
     static func trimLines(_ text: String, maxTokens: Int) -> String {
@@ -202,16 +206,21 @@ extension MusePromptBuilder {
         guard TokenEstimator.estimate(text) > safeBudget else { return text }
         let lines = text.components(separatedBy: "\n")
         guard let first = lines.first else { return "" }
-        if TokenEstimator.estimate(first) > safeBudget {
+        let firstTokens = TokenEstimator.estimate(first)
+        if firstTokens > safeBudget {
             return TokenEstimator.trimTail(first, toTokens: safeBudget)
         }
+        let truncationLine = "…（章节目录已按上下文预算截断）"
+        let reserve = TokenEstimator.estimate(truncationLine)
+        var usedTokens = firstTokens
         var kept: [String] = [first]
         for line in lines.dropFirst() {
-            let candidate = (kept + [line]).joined(separator: "\n")
-            if TokenEstimator.estimate(candidate) <= safeBudget {
+            let lineTokens = TokenEstimator.estimate(line)
+            if usedTokens + lineTokens + reserve <= safeBudget {
                 kept.append(line)
+                usedTokens += lineTokens
             } else {
-                kept.append("…（章节目录已按上下文预算截断）")
+                kept.append(truncationLine)
                 break
             }
         }

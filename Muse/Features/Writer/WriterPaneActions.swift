@@ -8,135 +8,127 @@ extension WriterPane {
 
     // MARK: - 上下文菜单
 
-    func contextMenuSections(for message: ChatMessage) -> [[UIMenuElement]] {
-        message.role == .user
-            ? userMenuSections(for: message)
-            : assistantMenuSections(for: message)
+    @ViewBuilder
+    func bubbleContextMenu(for message: ChatMessage) -> some View {
+        if message.role == .user {
+            userContextMenu(for: message)
+        } else {
+            assistantContextMenu(for: message)
+        }
     }
 
-    private func userMenuSections(for message: ChatMessage) -> [[UIMenuElement]] {
-        let copyAction = UIAction(title: "复制", image: UIImage(systemName: "doc.on.doc")) { _ in
+    @ViewBuilder
+    private func userContextMenu(for message: ChatMessage) -> some View {
+        Button {
             copyToClipboard(message.content)
+        } label: {
+            Label("复制", systemImage: "doc.on.doc")
         }
-        let pruneActions = contextPruningMenuActions(for: message)
-        let withdrawAction = UIAction(
-            title: "撤回",
-            image: UIImage(systemName: "arrow.uturn.backward"),
-            attributes: .destructive
-        ) { _ in
+        Divider()
+        contextPruningMenuButtons(for: message)
+        Divider()
+        Button(role: .destructive) {
             withdrawUserMessage(message)
+        } label: {
+            Label("撤回", systemImage: "arrow.uturn.backward")
         }
-        let deleteAction = UIAction(
-            title: "删除消息",
-            image: UIImage(systemName: "trash"),
-            attributes: controller.isBusy ? [.destructive, .disabled] : .destructive
-        ) { _ in
+        Button(role: .destructive) {
             messageAction = .deleteMessage(message)
+        } label: {
+            Label("删除消息", systemImage: "trash")
         }
-        return [[copyAction], pruneActions, [withdrawAction, deleteAction]]
+        .disabled(controller.isBusy)
     }
 
-    private func assistantMenuSections(for message: ChatMessage) -> [[UIMenuElement]] {
+    @ViewBuilder
+    private func assistantContextMenu(for message: ChatMessage) -> some View {
         let isBusy = controller.isBusy
-        let primary: [UIMenuElement] = [
-            UIAction(title: "复制", image: UIImage(systemName: "doc.on.doc")) { _ in
-                copyToClipboard(message.content)
-            },
-            UIAction(title: "插入到光标处", image: UIImage(systemName: "text.insert")) { _ in
-                insertIntoManuscript(message.content)
-            },
-            UIAction(title: "追加到正文末尾", image: UIImage(systemName: "text.append")) { _ in
-                messageAction = .append(message)
-            },
-        ]
-
-        let pruneActions = contextPruningMenuActions(for: message)
-
-        var secondary: [UIMenuElement] = [
-            UIAction(
-                title: "重新生成",
-                image: UIImage(systemName: "arrow.clockwise"),
-                attributes: isBusy ? .disabled : []
-            ) { _ in
-                controller.regenerate(messageID: message.id, session: session, store: store)
-            },
-            UIAction(
-                title: "回退到此",
-                image: UIImage(systemName: "arrow.uturn.backward"),
-                attributes: isBusy ? .disabled : []
-            ) { _ in
-                messageAction = .rollback(message)
-            },
-        ]
+        Button {
+            copyToClipboard(message.content)
+        } label: {
+            Label("复制", systemImage: "doc.on.doc")
+        }
+        Button {
+            insertIntoManuscript(message.content)
+        } label: {
+            Label("插入到光标处", systemImage: "text.insert")
+        }
+        Button {
+            messageAction = .append(message)
+        } label: {
+            Label("追加到正文末尾", systemImage: "text.append")
+        }
+        Divider()
+        contextPruningMenuButtons(for: message)
+        Divider()
+        Button {
+            controller.regenerate(messageID: message.id, session: session, store: store)
+        } label: {
+            Label("重新生成", systemImage: "arrow.clockwise")
+        }
+        .disabled(isBusy)
+        Button {
+            messageAction = .rollback(message)
+        } label: {
+            Label("回退到此", systemImage: "arrow.uturn.backward")
+        }
+        .disabled(isBusy)
         if message.variants.count > 1 {
-            secondary.append(
-                UIAction(title: "清理历史版本", image: UIImage(systemName: "archivebox")) { _ in
-                    messageAction = .cleanup(message)
-                }
-            )
+            Button {
+                messageAction = .cleanup(message)
+            } label: {
+                Label("清理历史版本", systemImage: "archivebox")
+            }
         }
-
-        let deleteAction = UIAction(
-            title: message.variants.count > 1 ? "删除当前版本" : "删除气泡",
-            image: UIImage(systemName: "trash"),
-            attributes: isBusy ? [.destructive, .disabled] : .destructive
-        ) { _ in
+        Divider()
+        Button(role: .destructive) {
             messageAction = .delete(message)
+        } label: {
+            Label(message.variants.count > 1 ? "删除当前版本" : "删除气泡", systemImage: "trash")
         }
-        return [primary, pruneActions, secondary, [deleteAction]]
+        .disabled(isBusy)
     }
 
-    private func contextPruningMenuActions(for message: ChatMessage) -> [UIMenuElement] {
+    @ViewBuilder
+    private func contextPruningMenuButtons(for message: ChatMessage) -> some View {
         let isBusy = controller.isBusy
-        let disabled: UIMenuElement.Attributes = isBusy ? .disabled : []
         switch message.contextMode {
         case .normal:
-            return [
-                UIAction(
-                    title: "折叠为摘要…",
-                    image: UIImage(systemName: "arrow.down.right.and.arrow.up.left"),
-                    attributes: disabled
-                ) { _ in
-                    openPruneSheet(for: message)
-                },
-                UIAction(
-                    title: "不发给模型",
-                    image: UIImage(systemName: "eye.slash"),
-                    attributes: disabled
-                ) { _ in
-                    session.setMessageContextMode(.excluded, for: message.id)
-                    store.feedback.toast = "已设为此条不发给模型"
-                },
-            ]
+            Button {
+                openPruneSheet(for: message)
+            } label: {
+                Label("折叠为摘要…", systemImage: "arrow.down.right.and.arrow.up.left")
+            }
+            .disabled(isBusy)
+            Button {
+                session.conversation.setMessageContextMode(.excluded, for: message.id)
+                store.feedback.toast = "已设为此条不发给模型"
+            } label: {
+                Label("不发给模型", systemImage: "eye.slash")
+            }
+            .disabled(isBusy)
         case .summaryOnly:
-            return [
-                UIAction(
-                    title: "编辑摘要…",
-                    image: UIImage(systemName: "text.badge.checkmark"),
-                    attributes: disabled
-                ) { _ in
-                    openPruneSheet(for: message)
-                },
-                UIAction(
-                    title: "恢复发送原文",
-                    image: UIImage(systemName: "arrow.uturn.backward.circle"),
-                    attributes: disabled
-                ) { _ in
-                    session.setMessageContextMode(.normal, for: message.id)
-                    store.feedback.toast = "已恢复发送原文"
-                },
-            ]
+            Button {
+                openPruneSheet(for: message)
+            } label: {
+                Label("编辑摘要…", systemImage: "text.badge.checkmark")
+            }
+            .disabled(isBusy)
+            Button {
+                session.conversation.setMessageContextMode(.normal, for: message.id)
+                store.feedback.toast = "已恢复发送原文"
+            } label: {
+                Label("恢复发送原文", systemImage: "arrow.uturn.backward.circle")
+            }
+            .disabled(isBusy)
         case .excluded:
-            return [
-                UIAction(
-                    title: "恢复发送原文",
-                    image: UIImage(systemName: "eye"),
-                    attributes: disabled
-                ) { _ in
-                    session.setMessageContextMode(.normal, for: message.id)
-                    store.feedback.toast = "已恢复发送原文"
-                },
-            ]
+            Button {
+                session.conversation.setMessageContextMode(.normal, for: message.id)
+                store.feedback.toast = "已恢复发送原文"
+            } label: {
+                Label("恢复发送原文", systemImage: "eye")
+            }
+            .disabled(isBusy)
         }
     }
 
@@ -146,10 +138,10 @@ extension WriterPane {
         let withdrawnText = message.content
         composer.text = withdrawnText
         session.payload.composerDraft = withdrawnText
-        let index = session.payload.messages.firstIndex { $0.id == message.id }
-        let removed = session.withdraw(from: message.id)
+        let index = session.conversation.messages.firstIndex { $0.id == message.id }
+        let removed = session.conversation.withdraw(from: message.id)
         presentUndoPrompt("已撤销指令") {
-            session.restore(removed, at: index)
+            session.conversation.restore(removed, at: index)
             guard composer.text == withdrawnText else { return }
             composer.text = previousDraft
             session.payload.composerDraft = previousDraft
@@ -193,7 +185,8 @@ extension WriterPane {
         actionName: String,
         onUndo: (() -> Void)? = nil,
         onRedo: (() -> Void)? = nil
-    ) -> WriterBodyUndoAction {
+    ) -> WriterBodyUndoAction? {
+        guard let undoManager else { return nil }
         let action = WriterBodyUndoAction(
             receipt: receipt,
             actionName: actionName,
@@ -205,7 +198,7 @@ extension WriterPane {
         )
         undoActions.append(action)
         action.registerInitialUndo()
-        undoState.refresh()
+        undoState?.refresh()
         return action
     }
 
@@ -216,14 +209,14 @@ extension WriterPane {
     ) {
         let action = registerBodyUndo(receipt, actionName: actionName)
         presentUndoPrompt(toastTitle) {
-            action.undoViaButton()
+            action?.undoViaButton()
         }
     }
 
     /// 页面离开时注销所有撤销动作，避免跨项目误触发与悬挂引用。
     func discardUndoActions() {
         for action in undoActions {
-            undoManager.removeAllActions(withTarget: action)
+            undoManager?.removeAllActions(withTarget: action)
         }
         undoActions.removeAll()
     }
@@ -258,7 +251,7 @@ extension WriterPane {
 
     /// 回退操作：回滚当前助手回复及其前置用户指令，并将指令文本恢复至输入框。
     func performRollback(to target: ChatMessage) {
-        let messages = session.payload.messages
+        let messages = session.conversation.messages
         guard let index = messages.firstIndex(where: { $0.id == target.id }) else { return }
 
         if controller.isBusy { controller.stop() }
@@ -272,7 +265,7 @@ extension WriterPane {
             cutIndex = userIndex
             restoredInstruction = true
         }
-        session.rollbackToMessage(messages[cutIndex].id)
+        session.conversation.rollbackToMessage(messages[cutIndex].id)
         store.feedback.showToast(
             restoredInstruction
                 ? "已回退指令，指令已放回输入框"
@@ -312,28 +305,28 @@ extension WriterPane {
         case .rollback(let message):
             performRollback(to: message)
         case .cleanup(let message):
-            session.keepOnlySelectedVariant(for: message.id)
+            session.conversation.keepOnlySelectedVariant(for: message.id)
             store.feedback.toast = "已清理历史版本"
         case .delete(let message):
-            forceScrollToBottom = message.variants.count <= 1
             withAnimation(Theme.motion(Theme.motionLayout, reduceMotion: reduceMotion)) {
-                session.deleteSelectedVariant(for: message.id)
+                session.conversation.deleteSelectedVariant(for: message.id)
             }
+            if message.variants.count <= 1 { scrollToBottomNow() }
             store.feedback.toast = "已删除当前版本"
         case .deleteMessage(let message):
-            forceScrollToBottom = true
             withAnimation(Theme.motion(Theme.motionLayout, reduceMotion: reduceMotion)) {
-                session.deleteMessage(message.id)
+                session.conversation.deleteMessage(message.id)
             }
+            scrollToBottomNow()
             store.feedback.toast = "已删除消息"
         case .deleteSelected:
             let ids = selectedMessageIDs
             guard !ids.isEmpty else { return }
-            forceScrollToBottom = true
             exitSelection()
             withAnimation(Theme.motion(Theme.motionLayout, reduceMotion: reduceMotion)) {
-                session.deleteMessages(ids)
+                session.conversation.deleteMessages(ids)
             }
+            scrollToBottomNow()
             store.feedback.toast = "已删除 \(ids.count) 条消息"
         }
     }
@@ -353,7 +346,6 @@ extension WriterPane {
                         store.feedback.errorMessage = "这个文件没有正文内容。"
                         return
                     }
-                    try? await Task.sleep(for: .milliseconds(200))
                     pendingBodyImport = PendingBodyImport(
                         filename: url.lastPathComponent,
                         text: text
@@ -378,19 +370,23 @@ extension WriterPane {
         let title = session.project.title
         let files = store.fileStore
         Task { @MainActor in
-            let output = await TextFileCodec.loadExport(
-                session: session,
-                files: files,
-                format: format
-            )
-            guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                store.feedback.errorMessage = "当前作品暂无可导出的正文。"
-                return
+            do {
+                let output = try await TextFileCodec.loadExport(
+                    manuscriptDoc: session.manuscriptDoc,
+                    files: files,
+                    format: format
+                )
+                guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    store.feedback.errorMessage = "当前作品暂无可导出的正文。"
+                    return
+                }
+                bodyExportDocument = PlainTextFileDocument(text: output)
+                bodyExportFilename = TextFileCodec.exportFilename(title: title, format: format)
+                bodyExportContentType = format.contentType
+                isExportingBody = true
+            } catch {
+                store.feedback.errorMessage = error.localizedDescription
             }
-            bodyExportDocument = PlainTextFileDocument(text: output)
-            bodyExportFilename = TextFileCodec.exportFilename(title: title, format: format)
-            bodyExportContentType = format.contentType
-            isExportingBody = true
         }
     }
 }

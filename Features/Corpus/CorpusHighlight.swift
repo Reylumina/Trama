@@ -14,23 +14,17 @@ enum CorpusHighlight {
         accent: Color = Theme.accent,
         accentSoft: Color = Theme.accentSoft
     ) -> AttributedString {
+        guard !tokens.isEmpty, !text.isEmpty else { return AttributedString(text) }
         let ranges = matchRanges(in: text, tokens: tokens)
         guard !ranges.isEmpty else { return AttributedString(text) }
 
-        var result = AttributedString()
-        var cursor = text.startIndex
+        var result = AttributedString(text)
         for range in ranges {
-            if cursor < range.lowerBound {
-                result += AttributedString(String(text[cursor..<range.lowerBound]))
-            }
-            var piece = AttributedString(String(text[range]))
-            piece.foregroundColor = accent
-            piece.backgroundColor = accentSoft
-            result += piece
-            cursor = range.upperBound
-        }
-        if cursor < text.endIndex {
-            result += AttributedString(String(text[cursor..<text.endIndex]))
+            guard let lower = AttributedString.Index(range.lowerBound, within: result),
+                  let upper = AttributedString.Index(range.upperBound, within: result)
+            else { continue }
+            result[lower..<upper].foregroundColor = accent
+            result[lower..<upper].backgroundColor = accentSoft
         }
         return result
     }

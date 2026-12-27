@@ -281,12 +281,11 @@ extension SelfCheck {
             try expectEqual(committedWS?.storyGraph.nodes.count, baselineNodeCount + 1, "采纳提交后应追加剧情节点")
             try expectEqual(committedWS?.storyGraph.headNodeID, commitReceipt.committedNodeID, "headNodeID 应指向新提交节点")
             try expect(anchorEntities.count >= 2, "应保留同页既有机械锚点并追加新锚点 (actual=\(anchorEntities.count))")
-            try expect(committedWS?.latestStyleLint?.flaggedSpans.isEmpty == false, "应记录旁白文风体检结果")
+            try expect(session.narrative.latestStyleLint?.flaggedSpans.isEmpty == false, "应记录旁白文风体检结果")
 
             if case .loaded(let reloaded) = files.narrative.loadWorkspaceState(projectID: project.id) {
                 try expect(
-                    reloaded.storyGraph.headNodeID == commitReceipt.committedNodeID
-                        && reloaded.latestStyleLint != nil,
+                    reloaded.storyGraph.headNodeID == commitReceipt.committedNodeID,
                     "采纳提交后应同步持久化叙事状态"
                 )
             } else {
@@ -365,7 +364,7 @@ extension SelfCheck {
             var invalidRejected = false
             do {
                 _ = try StoryChoicePlanner.parseChoices(from: #"{"choices":[]}"#)
-            } catch StoryChoiceParseError.invalidStructure {
+            } catch StructuredOutputParseError.invalidStructure {
                 invalidRejected = true
             }
             try expect(invalidRejected, "空分支数组必须抛出 invalidStructure 错误")

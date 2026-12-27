@@ -11,21 +11,14 @@ public extension ManuscriptRecallIndex {
         tokenBudget: Int,
         highConfidenceOnly: Bool = false
     ) -> [RecalledPassage] {
-        let effective = effectiveIndex(limitedTo: causalLimit)
-        return effective.recallCompletePassagesInternal(
+        recallCompletePassagesInternal(
             query: query,
             tailText: tailText,
             excludeTrailingUTF16: excludeTrailingUTF16,
+            causalLimit: causalLimit,
             tokenBudget: tokenBudget,
             highConfidenceOnly: highConfidenceOnly
         )
-    }
-
-    private func effectiveIndex(limitedTo causalLimit: Int?) -> ManuscriptRecallIndex {
-        guard let causalLimit else { return self }
-        let clamped = max(0, min(causalLimit, effectiveUTF16Length))
-        guard clamped < effectiveUTF16Length else { return self }
-        return ManuscriptRecallIndex(manuscript: sourceText, continuationAnchor: clamped)
     }
 
     private func tokenCost(from startParagraph: Int, to endParagraph: Int) -> Int {
@@ -95,12 +88,20 @@ public extension ManuscriptRecallIndex {
         query: String,
         tailText: String,
         excludeTrailingUTF16: Int?,
+        causalLimit: Int?,
         tokenBudget: Int,
         highConfidenceOnly: Bool
     ) -> [RecalledPassage] {
         guard tokenBudget > 0, !paragraphs.isEmpty else { return [] }
         let effectiveQuery = resolveEffectiveQuery(query: query, tailText: tailText)
-        let exclusionOffset = trailingExclusionOffset(tailText: tailText, explicit: excludeTrailingUTF16)
+        let trailingOffset = trailingExclusionOffset(tailText: tailText, explicit: excludeTrailingUTF16)
+        let exclusionOffset: Int?
+        if let causalLimit {
+            let clamped = max(0, min(causalLimit, effectiveUTF16Length))
+            exclusionOffset = trailingOffset.map { min($0, clamped) } ?? clamped
+        } else {
+            exclusionOffset = trailingOffset
+        }
         guard let accessibleEnd = paragraphs.last(where: { isEligible($0, exclusionOffset: exclusionOffset) })?.paragraphNumber else {
             return []
         }
@@ -108,6 +109,7 @@ public extension ManuscriptRecallIndex {
         let intervals = buildCandidateIntervals(
             effectiveQuery: effectiveQuery,
             exclusionOffset: exclusionOffset,
+            causalLimit: causalLimit,
             tokenBudget: tokenBudget,
             highConfidenceOnly: highConfidenceOnly
         )
@@ -149,10 +151,15 @@ public extension ManuscriptRecallIndex {
     private func buildCandidateIntervals(
         effectiveQuery: String,
         exclusionOffset: Int?,
+        causalLimit: Int?,
         tokenBudget: Int,
         highConfidenceOnly: Bool
     ) -> [RecallInterval] {
-        let scored = recallScored(query: effectiveQuery, minimumScore: 0.01).filter {
+        let scored = recallScored(
+            query: effectiveQuery,
+            minimumScore: 0.01,
+            causalLimit: causalLimit
+        ).filter {
             isEligible($0.paragraph, exclusionOffset: exclusionOffset)
                 && sceneByParagraphNumber[$0.paragraph.paragraphNumber] != nil
         }

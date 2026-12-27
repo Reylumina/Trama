@@ -47,6 +47,7 @@ struct CorpusExtractSheet: View {
     @State private var sourceText = ""
     @State private var isRunning = false
     @State private var errorText: String?
+    @State private var extractTask: Task<Void, Never>?
 
     init(store: AppStore, library: CorpusLibrary, onCommit: @escaping (CorpusLibrary) -> Void) {
         self.store = store
@@ -61,6 +62,10 @@ struct CorpusExtractSheet: View {
                 .navigationTitle("AI 提取语料")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { toolbarContent }
+                .onDisappear {
+                    extractTask?.cancel()
+                    extractTask = nil
+                }
         }
     }
 
@@ -96,7 +101,11 @@ struct CorpusExtractSheet: View {
     }
 
     private func startExtract() {
-        Task { await runExtract() }
+        extractTask?.cancel()
+        extractTask = Task { @MainActor in
+            defer { extractTask = nil }
+            await runExtract()
+        }
     }
 
     @MainActor
@@ -126,9 +135,11 @@ struct CorpusExtractSheet: View {
                 failOnLength: true
             )
             let raw = try await client.complete(request)
+            // 从 store 取回最新语料库副本合并，避免覆盖提取等待期间的用户编辑。
+            let latestLibrary = store.settings.corpusLibraries.first(where: { $0.id == library.id }) ?? library
             let (updated, addedCount) = mergeExtractedEntries(
                 from: raw,
-                into: library,
+                into: latestLibrary,
                 rules: trimmedRules
             )
             onCommit(updated)
@@ -164,49 +175,6 @@ struct CorpusExtractSheet: View {
     }
 
     static func parseEntries(from raw: String) -> [CorpusEntry] {
-        guard let json = JSONExtract.extractJSON(from: raw),
-              let data = json.data(using: .utf8) else {
-            return []
-        }
-        let decoder = JSONDecoder()
-        let items: [ExtractedCorpusItem]
-        if let wrapped = try? decoder.decode(ExtractedCorpusResponse.self, from: data),
-           let list = wrapped.entries {
-            items = list
-        } else if let list = try? decoder.decode([ExtractedCorpusItem].self, from: data) {
-            items = list
-        } else {
-            return []
-        }
-        return items.compactMap { $0.toCorpusEntry() }
-    }
-}
-
-private struct ExtractedCorpusResponse: Decodable {
-    let entries: [ExtractedCorpusItem]?
-}
-
-private struct ExtractedCorpusItem: Decodable {
-    let title: String?
-    let text: String?
-    let sentence: String?
-    let category: String?
-    let tags: [String]?
-
-    func toCorpusEntry() -> CorpusEntry? {
-        let resolvedText = (text ?? sentence ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !resolvedText.isEmpty else { return nil }
-        let resolvedTitle = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedCategory = (category ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedTags = (tags ?? [])
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        return CorpusEntry(
-            source: "AI提取",
-            title: resolvedTitle.isEmpty ? String(resolvedText.prefix(16)) : resolvedTitle,
-            text: resolvedText,
-            category: resolvedCategory,
-            tags: resolvedTags
-        )
+        CorpusExtractParser.parseEntries(from: raw)
     }
 }

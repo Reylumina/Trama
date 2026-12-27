@@ -176,13 +176,11 @@ public struct StateConflictWarning: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
-/// 叙事账本的七张核心表：事实、事实历史、认知、认知历史、伏笔、关键事件与冲突提示。
+/// 叙事账本的五张核心表：事实、认知、伏笔、关键事件与冲突提示。
 public struct NarrativeLedger: Codable, Hashable, Sendable {
     public var headNodeID: String?
     public var activeFacts: [String: WorldFactEvent]
-    public var factHistory: [WorldFactEvent]
     public var epistemicBeliefs: [String: EpistemicBelief]
-    public var beliefHistory: [EpistemicBelief]
     public var threads: [String: ProspectiveThread]
     public var episodicEvents: [String: EpisodicEvent]
     public var conflictWarnings: [StateConflictWarning]
@@ -190,37 +188,29 @@ public struct NarrativeLedger: Codable, Hashable, Sendable {
     public init(
         headNodeID: String? = nil,
         activeFacts: [String: WorldFactEvent] = [:],
-        factHistory: [WorldFactEvent] = [],
         epistemicBeliefs: [String: EpistemicBelief] = [:],
-        beliefHistory: [EpistemicBelief] = [],
         threads: [String: ProspectiveThread] = [:],
         episodicEvents: [String: EpisodicEvent] = [:],
         conflictWarnings: [StateConflictWarning] = []
     ) {
         self.headNodeID = headNodeID
         self.activeFacts = activeFacts
-        self.factHistory = factHistory
         self.epistemicBeliefs = epistemicBeliefs
-        self.beliefHistory = beliefHistory
         self.threads = threads
         self.episodicEvents = episodicEvents
         self.conflictWarnings = conflictWarnings
     }
 
-    /// 从工作区物化当前账本表；事实与认知历史仅在内存快照中保留。
+    /// 从工作区物化当前账本表。
     public init(state: NarrativeState) {
         self = state.hasLiveLedgers ? state.ledger : state.currentState().ledger
         self.headNodeID = state.storyGraph.headNodeID
-        self.factHistory = []
-        self.beliefHistory = []
     }
 
     private enum CodingKeys: String, CodingKey {
         case headNodeID
         case activeFacts
-        case factHistory
         case epistemicBeliefs
-        case beliefHistory
         case threads
         case episodicEvents
         case conflictWarnings
@@ -230,18 +220,14 @@ public struct NarrativeLedger: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let headNodeID = try c.decodeIfPresent(String.self, forKey: .headNodeID)
         let activeFacts = try c.decodeIfPresent([String: WorldFactEvent].self, forKey: .activeFacts) ?? [:]
-        let factHistory = try c.decodeIfPresent([WorldFactEvent].self, forKey: .factHistory) ?? []
         let epistemicBeliefs = try c.decodeIfPresent([String: EpistemicBelief].self, forKey: .epistemicBeliefs) ?? [:]
-        let beliefHistory = try c.decodeIfPresent([EpistemicBelief].self, forKey: .beliefHistory) ?? []
         let threads = try c.decodeIfPresent([String: ProspectiveThread].self, forKey: .threads) ?? [:]
         let episodicEvents = try c.decodeIfPresent([String: EpisodicEvent].self, forKey: .episodicEvents) ?? [:]
         let conflictWarnings = try c.decodeIfPresent([StateConflictWarning].self, forKey: .conflictWarnings) ?? []
         self.init(
             headNodeID: headNodeID,
             activeFacts: activeFacts,
-            factHistory: factHistory,
             epistemicBeliefs: epistemicBeliefs,
-            beliefHistory: beliefHistory,
             threads: threads,
             episodicEvents: episodicEvents,
             conflictWarnings: conflictWarnings
@@ -270,19 +256,9 @@ public struct NarrativeSnapshot: Codable, Hashable, Sendable {
         set { ledger.activeFacts = newValue }
     }
 
-    public var factHistory: [WorldFactEvent] {
-        get { ledger.factHistory }
-        set { ledger.factHistory = newValue }
-    }
-
     public var epistemicBeliefs: [String: EpistemicBelief] {
         get { ledger.epistemicBeliefs }
         set { ledger.epistemicBeliefs = newValue }
-    }
-
-    public var beliefHistory: [EpistemicBelief] {
-        get { ledger.beliefHistory }
-        set { ledger.beliefHistory = newValue }
     }
 
     public var threads: [String: ProspectiveThread] {
@@ -305,9 +281,7 @@ public struct NarrativeSnapshot: Codable, Hashable, Sendable {
         pathNodeIDs: [String] = [],
         entityPages: [String: EntityPage] = [:],
         activeFacts: [String: WorldFactEvent] = [:],
-        factHistory: [WorldFactEvent] = [],
         epistemicBeliefs: [String: EpistemicBelief] = [:],
-        beliefHistory: [EpistemicBelief] = [],
         threads: [String: ProspectiveThread] = [:],
         episodicEvents: [String: EpisodicEvent] = [:],
         pyramid: NarrativePyramid = NarrativePyramid(),
@@ -318,9 +292,7 @@ public struct NarrativeSnapshot: Codable, Hashable, Sendable {
         self.entityPages = entityPages
         self.ledger = NarrativeLedger(
             activeFacts: activeFacts,
-            factHistory: factHistory,
             epistemicBeliefs: epistemicBeliefs,
-            beliefHistory: beliefHistory,
             threads: threads,
             episodicEvents: episodicEvents,
             conflictWarnings: conflictWarnings
@@ -381,75 +353,6 @@ public struct NarrativeSnapshot: Codable, Hashable, Sendable {
 
     public func events(for entityID: String) -> [EpisodicEvent] {
         sortedEpisodicEvents().filter { $0.participantEntityIDs.contains(entityID) }
-    }
-
-    /// 解析启用中的 POV 角色，并返回其尚未掌握的盲区主题。
-    public func blindSpotBeliefs(for characterID: String?) -> [EpistemicBelief] {
-        guard let characterID, entityPages[characterID]?.enabled == true else { return [] }
-        return beliefs(for: characterID).filter { !$0.knowsSecret }
-    }
-
-    /// 判断客观事实是否命中指定盲区：同槽位直接遮蔽，同主体且属性或值命中主题时遮蔽。
-    public func masks(
-        fact: WorldFactEvent,
-        page: EntityPage,
-        by blindSpots: [EpistemicBelief]
-    ) -> Bool {
-        guard !blindSpots.isEmpty else { return false }
-        let rawAttr = fact.attribute.trimmingCharacters(in: .whitespacesAndNewlines)
-        let localizedAttr = FactAttribute.localized(rawAttr)
-        let attrBody = FactAttribute.body(of: rawAttr)
-        let pageName = page.name.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let lowerRawAttr = rawAttr.lowercased()
-        let lowerLocalizedAttr = localizedAttr.lowercased()
-        let lowerAttrBody = attrBody.lowercased()
-        let lowerValue = fact.value.lowercased()
-        let lowerPageName = pageName.lowercased()
-
-        return blindSpots.contains { belief in
-            if belief.slotKey == fact.slotKey {
-                return true
-            }
-            let topic = belief.topic.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard topic.count >= 2 else { return false }
-            let lowerTopic = topic.lowercased()
-            let sameSubject = belief.characterID == fact.entityID
-                || (!lowerPageName.isEmpty && lowerTopic.contains(lowerPageName))
-            guard sameSubject else { return false }
-
-            return lowerRawAttr.contains(lowerTopic)
-                || lowerLocalizedAttr.contains(lowerTopic)
-                || (localizedAttr.count >= 2 && lowerTopic.contains(lowerLocalizedAttr))
-                || (!lowerAttrBody.isEmpty && lowerAttrBody.contains(lowerTopic))
-                || (attrBody.count >= 2 && lowerTopic.contains(lowerAttrBody))
-                || lowerValue.contains(lowerTopic)
-        }
-    }
-
-    public func visibleFacts(
-        for page: EntityPage,
-        blindSpots: [EpistemicBelief]
-    ) -> [WorldFactEvent] {
-        facts(for: page.id).filter { !masks(fact: $0, page: page, by: blindSpots) }
-    }
-
-    public func isBeliefVisible(
-        _ belief: EpistemicBelief,
-        pageID: String,
-        povCharacterID: String?
-    ) -> Bool {
-        guard let povCharacterID else { return true }
-        return pageID == povCharacterID || !belief.knowsSecret
-    }
-
-    public func visibleBeliefs(
-        for page: EntityPage,
-        povCharacterID: String?
-    ) -> [EpistemicBelief] {
-        return beliefs(for: page.id).filter {
-            isBeliefVisible($0, pageID: page.id, povCharacterID: povCharacterID)
-        }
     }
 
     /// 收集所有启用实体的专名词典（姓名、别名、触发词），供 BM25F 索引缓存与查询共享。

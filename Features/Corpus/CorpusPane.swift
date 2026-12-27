@@ -1,7 +1,8 @@
 // 语料收集库面板：多库管理、条目增删改、分类/标签筛选与关键词搜索。
 
-import SwiftUI
+import CoreModelKit
 import CoreNarrativeKit
+import SwiftUI
 
 struct CorpusPane: View {
     let store: AppStore
@@ -300,6 +301,13 @@ struct CorpusPane: View {
         guard let library = activeLibrary else { return }
         var updatedLibrary = library
         updatedLibrary.entries.removeAll { $0.id == entry.id }
+        let textKey = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !textKey.isEmpty {
+            let hash = ContentHash.of(textKey)
+            if !updatedLibrary.deletedTextKeys.contains(hash) {
+                updatedLibrary.deletedTextKeys.append(hash)
+            }
+        }
         saveLibrary(updatedLibrary)
     }
 
@@ -633,18 +641,29 @@ private struct CorpusRowHighlight {
     let tags: [CorpusTagPill]
 }
 
-/// 行高亮缓存。父视图每次求值都会新建行值类型，渲染结果按条目、关键词与主题缓存。
+/// 有界行高亮缓存：使用 `NSCache` 按条目内容哈希、关键词与主题自动驱逐，避免无限驻留内存。
 private final class CorpusHighlightCache {
-    private struct Entry {
+    private final class BoxedHighlight {
         let signature: String
         let value: CorpusRowHighlight
+
+        init(signature: String, value: CorpusRowHighlight) {
+            self.signature = signature
+            self.value = value
+        }
     }
 
-    private var values: [String: Entry] = [:]
+    private let cache: NSCache<NSString, BoxedHighlight> = {
+        let cache = NSCache<NSString, BoxedHighlight>()
+        cache.countLimit = 256
+        return cache
+    }()
 
     func highlight(entry: CorpusEntry, tokens: [String], palette: EditorialPalette) -> CorpusRowHighlight {
-        // 签名必须包含内容本身与主题：避免切换主题或等长文本变更时列表持续显示旧高亮。
-        let signature = [
+        if tokens.isEmpty {
+            return CorpusRowContent.highlight(entry, tokens: tokens, palette: palette)
+        }
+        let rawSignature = [
             palette.theme.rawValue,
             tokens.joined(separator: "\u{1F}"),
             entry.title,
@@ -652,14 +671,13 @@ private final class CorpusHighlightCache {
             entry.category,
             entry.tags.joined(separator: "\u{1F}"),
         ].joined(separator: "|")
-        if let cached = values[entry.id], cached.signature == signature {
+        let signature = ContentHash.of(rawSignature)
+        let key = entry.id as NSString
+        if let cached = cache.object(forKey: key), cached.signature == signature {
             return cached.value
         }
         let value = CorpusRowContent.highlight(entry, tokens: tokens, palette: palette)
-        values[entry.id] = Entry(signature: signature, value: value)
-        if values.count > 2_000 {
-            values.removeAll(keepingCapacity: true)
-        }
+        cache.setObject(BoxedHighlight(signature: signature, value: value), forKey: key)
         return value
     }
 }

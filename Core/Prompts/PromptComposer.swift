@@ -1,7 +1,8 @@
+import CoreContextKit
 import CoreModelKit
+import CoreNarrativeKit
 import CoreTextKit
 import Foundation
-import CoreNarrativeKit
 
 /// 将写作上下文按固定顺序组装为 system 侧提示词块。
 ///
@@ -281,11 +282,6 @@ enum PromptComposer {
     }
 
     // MARK: - 工具
-
-    /// 获取末尾 `limit` 个码点。
-    static func codePointTail(_ text: String, limit: Int) -> String {
-        UTF16Boundary.codePointTail(text, limit: limit)
-    }
 
     /// 块键使用的 12 位稳定短哈希（取 SHA-256 前 12 位十六进制）。
     static func shortHash(_ text: String) -> String {

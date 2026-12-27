@@ -1,3 +1,4 @@
+import CoreContextKit
 import CoreModelKit
 import Foundation
 
@@ -7,6 +8,20 @@ import Foundation
 enum PromptComposer {
 
     // MARK: - 主写作请求的块顺序
+
+    static func tierZeroBlocks(
+        globalPreset: String,
+        skills: [Skill],
+        aiFlavorRules: String
+    ) -> [PromptBlock] {
+        var assembly = PromptAssembly()
+        assembly.globalPreset = globalPreset
+        assembly.skills = skills
+            .filter { $0.enabled && !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map { PromptAssembly.Skill(id: $0.id, name: $0.name, content: $0.content) }
+        assembly.aiFlavorRules = aiFlavorRules
+        return writingBlocks(assembly)
+    }
 
     /// 静态块顺序：全局预设 → 技能 → 去 AI 味规则 → 正文。
     static func writingBlocks(_ assembly: PromptAssembly) -> [PromptBlock] {

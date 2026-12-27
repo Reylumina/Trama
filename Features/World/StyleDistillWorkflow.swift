@@ -22,7 +22,7 @@ enum StyleDistillWorkflow {
         let fingerprint = StyleDistiller.analyzeFingerprint(trimmed)
         let exemplars = StyleDistiller.selectExemplarPassages(from: trimmed)
         let existingTemplate = session.narrative.styleTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
-        var updatedTemplate = false
+        var distilledTemplate: String?
 
         if existingTemplate.isEmpty || refreshTemplate {
             let budget = (try? PromptBudget.make(
@@ -41,10 +41,10 @@ enum StyleDistillWorkflow {
             ).trimmingCharacters(in: .whitespacesAndNewlines)
 
             if !distilled.isEmpty {
-                session.narrative.updateStyleTemplate(distilled)
-                updatedTemplate = true
+                distilledTemplate = distilled
             }
         }
+        let updatedTemplate = distilledTemplate != nil
 
         let summaryMessage: String
         var distilledEntries: [CorpusEntry]?
@@ -53,14 +53,18 @@ enum StyleDistillWorkflow {
                 for: exemplars,
                 fingerprint: fingerprint
             )
-            let promptRaw = (try? await context.completeOrThrow(
+            let promptRaw = (try? await context.completeStructured(
                 promptMsgs,
-                errorPrefix: "生成节选示范指令失败"
+                responseFormat: .jsonSchema(
+                    name: "exemplar_registers",
+                    schema: StyleDistiller.exemplarPromptsJSONSchema,
+                    strict: true
+                )
             )) ?? ""
-            let inferredPrompts = StyleDistiller.parseExemplarPrompts(promptRaw, count: exemplars.count)
+            let inferredRegisters = StyleDistiller.parseExemplarRegisters(promptRaw, count: exemplars.count)
 
             let entries = exemplars.enumerated().map { idx, text in
-                let inferred = idx < inferredPrompts.count ? inferredPrompts[idx] : ""
+                let inferred = idx < inferredRegisters.count ? inferredRegisters[idx].displayLabel : ""
                 let title = inferred.isEmpty ? "原著节选 \(idx + 1)" : inferred
                 return CorpusEntry(
                     source: "distill-\(idx + 1)",
@@ -85,16 +89,21 @@ enum StyleDistillWorkflow {
                 : "已有仿写模板保持不变（当前正文不足以抽取示例片段）"
         }
 
-        if let distilledEntries {
+        try await ProjectPersistenceRuntime.withLock(projectID: session.project.id) {
+            guard distilledTemplate != nil || distilledEntries != nil || trimmed.count >= 400 else {
+                return
+            }
             var workspace = session.narrative.ensureState()
-            workspace.preservedStyle.exemplars = distilledEntries
-            workspace.preservedStyle.centroidExemplar = distilledEntries.first
+            if let distilledTemplate {
+                workspace.preservedStyle.styleTemplate = distilledTemplate
+            }
+            if let distilledEntries {
+                workspace.preservedStyle.exemplars = distilledEntries
+                workspace.preservedStyle.centroidExemplar = distilledEntries.first
+            }
             if trimmed.count >= 400 {
                 workspace.preservedStyle.baselineDialogueRatio = fingerprint.dialogueRatio
             }
-            session.narrative.noteUpdated(workspace)
-        } else if trimmed.count >= 400, var workspace = session.narrative.state {
-            workspace.preservedStyle.baselineDialogueRatio = fingerprint.dialogueRatio
             session.narrative.noteUpdated(workspace)
         }
         return summaryMessage

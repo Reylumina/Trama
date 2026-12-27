@@ -427,144 +427,30 @@ public enum NarrativeReadTools {
         state: NarrativeSnapshot,
         povFilter: POVBlindSpotFilter
     ) -> String {
+        let visibleFacts = povFilter.visibleFacts(for: page, in: state)
+        let visibleBeliefs = povFilter.visibleBeliefs(for: page, in: state)
         let visibleEvents = state.events(for: page.id)
             .filter { !povFilter.masks(text: $0.formattedSummaryLine) }
-        let sections = structuredEntitySections(
-            page: page,
-            facts: povFilter.visibleFacts(for: page, in: state),
-            beliefs: povFilter.visibleBeliefs(for: page, in: state),
+        let cleanSection = section?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !cleanSection.isEmpty {
+            let sections = page.markdownSections(
+                resolvedFacts: visibleFacts,
+                beliefs: visibleBeliefs,
+                relatedEvents: visibleEvents
+            )
+            let lowerSection = cleanSection.lowercased()
+            if let hit = sections.first(where: {
+                $0.title.lowercased().contains(lowerSection)
+                    || $0.body.lowercased().contains(lowerSection)
+            }) {
+                return "# \(page.name)\n\n## \(hit.title)\n\(hit.body)"
+            }
+        }
+        return page.renderedMarkdown(
+            resolvedFacts: visibleFacts,
+            beliefs: visibleBeliefs,
             relatedEvents: visibleEvents
         )
-        let cleanSection = section?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !cleanSection.isEmpty else {
-            return renderFullEntityPage(page, sections: sections)
-        }
-
-        let lowerSection = cleanSection.lowercased()
-        if let hit = sections.first(where: {
-            $0.title.lowercased().contains(lowerSection)
-                || $0.body.lowercased().contains(lowerSection)
-        }) {
-            return "# \(page.name)\n\n## \(hit.title)\n\(hit.body)"
-        }
-        return renderFullEntityPage(page, sections: sections)
-    }
-
-    private struct StructuredEntitySection {
-        let title: String
-        let body: String
-    }
-
-    private static func structuredEntitySections(
-        page: EntityPage,
-        facts: [WorldFactEvent],
-        beliefs: [EpistemicBelief],
-        relatedEvents: [EpisodicEvent]
-    ) -> [StructuredEntitySection] {
-        var sections: [StructuredEntitySection] = []
-
-        var overview: [String] = []
-        let cleanIdentity = page.identity.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanSummary = page.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanIdentity.isEmpty { overview.append(cleanIdentity) }
-        if !cleanSummary.isEmpty, cleanSummary != cleanIdentity {
-            overview.append(cleanSummary)
-        }
-        if !overview.isEmpty {
-            sections.append(StructuredEntitySection(
-                title: page.kind.markdownOverviewHeading,
-                body: overview.joined(separator: "\n")
-            ))
-        }
-
-        let cleanVoice = page.voiceProfile.trimmingCharacters(in: .whitespacesAndNewlines)
-        if page.kind == .character, !cleanVoice.isEmpty {
-            sections.append(StructuredEntitySection(title: "声音档案", body: cleanVoice))
-        }
-
-        if !page.hardBoundaries.isEmpty {
-            sections.append(StructuredEntitySection(
-                title: page.kind.boundariesLabel,
-                body: page.hardBoundaries.map { "- \($0)" }.joined(separator: "\n")
-            ))
-        }
-
-        let ownFacts = facts
-            .filter { $0.entityID == page.id && !$0.isRetracted }
-            .sorted { lhs, rhs in
-                if lhs.attribute != rhs.attribute { return lhs.attribute < rhs.attribute }
-                return lhs.id < rhs.id
-            }
-        if !ownFacts.isEmpty {
-            let lines = ownFacts.map { fact -> String in
-                if let quote = fact.quoteAnchor?.quote, !quote.isEmpty {
-                    return "- `\(fact.attribute)`: \(fact.value)（原文「\(quote)」）"
-                }
-                return "- `\(fact.attribute)`: \(fact.value)"
-            }
-            sections.append(StructuredEntitySection(
-                title: "当前事实",
-                body: lines.joined(separator: "\n")
-            ))
-        }
-
-        let ownBeliefs = beliefs
-            .filter { $0.characterID == page.id }
-            .sorted { lhs, rhs in
-                if lhs.topic != rhs.topic { return lhs.topic < rhs.topic }
-                return lhs.id < rhs.id
-            }
-        if !ownBeliefs.isEmpty {
-            let lines = ownBeliefs.map { belief in
-                let secretTag = belief.knowsSecret ? "已掌握" : "尚未知晓/存在盲区"
-                return "- [\(secretTag)] \(belief.topic)：\(belief.believedTruth)"
-            }
-            sections.append(StructuredEntitySection(
-                title: "角色认知 B[c]",
-                body: lines.joined(separator: "\n")
-            ))
-        }
-
-        if !page.conflictWarnings.isEmpty {
-            let lines = page.conflictWarnings.map { "- [冲突] \($0)" }
-            sections.append(StructuredEntitySection(
-                title: "待确认冲突",
-                body: lines.joined(separator: "\n")
-            ))
-        }
-
-        if !relatedEvents.isEmpty {
-            let lines = relatedEvents.prefix(6).map { "- \($0.formattedSummaryLine)" }
-            sections.append(StructuredEntitySection(
-                title: "关联关键事件",
-                body: lines.joined(separator: "\n")
-            ))
-        }
-        return sections
-    }
-
-    private static func renderFullEntityPage(
-        _ page: EntityPage,
-        sections: [StructuredEntitySection]
-    ) -> String {
-        var parts: [String] = ["# \(page.name)"]
-        var metaLines: [String] = []
-        if !page.aliases.isEmpty {
-            metaLines.append("- 别名：\(page.aliases.joined(separator: "、"))")
-        }
-        if page.kind == .lore {
-            metaLines.append("- 生效方式：\(page.activationMode.displayName)")
-        }
-        if !page.triggerKeywords.isEmpty {
-            metaLines.append("- 触发词：\(page.triggerKeywords.joined(separator: "、"))")
-        }
-        if !metaLines.isEmpty {
-            parts.append(metaLines.joined(separator: "\n"))
-        }
-        for section in sections {
-            parts.append("## \(section.title)\n\(section.body)")
-        }
-        return parts.joined(separator: "\n\n")
     }
 
     private static func searchEventsAndThreads(

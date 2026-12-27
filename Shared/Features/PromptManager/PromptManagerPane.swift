@@ -27,13 +27,11 @@ struct PromptManagerPane: View {
     }
 
     private var previewBlocks: [PromptBlock] {
-        var assembly = PromptAssembly()
-        assembly.globalPreset = store.settings.globalPreset
-        assembly.skills = skills
-            .filter { $0.enabled && !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .map { PromptAssembly.Skill(id: $0.id, name: $0.name, content: $0.content) }
-        assembly.aiFlavorRules = store.settings.aiFlavorRules
-        return PromptComposer.writingBlocks(assembly)
+        PromptComposer.tierZeroBlocks(
+            globalPreset: store.settings.globalPreset,
+            skills: skills,
+            aiFlavorRules: store.settings.aiFlavorRules
+        )
     }
 
     var body: some View {

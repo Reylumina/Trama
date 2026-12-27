@@ -632,5 +632,54 @@ struct CoreNarrativeKitTests {
         #expect(parsed.tempo == "快")
         #expect(parsed.dialogueDensity == "高")
         #expect(parsed.technique == "以动作隔开问答")
+
+        let structuredJSON = """
+        {"items":[{"scene_type":"动作","tempo":"快","dialogue_density":"低","technique":"短句推进交锋"}]}
+        """
+        let registers = StyleDistiller.parseExemplarRegisters(structuredJSON, count: 1)
+        #expect(registers.count == 1)
+        #expect(registers[0].displayLabel == "[场景:动作｜节奏:快｜对白:低] 短句推进交锋")
+        let roundTripped = StyleDistiller.parseRegister(from: registers[0].displayLabel)
+        #expect(roundTripped == registers[0])
+    }
+
+    @Test("NarrativeState.hasSameRevision 使用单调代际号判等，realignLedgersToHead 不保留孤儿实体")
+    func hasSameRevisionAndSingleTruthReplay() throws {
+        var ws1 = NarrativeState(storyGraph: StoryGraph.makeInitial(rootID: "root"))
+        try ws1.synchronizeMaterializedHead()
+        var ws2 = ws1
+        #expect(ws2.hasSameRevision(as: ws1))
+
+        // 未推进 revision 时保持 O(1) 同代判定；推进后立即判脏。
+        ws2.revision &+= 1
+        #expect(!ws2.hasSameRevision(as: ws1))
+
+        // 仅写入活账本而不经过 amendHeadLedger 的孤儿实体，在重放后会被清除以维持单一真相源。
+        let orphan = EntityPage(id: "e_orphan", kind: .lore, name: "孤儿设定")
+        ws2.applyLedgerDelta(PlotNodeDelta(entityPageUpserts: [orphan]), sourceNodeID: "root")
+        #expect(ws2.entityPages["e_orphan"] != nil)
+        ws2.realignLedgersToHead()
+        #expect(ws2.entityPages["e_orphan"] == nil)
+
+        // 经过 amendHeadLedger 的实体在重放后仍保留。
+        let canon = EntityPage(id: "e_canon", kind: .lore, name: "正典设定")
+        try ws2.amendHeadLedger(PlotNodeDelta(entityPageUpserts: [canon]))
+        ws2.realignLedgersToHead()
+        #expect(ws2.entityPages["e_canon"] != nil)
+    }
+
+    @Test func narrativeTextUtilitiesDeduplicationAndTrimming() {
+        let merged = NarrativeTextUtilities.appendUniqueSentences(
+            "林渊站在旧钟楼下。雨水打湿了风衣。",
+            "雨水打湿了风衣！他握紧铜钥匙。",
+            separator: ""
+        )
+        #expect(merged == "林渊站在旧钟楼下。雨水打湿了风衣。\n他握紧铜钥匙。")
+
+        let trimmed = NarrativeTextUtilities.trimToSentenceBoundary(
+            "林渊站在旧钟楼下。雨水打湿了风衣。他握紧铜钥匙。",
+            maxLength: 18
+        )
+        #expect(trimmed == "林渊站在旧钟楼下。雨水打湿了风衣。")
     }
 }

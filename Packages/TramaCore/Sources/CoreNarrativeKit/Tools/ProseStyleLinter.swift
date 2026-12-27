@@ -258,20 +258,3 @@ public enum ProseStyleLinter {
         }
     }
 }
-
-/// 静态中文文风密度检查报告：记录每千字频次指标与标红原文片段。
-public struct StyleLintReport: Codable, Hashable, Sendable {
-    public var metricsPer1KChars: [String: Double]
-    public var flaggedSpans: [TextSpanAnchor]
-    public var checkedAt: Date
-
-    public init(
-        metricsPer1KChars: [String: Double] = [:],
-        flaggedSpans: [TextSpanAnchor] = [],
-        checkedAt: Date = Date()
-    ) {
-        self.metricsPer1KChars = metricsPer1KChars
-        self.flaggedSpans = flaggedSpans
-        self.checkedAt = checkedAt
-    }
-}

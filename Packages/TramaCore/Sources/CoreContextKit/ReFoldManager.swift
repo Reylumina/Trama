@@ -96,7 +96,8 @@ public enum ReFoldManager {
         history: [LLMMessage],
         boundary: ReFoldBoundary,
         effectiveInputBudget: Int,
-        allowRestoreTool: Bool = true
+        allowRestoreTool: Bool = true,
+        restoreToolHint: String? = "可调用 restore_turn 复原"
     ) -> ReFoldPlan {
         guard !history.isEmpty else {
             return ReFoldPlan(
@@ -148,8 +149,8 @@ public enum ReFoldManager {
 
         nextBoundary.deduplicatedStubs = [:]
         var seenToolOutputs: [String: Int] = [:]
-        let dedupStart = allowRestoreTool ? 0 : boundaryIdx
-        for idx in working.indices where idx >= dedupStart && working[idx].role == .tool {
+        // 仅在活跃窗口内去重，避免活跃步骤引用已被折叠出窗口的早期步骤。
+        for idx in working.indices where idx >= boundaryIdx && working[idx].role == .tool {
             let normalized = working[idx].content.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !normalized.isEmpty else { continue }
             if let firstIdx = seenToolOutputs[normalized] {
@@ -176,7 +177,12 @@ public enum ReFoldManager {
             )
         }
 
-        let restoreHint = allowRestoreTool ? " · 可调用 restore_turn 复原" : ""
+        let restoreHint: String
+        if allowRestoreTool, let hint = restoreToolHint, !hint.isEmpty {
+            restoreHint = " · \(hint)"
+        } else {
+            restoreHint = ""
+        }
         let rangeStub = "[已滑出窗口步骤 #0-\(boundaryIdx - 1)（共 \(boundaryIdx) 条早期交互）\(restoreHint)]"
         nextBoundary.foldedStepNotes[0] = rangeStub
 

@@ -20,7 +20,8 @@ extension WriterController {
         fallbackVariant: Int?
     ) {
         let messages = prepared.messages
-        prepareForGeneration(session: session, messageID: messageID)
+        let engine = session.streaming
+        engine.beginGeneration(messageID: messageID)
 
         let useStreaming = store.settings.streamByDefault && provider.stream
         let model = provider.resolvedModel
@@ -38,8 +39,7 @@ extension WriterController {
             hasContinuationTailTuple: prepared.hasContinuationTailTuple
         )
 
-        // 记录本次实际发出的提示词，供「提示词回看」。
-        session.recordRequestSnapshot(
+        session.conversation.recordRequestSnapshot(
             model: model,
             messages: messages,
             sourceIds: prepared.sourceIds,
@@ -63,9 +63,10 @@ extension WriterController {
             fallbackVariant: fallbackVariant,
             model: model
         )
-        task = Task { @MainActor in
-            await runGeneration(context)
+        let runTask = Task { @MainActor in
+            await self.runGeneration(context)
         }
+        engine.attachTask(runTask)
     }
 
     private struct GenerationRunContext {
@@ -83,6 +84,7 @@ extension WriterController {
 
     @MainActor
     private func runGeneration(_ context: GenerationRunContext) async {
+        let engine = context.session.streaming
         var failure: Error?
         do {
             if context.useStreaming {
@@ -95,25 +97,30 @@ extension WriterController {
                     messageID: context.messageID
                 )
             } else {
-                try await runNonStreamingCompletion(
+                try await engine.runNonStreamingCompletion(
                     context.request,
                     client: context.client,
-                    session: context.session,
                     messageID: context.messageID
                 )
             }
         } catch {
             failure = error
         }
-        finish(
+        let produced = engine.finish(
             failure: failure,
-            session: context.session,
-            store: context.store,
+            feedback: context.store.feedback,
             messageID: context.messageID,
             isNewMessage: context.isNewMessage,
             fallbackVariant: context.fallbackVariant,
             model: context.model
         )
+        #if DEBUG
+        if let produced, LaunchArguments.mockStream {
+            print("[MOCK STREAM DONE] chars=\(produced.count)")
+        }
+        #else
+        _ = produced
+        #endif
     }
 
     @MainActor
@@ -125,7 +132,8 @@ extension WriterController {
         store: AppStore,
         messageID: String
     ) async throws {
-        defer { activeToolStatus = nil }
+        let engine = session.streaming
+        defer { engine.setActiveToolStatus(nil) }
         var currentRequest = request
         var round = 0
         while round <= NarrativeReadTools.maxStepsPerTurn {
@@ -133,35 +141,34 @@ extension WriterController {
                 currentRequest.tools = nil
                 currentRequest.toolChoiceName = nil
             }
-            guard let outcome = try await streamSingleRound(
+            guard let outcome = try await engine.streamSingleRound(
                 currentRequest,
                 round: round,
                 client: client,
-                session: session,
                 messageID: messageID
             ) else {
                 return
             }
-            guard !Task.isCancelled, !stopRequested else { return }
+            guard !Task.isCancelled, !engine.isStopRequested else { return }
             guard !outcome.toolCalls.isEmpty,
                   round < NarrativeReadTools.maxStepsPerTurn else {
                 if let finishReason = outcome.finishReason {
-                    handleStreamEvent(.finished(reason: finishReason), session: session, messageID: messageID)
+                    engine.handleStreamEvent(.finished(reason: finishReason), messageID: messageID)
                 }
                 return
             }
 
             if !outcome.text.isEmpty {
-                resetRoundStreamingBuffers(session: session, messageID: messageID)
+                engine.resetRoundBuffers(messageID: messageID)
             }
-            activeToolStatus = toolStatusDescription(for: outcome.toolCalls)
+            engine.setActiveToolStatus(toolStatusDescription(for: outcome.toolCalls))
             let executions = await executeReadToolsInBackground(
                 outcome.toolCalls,
                 toolHistory: toolHistory,
                 session: session,
                 store: store
             )
-            guard !Task.isCancelled, !stopRequested else { return }
+            guard !Task.isCancelled, !engine.isStopRequested else { return }
             appendToolRoundMessages(to: &currentRequest, outcome: outcome, executions: executions)
             currentRequest.attemptId = UUID().uuidString
             round += 1
@@ -170,7 +177,7 @@ extension WriterController {
 
     private func appendToolRoundMessages(
         to request: inout LLMRequest,
-        outcome: WriterStreamRoundOutcome,
+        outcome: StreamRoundOutcome,
         executions: [NarrativeToolExecution]
     ) {
         request.messages.append(

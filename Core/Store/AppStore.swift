@@ -89,7 +89,7 @@ final class AppStore {
         } catch {
             // 写入未完全成功时清理新建目录，防止启动时出现空书稿条目。
             try? fileStore.deleteProject(p.id)
-            NarrativeProjectRegistry.remove(projectID: p.id)
+            ProjectPersistenceRuntime.remove(projectID: p.id)
             feedback.reportError("创建失败：\(error.localizedDescription)")
             return nil
         }
@@ -129,19 +129,38 @@ final class AppStore {
         }
         let store = fileStore
         let id = project.id
-        let loaded = await Task.detached(priority: .userInitiated) {
-            store.loadPayloadResult(id, as: ProjectPayload.self)
+        let preloaded = await Task.detached(priority: .userInitiated) {
+            let (payloadResult, bodyMeta) = store.loadPayloadAndMeta(id, as: ProjectPayload.self)
+            let snapshots = store.loadRequestSnapshots(id)
+            let narrativeState = store.narrative.loadWorkspaceState(projectID: id)
+            let styleLint: StyleLintReport?
+            switch narrativeState {
+            case .corrupted, .keyUnavailable:
+                styleLint = nil
+            case .loaded, .missing:
+                styleLint = store.narrative.loadStyleLint(projectID: id)
+            }
+            return (
+                payloadResult,
+                bodyMeta,
+                snapshots,
+                NarrativeCoordinator.PreloadedState(loadState: narrativeState, styleLint: styleLint)
+            )
         }.value
 
         if let existing = sessionRegistry.session(for: project.id) {
             return existing
         }
-        let decoded = decodedPayload(loaded, project: project)
+        let decoded = decodedPayload(preloaded.0, project: project)
         let session = attachSaveErrorHandler(ProjectSession(
             project: project,
             payload: decoded.payload,
             store: fileStore,
-            readOnly: decoded.readOnly
+            readOnly: decoded.readOnly,
+            hasPreloadedBodyMeta: true,
+            preloadedBodyMeta: preloaded.1,
+            preloadedSnapshots: preloaded.2,
+            preloadedNarrative: preloaded.3
         ))
         sessionRegistry.store(session, for: project.id)
         return session
@@ -230,7 +249,7 @@ final class AppStore {
             feedback.reportError("删除失败：\(error.localizedDescription)")
             return
         }
-        NarrativeProjectRegistry.remove(projectID: project.id)
+        ProjectPersistenceRuntime.remove(projectID: project.id)
         sessionRegistry.remove(for: project.id)
         reload()
     }
@@ -309,7 +328,7 @@ final class AppStore {
             return copy
         } catch {
             try? fileStore.deleteProject(copy.id)
-            NarrativeProjectRegistry.remove(projectID: copy.id)
+            ProjectPersistenceRuntime.remove(projectID: copy.id)
             feedback.reportError("创建分支失败：\(error.localizedDescription)")
             return project
         }
@@ -348,7 +367,6 @@ final class AppStore {
     ) -> ProjectPayload? {
         var payload = session.payload
         payload.bodyAppendReceipts = []
-        payload.lastBodyAppendUndo = nil
         payload.generatingMessageID = nil
         payload.interruptedMessageIDs = nil
         guard includeManuscript else {

@@ -4,63 +4,6 @@ import CoreNarrativeKit
 import Foundation
 import os
 
-/// 单个项目共用的同步闸门：递归锁串行化磁盘读写，`LockedState` 隔离写令牌。
-final class NarrativeProjectGate: @unchecked Sendable {
-    private let lock = NSRecursiveLock()
-    private let writeToken = LockedState<UInt64>(initialState: 0)
-
-    func withLock<T>(_ body: () throws -> T) rethrows -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return try body()
-    }
-
-    func currentWriteToken() -> UInt64 {
-        writeToken.withLock { $0 }
-    }
-
-    @discardableResult
-    func advanceWriteToken() -> UInt64 {
-        writeToken.withLock { token in
-            token &+= 1
-            return token
-        }
-    }
-}
-
-/// 按 projectID 管理叙事同步闸门的注册表。
-enum NarrativeProjectRegistry {
-    private static let gates = LockedState<[String: NarrativeProjectGate]>(initialState: [:])
-
-    static func gate(for projectID: String) -> NarrativeProjectGate {
-        gates.withLock { registry in
-            if let existing = registry[projectID] { return existing }
-            let created = NarrativeProjectGate()
-            registry[projectID] = created
-            return created
-        }
-    }
-
-    static func withLock<T>(for projectID: String, _ body: () throws -> T) rethrows -> T {
-        try gate(for: projectID).withLock(body)
-    }
-
-    static func currentWriteToken(for projectID: String) -> UInt64 {
-        gate(for: projectID).currentWriteToken()
-    }
-
-    @discardableResult
-    static func advanceWriteToken(for projectID: String) -> UInt64 {
-        gate(for: projectID).advanceWriteToken()
-    }
-
-    static func remove(projectID: String) {
-        gates.withLock { registry in
-            registry.removeValue(forKey: projectID)
-        }
-    }
-}
-
 /// 叙事状态分文件加密存储（AES-256-GCM），按时间线、记录与单实体拆分落盘。
 ///
 /// 磁盘布局：
@@ -81,16 +24,16 @@ struct NarrativeStore {
     let fileStore: FileStore
 
     static func currentWriteToken(for projectID: String) -> UInt64 {
-        NarrativeProjectRegistry.currentWriteToken(for: projectID)
+        ProjectPersistenceRuntime.currentWriteToken(for: projectID)
     }
 
     @discardableResult
     static func advanceWriteToken(for projectID: String) -> UInt64 {
-        NarrativeProjectRegistry.advanceWriteToken(for: projectID)
+        ProjectPersistenceRuntime.advanceWriteToken(for: projectID)
     }
 
     static func withProjectLock<T>(for projectID: String, _ body: () throws -> T) rethrows -> T {
-        try NarrativeProjectRegistry.withLock(for: projectID, body)
+        try body()
     }
 
     enum LoadState {
@@ -116,7 +59,6 @@ struct NarrativeStore {
         var schemaVersion: Int
         var reFoldBoundary: ReFoldBoundary
         var preservedStyle: StyleDistillation
-        var latestStyleLint: StyleLintReport?
         var entityIDs: [String]
         @DefaultEmptyArray<String> var pendingSyncNodeIDs: [String]
         @DefaultZero var syncedManuscriptUTF16Offset: Int
@@ -127,7 +69,6 @@ struct NarrativeStore {
             schemaVersion: Int,
             reFoldBoundary: ReFoldBoundary,
             preservedStyle: StyleDistillation,
-            latestStyleLint: StyleLintReport?,
             entityIDs: [String],
             pendingSyncNodeIDs: [String] = [],
             syncedManuscriptUTF16Offset: Int = 0,
@@ -137,7 +78,6 @@ struct NarrativeStore {
             self.schemaVersion = schemaVersion
             self.reFoldBoundary = reFoldBoundary
             self.preservedStyle = preservedStyle
-            self.latestStyleLint = latestStyleLint
             self.entityIDs = entityIDs
             self.pendingSyncNodeIDs = pendingSyncNodeIDs
             self.syncedManuscriptUTF16Offset = syncedManuscriptUTF16Offset
@@ -188,6 +128,31 @@ struct NarrativeStore {
 
     func pyramidURL(_ projectID: String) -> URL {
         narrativeDirectory(projectID).appendingPathComponent("pyramid.json")
+    }
+
+    func styleLintURL(_ projectID: String) -> URL {
+        narrativeDirectory(projectID).appendingPathComponent("style_lint.json")
+    }
+
+    func loadStyleLint(projectID: String) -> StyleLintReport? {
+        Self.withProjectLock(for: projectID) {
+            readDecoded(styleLintURL(projectID), decoder: Self.makeDecoder())
+        }
+    }
+
+    func saveStyleLint(_ report: StyleLintReport?, projectID: String) {
+        Self.withProjectLock(for: projectID) {
+            let url = styleLintURL(projectID)
+            guard let report else {
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
+            let dir = narrativeDirectory(projectID)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            if let data = try? Self.makeEncoder().encode(report) {
+                try? fileStore.writeEncrypted(data, to: url)
+            }
+        }
     }
 
     func entitiesDirectory(_ projectID: String) -> URL {
@@ -301,7 +266,6 @@ struct NarrativeStore {
             anchorIndex: bundle.anchorIndex,
             reFoldBoundary: manifest.reFoldBoundary,
             preservedStyle: manifest.preservedStyle,
-            latestStyleLint: manifest.latestStyleLint,
             pendingSyncNodeIDs: manifest.pendingSyncNodeIDs,
             syncedManuscriptUTF16Offset: manifest.syncedManuscriptUTF16Offset,
             activePOVCharacterID: manifest.activePOVCharacterID,

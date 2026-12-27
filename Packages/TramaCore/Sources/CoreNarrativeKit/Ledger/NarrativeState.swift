@@ -13,7 +13,6 @@ public struct NarrativeState: Codable, Hashable, Sendable {
     public var anchorIndex: AnchorIndex
     public var reFoldBoundary: ReFoldBoundary
     public var preservedStyle: StyleDistillation
-    public var latestStyleLint: StyleLintReport?
     public var hasLiveLedgers: Bool
     public var pendingSyncNodeIDs: [String]
     public var syncedManuscriptUTF16Offset: Int
@@ -60,7 +59,6 @@ public struct NarrativeState: Codable, Hashable, Sendable {
         anchorIndex: AnchorIndex = AnchorIndex(),
         reFoldBoundary: ReFoldBoundary = ReFoldBoundary(),
         preservedStyle: StyleDistillation = StyleDistillation(),
-        latestStyleLint: StyleLintReport? = nil,
         hasLiveLedgers: Bool = false,
         pendingSyncNodeIDs: [String] = [],
         syncedManuscriptUTF16Offset: Int = 0,
@@ -82,7 +80,6 @@ public struct NarrativeState: Codable, Hashable, Sendable {
         self.anchorIndex = anchorIndex
         self.reFoldBoundary = reFoldBoundary
         self.preservedStyle = preservedStyle
-        self.latestStyleLint = latestStyleLint
         self.hasLiveLedgers = hasLiveLedgers
         self.pendingSyncNodeIDs = pendingSyncNodeIDs
         self.syncedManuscriptUTF16Offset = syncedManuscriptUTF16Offset
@@ -90,10 +87,10 @@ public struct NarrativeState: Codable, Hashable, Sendable {
         self.revision = revision
     }
 
-    /// 以完整值快照判断两份叙事状态是否一致。
+    /// 以单调递增状态代际号判断两份叙事状态是否处于同一提交版本。
     public func hasSameRevision(as other: NarrativeState?) -> Bool {
         guard let other else { return false }
-        return self == other
+        return revision == other.revision
     }
 
     public static func == (lhs: NarrativeState, rhs: NarrativeState) -> Bool {
@@ -101,9 +98,7 @@ public struct NarrativeState: Codable, Hashable, Sendable {
             && lhs.storyGraph == rhs.storyGraph
             && lhs.entityPages == rhs.entityPages
             && lhs.ledger.activeFacts == rhs.ledger.activeFacts
-            && lhs.ledger.factHistory == rhs.ledger.factHistory
             && lhs.ledger.epistemicBeliefs == rhs.ledger.epistemicBeliefs
-            && lhs.ledger.beliefHistory == rhs.ledger.beliefHistory
             && lhs.ledger.threads == rhs.ledger.threads
             && lhs.ledger.episodicEvents == rhs.ledger.episodicEvents
             && lhs.ledger.conflictWarnings == rhs.ledger.conflictWarnings
@@ -111,7 +106,6 @@ public struct NarrativeState: Codable, Hashable, Sendable {
             && lhs.anchorIndex == rhs.anchorIndex
             && lhs.reFoldBoundary == rhs.reFoldBoundary
             && lhs.preservedStyle == rhs.preservedStyle
-            && lhs.latestStyleLint == rhs.latestStyleLint
             && lhs.hasLiveLedgers == rhs.hasLiveLedgers
             && lhs.pendingSyncNodeIDs == rhs.pendingSyncNodeIDs
             && lhs.syncedManuscriptUTF16Offset == rhs.syncedManuscriptUTF16Offset
@@ -123,9 +117,7 @@ public struct NarrativeState: Codable, Hashable, Sendable {
         hasher.combine(storyGraph)
         hasher.combine(entityPages)
         hasher.combine(ledger.activeFacts)
-        hasher.combine(ledger.factHistory)
         hasher.combine(ledger.epistemicBeliefs)
-        hasher.combine(ledger.beliefHistory)
         hasher.combine(ledger.threads)
         hasher.combine(ledger.episodicEvents)
         hasher.combine(ledger.conflictWarnings)
@@ -133,7 +125,6 @@ public struct NarrativeState: Codable, Hashable, Sendable {
         hasher.combine(anchorIndex)
         hasher.combine(reFoldBoundary)
         hasher.combine(preservedStyle)
-        hasher.combine(latestStyleLint)
         hasher.combine(hasLiveLedgers)
         hasher.combine(pendingSyncNodeIDs)
         hasher.combine(syncedManuscriptUTF16Offset)
@@ -239,22 +230,15 @@ public struct NarrativeState: Codable, Hashable, Sendable {
         return state
     }
 
-    /// 按当前头节点重放并重对齐活账本，保留全局实体档案并回填事实索引。
+    /// 按当前头节点重放并重对齐活账本。
     public mutating func realignLedgersToHead() {
-        guard var replayed = try? storyGraph.replay(to: storyGraph.headNodeID) else { return }
-        replayed.entityPages = entityPages
-        for entityID in Array(replayed.entityPages.keys) {
-            let factIDs = replayed.facts(for: entityID).map(\.id)
-            replayed.entityPages[entityID]?.currentFactIDs = factIDs
-        }
+        guard let replayed = try? storyGraph.replay(to: storyGraph.headNodeID) else { return }
         applyMaterializedState(replayed)
     }
 
     private mutating func applyMaterializedState(_ state: NarrativeSnapshot) {
         entityPages = state.entityPages
         var materializedLedger = state.ledger
-        materializedLedger.factHistory = []
-        materializedLedger.beliefHistory = []
         materializedLedger.headNodeID = storyGraph.headNodeID
         ledger = materializedLedger
         revision &+= 1

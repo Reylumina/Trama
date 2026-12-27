@@ -15,8 +15,8 @@ struct UniversePane: View {
     @State private var pendingDelete: UniverseEntry?
     @State private var confirmingDiscardDraft = false
 
-    private var entries: [UniverseEntry] {
-        store.settings.universeEntries.sorted { $0.updatedAt > $1.updatedAt }
+    private var hasEntries: Bool {
+        !store.settings.universeEntries.isEmpty
     }
 
     private var trimmedDraftTitle: String {
@@ -29,7 +29,7 @@ struct UniversePane: View {
 
     var body: some View {
         Group {
-            if entries.isEmpty {
+            if !hasEntries {
                 EmptyStateView(
                     symbol: AppDestination.universe.symbol,
                     title: "还没有宇宙资料",
@@ -76,11 +76,15 @@ struct UniversePane: View {
 
     // MARK: - 列表
 
-    /// 按类型归类的分组列表，于计算属性中统一构建，避免在 body 内重复运算。
+    /// 按类型分组后每组只排序一次，避免在 body 求值时执行 N+1 遍全量排序。
     private var sections: [UniverseSectionGroup] {
-        UniverseEntry.Kind.allCases.compactMap { kind in
-            let group = entries.filter { $0.kind == kind }
-            return group.isEmpty ? nil : UniverseSectionGroup(kind: kind, entries: group)
+        let grouped = Dictionary(grouping: store.settings.universeEntries, by: \.kind)
+        return UniverseEntry.Kind.allCases.compactMap { kind in
+            guard let group = grouped[kind], !group.isEmpty else { return nil }
+            return UniverseSectionGroup(
+                kind: kind,
+                entries: group.sorted { $0.updatedAt > $1.updatedAt }
+            )
         }
     }
 

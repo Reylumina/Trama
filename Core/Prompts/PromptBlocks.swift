@@ -61,27 +61,3 @@ struct Skill: Identifiable, Codable, Hashable {
         [builtinFreeWritingAgent]
     }
 }
-
-/// 提示词集成管理器负责的三类可编辑指令。
-///
-/// 装配顺序：全局预设 → 技能 → 去 AI 味规则。
-/// 预览与实际发送共用 `PromptComposer.tierZeroBlocks`，保证静态前缀逐字一致。
-enum PromptIntegration {
-    static func blocks(
-        globalPreset: String,
-        skills: [Skill],
-        aiFlavorRules: String,
-        universes: [UniverseEntry] = [],
-        imitationTemplate: String = "",
-        alwaysOnLorePages: [EntityPage] = []
-    ) -> [PromptBlock] {
-        PromptComposer.tierZeroBlocks(
-            globalPreset: globalPreset,
-            skills: skills,
-            aiFlavorRules: aiFlavorRules,
-            universes: universes,
-            imitationTemplate: imitationTemplate,
-            alwaysOnLorePages: alwaysOnLorePages
-        )
-    }
-}

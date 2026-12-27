@@ -12,6 +12,7 @@ import CoreLLMKit
 ///   settings.json
 ///   projects/<projectID>/project.json      : Project 元数据
 ///   projects/<projectID>/payload.json      : 项目负载，AES-256-GCM 密文
+///   projects/<projectID>/snapshots.json    : 请求快照（与 payload 分离，避免流式检查点重复编码），AES-256-GCM 密文
 ///   projects/<projectID>/body.pages/*.bin  : 正文分页，逐页 AES-256-GCM 密文
 ///   projects/<projectID>/body.meta.json    : 字数/UTF-16 长度/章节/页数/块索引，AES-256-GCM 密文
 /// ```
@@ -24,6 +25,7 @@ struct FileStore {
         static let settings = "settings.json"
         static let project = "project.json"
         static let payload = "payload.json"
+        static let snapshots = "snapshots.json"
         static let bodyMeta = "body.meta.json"
         static let bodyPagesDirectory = "body.pages"
         static let tokenUsage = "token_usage.json"
@@ -242,34 +244,55 @@ struct FileStore {
         case loaded(Payload)
     }
 
-    func loadPayloadResult<Payload: StorableProjectPayload>(
+    func loadPayloadAndMeta<Payload: StorableProjectPayload>(
         _ projectID: String,
         as type: Payload.Type = Payload.self
-    ) -> PayloadLoadResult<Payload> {
+    ) -> (payload: PayloadLoadResult<Payload>, bodyMeta: BodyMeta?) {
         let url = file(StorageFileName.payload, in: projectID)
         let plain: Data
         switch readEncryptedResult(url) {
         case .missing:
-            return .missing
+            return (.missing, loadBodyMeta(projectID))
         case .keyUnavailable:
-            return .keyUnavailable
+            return (.keyUnavailable, nil)
         case .unreadable:
-            return .corrupted
+            return (.corrupted, nil)
         case .loaded(let data):
             plain = data
         }
         guard let payload = try? makeDecoder().decode(type, from: plain) else {
-            return .corrupted
+            return (.corrupted, nil)
         }
 
-        // 正文由 `body.meta.json` 与分页文件承载，打开书不需要解密整份正文。
+        // 正文由 `body.meta.json` 与分页文件承载，打开书不需要解密整份正文，只读一次元数据。
         if let meta = loadBodyMeta(projectID) {
             var merged = payload
             merged.manuscript = ""
             merged.chapters = meta.chapters
-            return .loaded(merged)
+            return (.loaded(merged), meta)
         }
-        return .loaded(payload)
+        return (.loaded(payload), nil)
+    }
+
+    func loadPayloadResult<Payload: StorableProjectPayload>(
+        _ projectID: String,
+        as type: Payload.Type = Payload.self
+    ) -> PayloadLoadResult<Payload> {
+        loadPayloadAndMeta(projectID, as: type).payload
+    }
+
+    func loadRequestSnapshots(_ projectID: String) -> [RequestSnapshot] {
+        guard case .loaded(let data) = readEncryptedResult(file(StorageFileName.snapshots, in: projectID)) else {
+            return []
+        }
+        return (try? makeDecoder().decode([RequestSnapshot].self, from: data)) ?? []
+    }
+
+    func saveRequestSnapshots(_ snapshots: [RequestSnapshot], projectID: String) throws {
+        try writeEncrypted(
+            try makeEncoder().encode(snapshots),
+            to: file(StorageFileName.snapshots, in: projectID)
+        )
     }
 
     func savePayload<Payload: StorableProjectPayload>(
@@ -441,16 +464,17 @@ struct FileStore {
         return .loaded(BodyDocument(text: text, chapters: meta.chapters))
     }
 
+    @discardableResult
     func saveBody(
         _ text: String,
         chapters: [Chapter],
         projectID: String,
         changedFromPage: Int = 0
-    ) throws {
+    ) throws -> BodyMeta {
         let ns = text as NSString
         let ranges = Self.pageRanges(text)
         let firstWriteOffset = max(0, min(changedFromPage, ranges.count))
-        try writeBodyPagesAndMeta(
+        return try writeBodyPagesAndMeta(
             ns: ns,
             ranges: ranges,
             startPage: 0,
@@ -467,6 +491,7 @@ struct FileStore {
     /// 只重写正文尾部窗口：窗口从整页边界开始，窗口之前的页原样保留。
     ///
     /// 编辑器只持有这一段，保存时不必把整本书拼进内存。
+    @discardableResult
     func saveBodyWindow(
         _ text: String,
         startPage: Int,
@@ -474,7 +499,7 @@ struct FileStore {
         prefixCharacterCount: Int,
         chapters: [Chapter],
         projectID: String
-    ) throws {
+    ) throws -> BodyMeta {
         let ns = text as NSString
         let ranges = Self.pageRanges(text)
         let oldMeta: BodyMeta?
@@ -504,7 +529,7 @@ struct FileStore {
             prefixOffsets = (0..<startPage).map { $0 * Self.bodyPageSize }
         }
         let pageStartOffsets = prefixOffsets + ranges.map { windowStart + $0.location }
-        try writeBodyPagesAndMeta(
+        return try writeBodyPagesAndMeta(
             ns: ns,
             ranges: ranges,
             startPage: startPage,
@@ -529,7 +554,7 @@ struct FileStore {
         blocks: [BodyBlock],
         pageStartOffsets: [Int],
         projectID: String
-    ) throws {
+    ) throws -> BodyMeta {
         let directory = bodyPagesDirectory(projectID)
         try FileManager.default.createDirectory(
             at: directory,
@@ -563,6 +588,7 @@ struct FileStore {
             guard let page = Int(name.prefix(4)), page >= totalPageCount else { continue }
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
         }
+        return meta
     }
 
     struct BodyDocument: Codable {

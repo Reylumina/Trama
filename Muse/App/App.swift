@@ -39,7 +39,7 @@ struct MuseApp: App {
         let prefix = AppRuntimeIdentity.sessionKeyPrefix
         let environment = LLMTransportEnvironment(
             executor: URLSessionLLMHTTPExecutor.shared,
-            sessionStore: UserDefaultsProviderSessionStore.shared,
+            sessionStore: PreferencesStore.shared,
             sessionKeyBuilder: { "\(prefix)\($0)" },
             thinkingCache: thinkingCache
         )

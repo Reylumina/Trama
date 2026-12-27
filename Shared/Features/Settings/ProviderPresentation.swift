@@ -125,22 +125,3 @@ extension ThinkingCapability {
         }
     }
 }
-
-/// 应用层默认会话存储：OpenCode 等需要会话亲和的网关跨启动复用同一标识。
-final class UserDefaultsProviderSessionStore: ProviderSessionStore, @unchecked Sendable {
-    static let shared = UserDefaultsProviderSessionStore()
-
-    private let defaults: UserDefaults
-
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-    }
-
-    func sessionIdentifier(forKey key: String) -> String? {
-        defaults.string(forKey: key)
-    }
-
-    func setSessionIdentifier(_ value: String, forKey key: String) {
-        defaults.set(value, forKey: key)
-    }
-}

@@ -227,7 +227,7 @@ extension SelfCheck {
             )
             let big = String(repeating: "字", count: 120_000)
             for _ in 0..<4 {
-                session.recordRequestSnapshot(
+                session.conversation.recordRequestSnapshot(
                     model: "deepseek-flash",
                     messages: [.user(big)],
                     sourceIds: [],
@@ -238,11 +238,11 @@ extension SelfCheck {
                 )
             }
             try expect(
-                session.payload.requestSnapshots.count <= 2,
-                "大快照没有按 token 上限裁剪：\(session.payload.requestSnapshots.count)"
+                session.conversation.requestSnapshots.count <= 2,
+                "大快照没有按 token 上限裁剪：\(session.conversation.requestSnapshots.count)"
             )
             for index in 0..<40 {
-                session.recordRequestSnapshot(
+                session.conversation.recordRequestSnapshot(
                     model: "deepseek-flash",
                     messages: [.user("短消息 \(index)")],
                     sourceIds: [],
@@ -253,10 +253,10 @@ extension SelfCheck {
                 )
             }
             try expect(
-                session.payload.requestSnapshots.count <= 30,
-                "小快照没有按条数封顶：\(session.payload.requestSnapshots.count)"
+                session.conversation.requestSnapshots.count <= 30,
+                "小快照没有按条数封顶：\(session.conversation.requestSnapshots.count)"
             )
-            return "\(session.payload.requestSnapshots.count) 条快照 ok"
+            return "\(session.conversation.requestSnapshots.count) 条快照 ok"
         }
 
         // saveNowAndWait 返回后磁盘必须已是最新内容

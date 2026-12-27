@@ -1,8 +1,12 @@
 // 叙事管理页面共用状态读取、领域映射与统一错误弹窗修饰器。
 
+import CoreTextKit
 import CoreModelKit
+import CoreTextKit
 import Foundation
+import CoreTextKit
 import SwiftUI
+import CoreTextKit
 import CoreNarrativeKit
 
 @MainActor
@@ -93,7 +97,7 @@ enum WorldViewSupport {
             fallbackManuscript: fallbackManuscript
         )
         let combined = pages.suffix(3).joined()
-        return PromptComposer.codePointTail(combined, limit: 6_000)
+        return UTF16Boundary.codePointTail(combined, limit: 6_000)
     }
 
     static func refreshEntitiesFromText(
@@ -158,18 +162,19 @@ enum WorldViewSupport {
     /// 判断 `staleBelief` 是否存在更深剧情节点上的最新事实可供单条同步。
     static func canSyncLatestFact(
         for finding: MemoryFinding,
-        workspace: NarrativeState
+        workspace: NarrativeState,
+        depthByNodeID: [String: Int]? = nil
     ) -> Bool {
         guard finding.action == .syncLatestFact else { return false }
         let state = workspace.currentState()
         guard let belief = state.epistemicBeliefs[finding.targetID] else {
             return false
         }
-        let depthByNodeID = workspace.storyGraph.nodeDepthByID()
+        let depths = depthByNodeID ?? workspace.storyGraph.nodeDepthByID()
         return MemoryAuditor.matchingLatestFact(
             for: belief,
             in: state,
-            depthByNodeID: depthByNodeID
+            depthByNodeID: depths
         ) != nil
     }
 

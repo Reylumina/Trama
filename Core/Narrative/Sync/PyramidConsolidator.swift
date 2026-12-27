@@ -206,7 +206,7 @@ extension PyramidConsolidator {
         context: WorldRequestContext
     ) async -> String {
         do {
-            let raw = try await context.completeStructured(
+            let raw = try await context.completePlainText(
                 messages,
                 temperature: NarrativeConfig.Sync.deltaTemperature
             )

@@ -131,7 +131,7 @@ struct CoreTextKitTests {
         let index = BM25FEngine.InvertedIndex(documents: docs, fieldSpecs: specs)
 
         #expect(index.documentCount == docs.count)
-        #expect(index.docFreq["铜钥匙"] == 3)
+        #expect(index.postings["铜钥匙"]?.count == 3)
         #expect(index.postings["铜钥匙"]?.documentIndices == [0, 1, 2])
         #expect(index.postings["铜钥匙"]?.fieldCount == 2)
         #expect(index.avgFieldLength["title"] == 1.0)
@@ -171,21 +171,6 @@ struct CoreTextKitTests {
                 limit: 10
             ).isEmpty
         )
-    }
-
-    @Test func narrativeTextUtilitiesDeduplicationAndTrimming() {
-        let merged = NarrativeTextUtilities.appendUniqueSentences(
-            "林渊站在旧钟楼下。雨水打湿了风衣。",
-            "雨水打湿了风衣！他握紧铜钥匙。",
-            separator: ""
-        )
-        #expect(merged == "林渊站在旧钟楼下。雨水打湿了风衣。\n他握紧铜钥匙。")
-
-        let trimmed = NarrativeTextUtilities.trimToSentenceBoundary(
-            "林渊站在旧钟楼下。雨水打湿了风衣。他握紧铜钥匙。",
-            maxLength: 18
-        )
-        #expect(trimmed == "林渊站在旧钟楼下。雨水打湿了风衣。")
     }
 
     @Test func promptTemplateSinglePassAvoidsDoubleSubstitution() {

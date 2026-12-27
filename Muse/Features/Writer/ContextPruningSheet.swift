@@ -1,5 +1,8 @@
+import CoreTextKit
 import CoreModelKit
+import CoreTextKit
 import SwiftUI
+import CoreTextKit
 import CoreLLMKit
 
 /// 单条对话消息的上下文摘要编辑浮层：将敏感或高感官细节压成客观摘要发给模型，原对话完整保留。
@@ -90,7 +93,7 @@ struct MessagePruneSummarySheet: View {
     private var restoreSection: some View {
         Section {
             Button("恢复发送原文") {
-                session.setMessageContextMode(.normal, for: message.id)
+                session.conversation.setMessageContextMode(.normal, for: message.id)
                 store.feedback.toast = "已恢复发送原文"
                 dismiss()
             }
@@ -104,7 +107,7 @@ struct MessagePruneSummarySheet: View {
         }
         ToolbarItem(placement: .confirmationAction) {
             SheetConfirmButton(title: "保存", isEnabled: !trimmedDraft.isEmpty && !isDistilling) {
-                session.setMessageContextMode(.summaryOnly, summary: trimmedDraft, for: message.id)
+                session.conversation.setMessageContextMode(.summaryOnly, summary: trimmedDraft, for: message.id)
                 store.feedback.toast = "已转为仅发摘要"
                 dismiss()
             }
@@ -118,7 +121,7 @@ struct MessagePruneSummarySheet: View {
             return
         }
         isDistilling = true
-        let source = PromptComposer.codePointTail(message.content, limit: 3_000)
+        let source = UTF16Boundary.codePointTail(message.content, limit: 3_000)
         distillTask = Task { @MainActor in
             defer {
                 isDistilling = false

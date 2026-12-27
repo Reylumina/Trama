@@ -22,13 +22,15 @@ public enum LLMClientFactory {
             throw LLMError.missingAPIKey(provider.displayTitle)
         }
 
+        let cache = environment.thinkingCache
         switch provider.kind {
         case .anthropic:
             return LLMTransportClient(
                 codec: AnthropicClient(
                     baseURL: baseURL,
                     apiKey: trimmedKey,
-                    provider: provider
+                    provider: provider,
+                    thinkingCache: cache
                 ),
                 environment: environment,
                 onUsage: onUsage
@@ -38,7 +40,8 @@ public enum LLMClientFactory {
                 codec: GeminiClient(
                     baseURL: baseURL,
                     apiKey: trimmedKey,
-                    provider: provider
+                    provider: provider,
+                    thinkingCache: cache
                 ),
                 environment: environment,
                 onUsage: onUsage
@@ -50,7 +53,8 @@ public enum LLMClientFactory {
                     codec: OpenAICompatibleClient(
                         baseURL: baseURL,
                         apiKey: trimmedKey,
-                        provider: provider
+                        provider: provider,
+                        thinkingCache: cache
                     ),
                     environment: environment,
                     onUsage: onUsage
@@ -60,7 +64,8 @@ public enum LLMClientFactory {
                     codec: OpenAIResponsesClient(
                         baseURL: baseURL,
                         apiKey: trimmedKey,
-                        provider: provider
+                        provider: provider,
+                        thinkingCache: cache
                     ),
                     environment: environment,
                     onUsage: onUsage
@@ -70,7 +75,8 @@ public enum LLMClientFactory {
                     codec: AnthropicClient(
                         baseURL: baseURL,
                         apiKey: trimmedKey,
-                        provider: provider
+                        provider: provider,
+                        thinkingCache: cache
                     ),
                     environment: environment,
                     onUsage: onUsage
@@ -82,7 +88,8 @@ public enum LLMClientFactory {
                     codec: AnthropicClient(
                         baseURL: baseURL,
                         apiKey: trimmedKey,
-                        provider: provider
+                        provider: provider,
+                        thinkingCache: cache
                     ),
                     environment: environment,
                     onUsage: onUsage
@@ -92,7 +99,8 @@ public enum LLMClientFactory {
                 codec: OpenAICompatibleClient(
                     baseURL: baseURL,
                     apiKey: trimmedKey,
-                    provider: provider
+                    provider: provider,
+                    thinkingCache: cache
                 ),
                 environment: environment,
                 onUsage: onUsage
@@ -102,7 +110,8 @@ public enum LLMClientFactory {
                 codec: OpenAICompatibleClient(
                     baseURL: baseURL,
                     apiKey: trimmedKey,
-                    provider: provider
+                    provider: provider,
+                    thinkingCache: cache
                 ),
                 environment: environment,
                 onUsage: onUsage

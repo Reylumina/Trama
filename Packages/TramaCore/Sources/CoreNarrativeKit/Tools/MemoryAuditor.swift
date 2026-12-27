@@ -236,7 +236,8 @@ public enum MemoryAuditor {
     public static func matchingLatestFact(
         for belief: EpistemicBelief,
         in state: NarrativeSnapshot,
-        depthByNodeID: [String: Int]
+        depthByNodeID: [String: Int],
+        factsByEntity: [String: [WorldFactEvent]]? = nil
     ) -> WorldFactEvent? {
         let beliefDepth = depthByNodeID[belief.updatedAtNodeID] ?? 0
 
@@ -254,7 +255,8 @@ public enum MemoryAuditor {
         let lowerTopic = cleanTopic.lowercased()
         let lowerTruth = cleanTruth.lowercased()
 
-        let candidates = state.facts(for: belief.characterID).compactMap { fact -> (fact: WorldFactEvent, depth: Int)? in
+        let entityFacts = factsByEntity?[belief.characterID] ?? state.facts(for: belief.characterID)
+        let candidates = entityFacts.compactMap { fact -> (fact: WorldFactEvent, depth: Int)? in
             guard !fact.isRetracted,
                   fact.authority >= max(belief.authority, .canonProseQuote),
                   let factDepth = depthByNodeID[fact.nodeID],
@@ -297,6 +299,10 @@ public enum MemoryAuditor {
     ) -> [MemoryFinding] {
         var out: [MemoryFinding] = []
         let sortedBeliefs = state.epistemicBeliefs.values.sorted { $0.slotKey < $1.slotKey }
+        var factsByEntity: [String: [WorldFactEvent]] = [:]
+        for fact in state.activeFacts.values where !fact.isRetracted {
+            factsByEntity[fact.entityID, default: []].append(fact)
+        }
 
         for belief in sortedBeliefs {
             let charName = state.entityPages[belief.characterID]?.name ?? belief.characterID
@@ -305,7 +311,8 @@ public enum MemoryAuditor {
                let latestFact = matchingLatestFact(
                 for: belief,
                 in: state,
-                depthByNodeID: depthByNodeID
+                depthByNodeID: depthByNodeID,
+                factsByEntity: factsByEntity
             ) {
                 out.append(
                     MemoryFinding(
@@ -365,12 +372,16 @@ public enum MemoryAuditor {
         let summaryLimit = NarrativeConfig.MemoryAudit.summaryLengthLimit
         let boundaryLimit = NarrativeConfig.MemoryAudit.hardBoundaryCountLimit
         let factLimit = NarrativeConfig.MemoryAudit.activeFactCountLimit
+        var activeFactsByEntity: [String: Int] = [:]
+        for fact in state.activeFacts.values where !fact.isRetracted {
+            if !fact.attribute.hasPrefix("relation:") && !fact.attribute.hasPrefix("memory:") {
+                activeFactsByEntity[fact.entityID, default: 0] += 1
+            }
+        }
 
         for page in sortedPages {
             guard !page.isLocked else { continue }
-            let activeFactCount = state.facts(for: page.id)
-                .filter { !$0.attribute.hasPrefix("relation:") && !$0.attribute.hasPrefix("memory:") }
-                .count
+            let activeFactCount = activeFactsByEntity[page.id, default: 0]
             let duplicateBoundaries = hasDuplicateStrings(page.hardBoundaries)
 
             var reasons: [String] = []

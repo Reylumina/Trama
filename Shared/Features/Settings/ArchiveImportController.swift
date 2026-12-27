@@ -170,7 +170,7 @@ final class ArchiveImportController {
         guard let backup = overrideBackup ?? pendingFullRestore else { return }
         pendingFullRestore = nil
         runConfirmTask { controller in
-            try await controller.restore(backup.projects)
+            try await controller.restore(backup.projects, setsOutcome: false)
             controller.stage = .mergingSettings
             // 服务商、本机 Key 与外观偏好由 mergeSettings 保留。
             controller.store.settings = Archive.mergeSettings(
@@ -291,7 +291,7 @@ final class ArchiveImportController {
     /// - 写入失败或取消时不会损坏原有项目；
     /// - 覆盖同名项目前暂停旧会话保存逻辑，写入成功后同步刷新内存会话；
     /// - 取消操作时已完整落盘的项目予以保留并刷新书架。
-    private func restore(_ backups: [Archive.ProjectBackup]) async throws {
+    private func restore(_ backups: [Archive.ProjectBackup], setsOutcome: Bool = true) async throws {
         guard !backups.isEmpty else {
             throw ArchiveError.emptyProjectArchive
         }
@@ -321,12 +321,17 @@ final class ArchiveImportController {
             // 写入中途取消时，确保当前项目状态处于已完全替换或未改动状态，避免产生不完整数据。
             try Task.checkCancellation()
         }
-        outcome = ArchiveImportOutcome(
-            isFull: false,
-            books: backups.map(\.importSummary),
-            settingsHighlights: []
-        )
-        stage = nil
+        if setsOutcome {
+            if Archive.mergeProjectUniverseEntries(backups, into: &store.settings) {
+                store.saveSettings()
+            }
+            outcome = ArchiveImportOutcome(
+                isFull: false,
+                books: backups.map(\.importSummary),
+                settingsHighlights: []
+            )
+            stage = nil
+        }
     }
 
     private func fail(_ error: Error) {

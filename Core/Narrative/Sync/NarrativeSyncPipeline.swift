@@ -12,9 +12,10 @@ enum NarrativeSyncMode: String, Sendable {
     case entityRefresh
 }
 
-/// 叙事同步统一管线：收敛增量提交、全书重扫与单类实体刷新共用的结构化抽取调用、Delta/实体归约落盘与失败诊断。
+/// 叙事同步统一管线：以实例上下文持有 `(session, context, projectID, commitGeneration)`，
+/// 消除跨 4 个文件多层静态方法重复透传参数。
 @MainActor
-enum NarrativeSyncPipeline {
+final class NarrativeSyncPipeline {
 
     static let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "com.reylumina.trama",
@@ -44,9 +45,24 @@ enum NarrativeSyncPipeline {
         let threadsUpdated: Int
     }
 
-    // MARK: - 诊断
+    let session: ProjectSession
+    let context: WorldRequestContext
+    let projectID: String
+    let commitGeneration: UInt64?
 
-    /// 统一记录同步失败；取消类错误属于正常控制流，不写入错误日志。
+    init(
+        session: ProjectSession,
+        context: WorldRequestContext,
+        commitGeneration: UInt64? = nil
+    ) {
+        self.session = session
+        self.context = context
+        self.projectID = session.project.id
+        self.commitGeneration = commitGeneration
+    }
+
+    // MARK: - 诊断与纯工具
+
     static func logFailure(
         _ error: Error,
         mode: NarrativeSyncMode,
@@ -59,19 +75,6 @@ enum NarrativeSyncPipeline {
         )
     }
 
-    // MARK: - 共享抽取调用
-
-    private static func completeStructured(
-        _ messages: [LLMMessage],
-        temperature: Double,
-        context: WorldRequestContext
-    ) async throws -> String {
-        let raw = try await context.completeStructured(messages, temperature: temperature)
-        try Task.checkCancellation()
-        return raw
-    }
-
-    /// 将单行文本裁剪为带省略号的摘要片段，供剧情节点摘要复用。
     static func compactLineSnippet(_ text: String, limit: Int) -> String {
         let singleLine = text
             .components(separatedBy: .newlines)
@@ -83,9 +86,22 @@ enum NarrativeSyncPipeline {
         return String(singleLine.prefix(limit)) + "…"
     }
 
+    func completeStructured(
+        _ messages: [LLMMessage],
+        temperature: Double
+    ) async throws -> String {
+        let raw = try await context.completeStructured(messages, temperature: temperature)
+        try Task.checkCancellation()
+        return raw
+    }
+
+    func isCommitGenerationValid() -> Bool {
+        guard let commitGeneration else { return true }
+        return ProjectPersistenceRuntime.isCurrentCommitGeneration(commitGeneration, for: projectID)
+    }
+
     // MARK: - 单类实体刷新
 
-    /// 对给定文本执行指定类别（或全部类别）的实体刷新，统一受同步门控串行化并记录失败。
     @discardableResult
     static func refreshEntities(
         from text: String,
@@ -96,38 +112,9 @@ enum NarrativeSyncPipeline {
         let projectID = session.project.id
         do {
             let context = try WorldRequestContext.makeForNarrativeSync(store: store)
-            return try await NarrativeSyncGate.shared.withLock(projectID: projectID) {
-                let snapshot = session.narrative.ensureState().extractionSnapshot()
-                let excerpt = PromptComposer.codePointTail(text, limit: 6_000)
-                let extractionPayload = EntityExtractor.buildExtractionPayload(
-                    manuscriptTail: excerpt,
-                    existingPages: snapshot.knownEntities,
-                    existingFactsByEntity: snapshot.factsByEntity,
-                    targetKind: kind
-                )
-                let raw = try await context.completeStructured(extractionPayload.messages)
-                try Task.checkCancellation()
-
-                let latestPages = Array(
-                    session.narrative.ensureState()
-                        .currentState()
-                        .entityPages
-                        .values
-                )
-                let parsed = try EntityExtractor.parseEntities(
-                    from: raw,
-                    existingPages: latestPages,
-                    targetKind: kind,
-                    idMapping: extractionPayload.mapping,
-                    groundingText: excerpt
-                )
-                if !parsed.upserts.isEmpty {
-                    _ = try session.narrative.commitDelta(
-                        PlotNodeDelta(entityPageUpserts: parsed.upserts),
-                        summary: "更新档案"
-                    )
-                }
-                return (parsed.added, parsed.updated)
+            let pipeline = NarrativeSyncPipeline(session: session, context: context)
+            return try await ProjectPersistenceRuntime.withLock(projectID: projectID) {
+                try await pipeline.performRefreshEntities(from: text, kind: kind)
             }
         } catch {
             logFailure(error, mode: .entityRefresh, stage: "刷新档案", projectID: projectID)
@@ -135,25 +122,54 @@ enum NarrativeSyncPipeline {
         }
     }
 
+    private func performRefreshEntities(
+        from text: String,
+        kind: EntityKind?
+    ) async throws -> (added: Int, updated: Int) {
+        let snapshot = session.narrative.ensureState().extractionSnapshot()
+        let excerpt = UTF16Boundary.codePointTail(text, limit: 6_000)
+        let extractionPayload = EntityExtractor.buildExtractionPayload(
+            manuscriptTail: excerpt,
+            existingPages: snapshot.knownEntities,
+            existingFactsByEntity: snapshot.factsByEntity,
+            targetKind: kind
+        )
+        let raw = try await context.completeStructured(extractionPayload.messages)
+        try Task.checkCancellation()
+
+        let latestPages = Array(
+            session.narrative.ensureState()
+                .currentState()
+                .entityPages
+                .values
+        )
+        let parsed = try EntityExtractor.parseEntities(
+            from: raw,
+            existingPages: latestPages,
+            targetKind: kind,
+            idMapping: extractionPayload.mapping,
+            groundingText: excerpt
+        )
+        if !parsed.upserts.isEmpty {
+            _ = try session.narrative.commitDelta(
+                PlotNodeDelta(entityPageUpserts: parsed.upserts),
+                summary: "更新档案"
+            )
+        }
+        return (parsed.added, parsed.updated)
+    }
+
     // MARK: - 增量提交
 
-    /// 对已落盘的采纳节拍执行抽取、Delta 归约与状态落盘；节点已删除或提交代次失效时返回 nil。
     @discardableResult
-    static func applyIncrementalCommit(
+    func applyIncrementalCommit(
         nodeID: String,
         excerpt: String,
         pageIndex: Int,
-        baseUTF16Offset: Int,
-        context: WorldRequestContext,
-        session: ProjectSession,
-        commitGeneration: UInt64? = nil
+        baseUTF16Offset: Int
     ) async throws -> IncrementalCommitOutcome? {
-        let projectID = session.project.id
         do {
-            if let commitGeneration,
-               !NarrativeSyncGate.isCurrentCommitGeneration(commitGeneration, for: projectID) {
-                return nil
-            }
+            guard isCommitGenerationValid() else { return nil }
             guard let currentWorkspace = session.narrative.state,
                   currentWorkspace.storyGraph.nodes[nodeID] != nil
             else {
@@ -163,7 +179,6 @@ enum NarrativeSyncPipeline {
             let leadingContext = resolveLeadingContext(
                 beforeUTF16: baseUTF16Offset,
                 pageIndex: pageIndex,
-                session: session,
                 maxUTF16: NarrativeConfig.Sync.leadingContextUTF16
             )
             let payload = DeltaExtractor.buildExtractionPayload(
@@ -178,13 +193,9 @@ enum NarrativeSyncPipeline {
             )
             let raw = try await completeStructured(
                 payload.messages,
-                temperature: NarrativeConfig.Sync.deltaTemperature,
-                context: context
+                temperature: NarrativeConfig.Sync.deltaTemperature
             )
-            if let commitGeneration,
-               !NarrativeSyncGate.isCurrentCommitGeneration(commitGeneration, for: projectID) {
-                return nil
-            }
+            guard isCommitGenerationValid() else { return nil }
 
             guard var latestWorkspace = session.narrative.state,
                   var targetNode = latestWorkspace.storyGraph.nodes[nodeID]
@@ -213,7 +224,11 @@ enum NarrativeSyncPipeline {
             }
             targetNode.delta = updatedDelta
             latestWorkspace.storyGraph.nodes[nodeID] = targetNode
-            latestWorkspace.applyLedgerDelta(updatedDelta, sourceNodeID: nodeID)
+            if nodeID == latestWorkspace.storyGraph.headNodeID {
+                latestWorkspace.applyLedgerDelta(updatedDelta, sourceNodeID: nodeID)
+            } else {
+                latestWorkspace.realignLedgersToHead()
+            }
             latestWorkspace.pendingSyncNodeIDs.removeAll { $0 == nodeID }
             latestWorkspace.syncedManuscriptUTF16Offset = max(
                 latestWorkspace.syncedManuscriptUTF16Offset,
@@ -222,15 +237,14 @@ enum NarrativeSyncPipeline {
             session.narrative.noteUpdated(latestWorkspace)
             return IncrementalCommitOutcome(node: targetNode, extraction: extraction)
         } catch {
-            logFailure(error, mode: .incrementalCommit, stage: "增量提交", projectID: projectID)
+            Self.logFailure(error, mode: .incrementalCommit, stage: "增量提交", projectID: projectID)
             throw error
         }
     }
 
-    private static func resolveLeadingContext(
+    private func resolveLeadingContext(
         beforeUTF16: Int,
         pageIndex: Int,
-        session: ProjectSession,
         maxUTF16: Int = 200
     ) -> String {
         guard beforeUTF16 > 0, maxUTF16 > 0 else { return "" }
@@ -238,7 +252,6 @@ enum NarrativeSyncPipeline {
            let paged = resolvePagedLeadingContext(
                beforeUTF16: beforeUTF16,
                pageIndex: pageIndex,
-               session: session,
                maxUTF16: maxUTF16
            ) {
             return paged
@@ -250,10 +263,9 @@ enum NarrativeSyncPipeline {
         return UTF16Boundary.safeSubstring(in: nsFull, start: start, end: safeEnd)
     }
 
-    private static func resolvePagedLeadingContext(
+    private func resolvePagedLeadingContext(
         beforeUTF16: Int,
         pageIndex: Int,
-        session: ProjectSession,
         maxUTF16: Int
     ) -> String? {
         let pageBase = session.pageStartOffset(for: pageIndex)
@@ -271,7 +283,7 @@ enum NarrativeSyncPipeline {
             collected += nsCurr.substring(to: takeLen)
         }
         guard !collected.isEmpty else { return nil }
-        let tail = PromptComposer.codePointTail(collected, limit: maxUTF16)
+        let tail = UTF16Boundary.codePointTail(collected, limit: maxUTF16)
         if let nlIdx = tail.firstIndex(of: "\n"),
            tail.distance(from: tail.startIndex, to: nlIdx) <= 120 {
             let aligned = String(tail[tail.index(after: nlIdx)...])
@@ -283,14 +295,10 @@ enum NarrativeSyncPipeline {
 
     // MARK: - 全书重扫
 
-    /// 阶段 1：抽取并归约实体档案与持久化事实，仅在内存叙事状态演进供阶段 2 读取。
-    static func extractEntityStage(
+    func extractEntityStage(
         chunk: ManuscriptSyncChunk,
         nodeID: String,
-        pageIndex: Int,
-        session: ProjectSession,
-        context: WorldRequestContext,
-        projectID: String
+        pageIndex: Int
     ) async throws -> EntityStageOutput {
         do {
             let workspace = session.narrative.ensureState()
@@ -307,8 +315,7 @@ enum NarrativeSyncPipeline {
             )
             let raw = try await completeStructured(
                 payload.messages,
-                temperature: NarrativeConfig.Sync.deltaTemperature,
-                context: context
+                temperature: NarrativeConfig.Sync.deltaTemperature
             )
 
             var workingWorkspace = session.narrative.ensureState()
@@ -337,17 +344,14 @@ enum NarrativeSyncPipeline {
                 workingWorkspace: workingWorkspace
             )
         } catch {
-            logFailure(error, mode: .fullRescan, stage: "实体抽取", projectID: projectID)
+            Self.logFailure(error, mode: .fullRescan, stage: "实体抽取", projectID: projectID)
             throw error
         }
     }
 
-    /// 阶段 2：基于阶段 1 归约后的实体视图抽取剧情事件、角色认知、伏笔与层级信号。
-    static func extractPlotStage(
+    func extractPlotStage(
         chunk: ManuscriptSyncChunk,
-        workingWorkspace: NarrativeState,
-        context: WorldRequestContext,
-        projectID: String
+        workingWorkspace: NarrativeState
     ) async throws -> PlotStageOutput {
         do {
             let snapshot = workingWorkspace.extractionSnapshot()
@@ -362,29 +366,25 @@ enum NarrativeSyncPipeline {
             )
             let raw = try await completeStructured(
                 payload.messages,
-                temperature: NarrativeConfig.Sync.deltaTemperature,
-                context: context
+                temperature: NarrativeConfig.Sync.deltaTemperature
             )
             return PlotStageOutput(raw: raw, mapping: payload.mapping)
         } catch {
-            logFailure(error, mode: .fullRescan, stage: "剧情抽取", projectID: projectID)
+            Self.logFailure(error, mode: .fullRescan, stage: "剧情抽取", projectID: projectID)
             throw error
         }
     }
 
-    /// 归约两阶段结果并追加同步剧情节点，同时更新账本、机械锚点与已同步偏移。
-    static func commitFullRescanChunk(
+    func commitFullRescanChunk(
         chunk: ManuscriptSyncChunk,
         nodeID: String,
         pageIndex: Int,
         stage1: EntityStageOutput,
-        stage2: PlotStageOutput,
-        session: ProjectSession
+        stage2: PlotStageOutput
     ) throws -> FullRescanChunkCommit {
         do {
-            // 重载最新叙事状态并按顺序重放两阶段增量，避免阶段 2 等待期间覆盖并发删除或编辑。
             var finalWorkspace = session.narrative.ensureState()
-            let safeStage1Upserts = filterConcurrentSafeUpserts(
+            let safeStage1Upserts = Self.filterConcurrentSafeUpserts(
                 stage1.result.upserts,
                 existingEntityIDs: stage1.existingEntityIDs,
                 entitiesBeforeByID: stage1.entitiesBeforeByID,
@@ -444,7 +444,7 @@ enum NarrativeSyncPipeline {
             )
             let sceneSummary = combinedDelta.pyramidPatch?.addedRecentSceneCards.first?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let snippet = compactLineSnippet(chunk.text, limit: 28)
+            let snippet = Self.compactLineSnippet(chunk.text, limit: 28)
             let summaryText = !sceneSummary.isEmpty ? sceneSummary : (snippet.isEmpty ? "同步正文片段" : snippet)
             let node = PlotNode(
                 id: nodeID,
@@ -475,12 +475,7 @@ enum NarrativeSyncPipeline {
                 threadsUpdated: stage2Result.delta.threadEvents.count
             )
         } catch {
-            logFailure(
-                error,
-                mode: .fullRescan,
-                stage: "剧情落盘",
-                projectID: session.project.id
-            )
+            Self.logFailure(error, mode: .fullRescan, stage: "剧情落盘", projectID: projectID)
             throw error
         }
     }

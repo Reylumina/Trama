@@ -1,40 +1,31 @@
-// 流式输出的 UITextView：按段落增量更新，平时只重排最后一个未落定段落，窗口切换时才整体重置。
-
 import SwiftUI
 import UIKit
 
+/// 流式阶段只读正文视图：直接往 `UITextView.textStorage` 尾端追加，不重建全文属性串。
+///
+/// 采用 `UITextView` 与 `NSLayoutManager` 排版链路保障中文标点禁则与两端对齐渲染一致性，
+/// 与 `JustifiedText` 共享排版属性与行距测量规则，避免生成完成切换视图组件时产生布局跳动。
 struct StreamingTextView: UIViewRepresentable {
-    var text: String
-    /// 已增量统计的正文字数，避免流式每帧全串执行 `String.count`。
-    var characterCount: Int? = nil
-    /// 与「外观 → 正文字号」换算后的实际字号（`WriterTypography.fontSize`）。
-    var fontSize: CGFloat
-    /// 与阅读页共用的行高倍数，默认 `WriterTypography.lineHeight`（1.3）。
-    var lineHeight: Double = WriterTypography.lineHeight
-    /// 与完成态气泡共用的行距（`WriterTypography.lineSpacing`）。
-    var lineSpacing: CGFloat
-    /// 文本前景色；默认 `.label`，思考过程可传 `.secondaryLabel`。
-    var foregroundColor: UIColor = .label
+    let text: String
+    /// 已接收的文本字符数。外部按合帧频率增量传入，避免视图更新时重复执行线性长度计算。
+    let characterCount: Int
+    let fontSize: CGFloat
+    let lineHeight: Double
+    let lineSpacing: CGFloat
+    let foregroundColor: UIColor
 
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+        let view = UITextView(usingTextLayoutManager: false)
         view.isEditable = false
-        view.isScrollEnabled = false
         view.isSelectable = false
-        view.isUserInteractionEnabled = false
-        view.clipsToBounds = true
+        view.isScrollEnabled = false
         view.backgroundColor = .clear
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
-        view.textContainer.widthTracksTextView = true
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        view.setContentHuggingPriority(.defaultHigh, for: .vertical)
-
-        let coordinator = context.coordinator
-        coordinator.fontSignature = Self.signature(fontSize: fontSize, lineHeight: lineHeight, lineSpacing: lineSpacing)
-        coordinator.appliedForegroundColor = foregroundColor
-        let rendered = coordinator.window.rendered(text, characterCount: characterCount).text
-        applyFullReset(rendered, to: view, coordinator: coordinator)
+        view.setContentHuggingPriority(.required, for: .vertical)
+        view.isAccessibilityElement = true
+        view.accessibilityTraits = .staticText
         return view
     }
 
@@ -51,40 +42,58 @@ struct StreamingTextView: UIViewRepresentable {
             return
         }
 
-        let rendered = coordinator.window.rendered(text, characterCount: characterCount).text
-        guard coordinator.appliedText != rendered else { return }
+        let sliced = coordinator.window.renderedSlice(text, characterCount: characterCount)
+        let currentBaseOffset = coordinator.window.baseOffset
+        let fullLength = sliced.slice.count + (sliced.prefixed ? 2 : 0)
+
+        // 快路径：仅当精确原始游标存在、窗口未重置且末尾切片无换行与首尾空白漂移时，才原地替换尾段。
+        if !sliced.reset,
+           let rawPrefixEnd = coordinator.completedRawPrefixEnd,
+           coordinator.appliedBaseOffset == currentBaseOffset,
+           coordinator.appliedTextLength <= fullLength,
+           coordinator.completedUTF16Length <= uiView.textStorage.length,
+           rawPrefixEnd <= sliced.slice.count {
+            let tailStart = sliced.slice.index(sliced.slice.startIndex, offsetBy: rawPrefixEnd)
+            let tailSlice = sliced.slice[tailStart...]
+            if !tailSlice.contains(where: \.isNewline),
+               let firstChar = tailSlice.first, !firstChar.isWhitespace,
+               let lastChar = tailSlice.last, !lastChar.isWhitespace {
+                if coordinator.appliedTextLength == fullLength { return }
+                let trailing = String(tailSlice)
+                let replaceRange = NSRange(
+                    location: coordinator.completedUTF16Length,
+                    length: uiView.textStorage.length - coordinator.completedUTF16Length
+                )
+                let tailAttr = WriterTypography.attributedParagraph(
+                    trailing,
+                    fontSize: fontSize,
+                    lineSpacing: lineSpacing,
+                    paragraphSpacing: 0,
+                    justified: false,
+                    foregroundColor: foregroundColor
+                )
+                uiView.textStorage.beginEditing()
+                uiView.textStorage.replaceCharacters(in: replaceRange, with: tailAttr)
+                uiView.textStorage.endEditing()
+
+                coordinator.appliedText = sliced.prefixed ? ("…\n" + sliced.slice) : String(sliced.slice)
+                coordinator.appliedTextLength = fullLength
+                coordinator.textRevision += 1
+                uiView.invalidateIntrinsicContentSize()
+                return
+            }
+        }
+
+        let rendered = sliced.prefixed ? ("…\n" + sliced.slice) : String(sliced.slice)
+        if !sliced.reset, coordinator.appliedBaseOffset == currentBaseOffset, coordinator.appliedText == rendered {
+            return
+        }
 
         let paragraphs = WriterTypography.paragraphs(rendered)
         let completed = paragraphs.count > 1 ? Array(paragraphs.dropLast()) : []
         let trailing = paragraphs.last ?? ""
 
         let spacing = WriterTypography.effectiveParagraphSpacing(size: fontSize, lineHeight: lineHeight)
-
-        // 快路径：已落定段落前缀完全未变，只替换最后一个正在流式增长的段落，O(末段) 而非 O(全窗口)。
-        if completed.count == coordinator.completedParagraphs.count,
-           completed == coordinator.completedParagraphs,
-           coordinator.completedUTF16Length <= uiView.textStorage.length {
-            let replaceRange = NSRange(
-                location: coordinator.completedUTF16Length,
-                length: uiView.textStorage.length - coordinator.completedUTF16Length
-            )
-            let tailAttr = WriterTypography.attributedParagraph(
-                trailing,
-                fontSize: fontSize,
-                lineSpacing: lineSpacing,
-                paragraphSpacing: 0,
-                justified: false,
-                foregroundColor: foregroundColor
-            )
-            uiView.textStorage.beginEditing()
-            uiView.textStorage.replaceCharacters(in: replaceRange, with: tailAttr)
-            uiView.textStorage.endEditing()
-
-            coordinator.appliedText = rendered
-            coordinator.textRevision += 1
-            uiView.invalidateIntrinsicContentSize()
-            return
-        }
 
         // 次快路径：新增了已落定段落（刚跨过换行），从公共已落定段落之后增量追加。
         var commonCompleted = 0
@@ -144,6 +153,13 @@ struct StreamingTextView: UIViewRepresentable {
                 coordinator.completedParagraphs = completed
                 coordinator.completedUTF16PrefixEnds = newPrefixEnds
                 coordinator.completedUTF16Length = runningEnd
+                coordinator.completedRawPrefixEnd = Self.rawTrailingStartOffset(
+                    in: sliced.slice,
+                    trailing: trailing,
+                    hasCompleted: !completed.isEmpty
+                )
+                coordinator.appliedBaseOffset = currentBaseOffset
+                coordinator.appliedTextLength = fullLength
                 coordinator.appliedText = rendered
                 coordinator.textRevision += 1
                 uiView.invalidateIntrinsicContentSize()
@@ -206,8 +222,35 @@ struct StreamingTextView: UIViewRepresentable {
         coordinator.completedUTF16PrefixEnds = prefixEnds
         coordinator.completedUTF16Length = completedEnd
         coordinator.appliedText = rendered
+        coordinator.appliedTextLength = rendered.count
+        let rawSlice: Substring = coordinator.window.baseOffset > 0 && rendered.hasPrefix("…\n")
+            ? rendered.dropFirst(2)
+            : rendered[...]
+        coordinator.completedRawPrefixEnd = Self.rawTrailingStartOffset(
+            in: rawSlice,
+            trailing: trailing,
+            hasCompleted: !completed.isEmpty
+        )
+        coordinator.appliedBaseOffset = coordinator.window.baseOffset
         coordinator.textRevision += 1
         uiView.invalidateIntrinsicContentSize()
+    }
+
+    /// 计算未渲染尾段在原始 `slice` 中的精确起始字符偏移；含空白/换行歧义时返回 `nil` 以安全回退。
+    private static func rawTrailingStartOffset(
+        in slice: Substring,
+        trailing: String,
+        hasCompleted: Bool
+    ) -> Int? {
+        guard !trailing.isEmpty else { return nil }
+        guard let lastNewline = slice.lastIndex(where: \.isNewline) else {
+            guard !hasCompleted else { return nil }
+            return String(slice) == trailing ? 0 : nil
+        }
+        let afterNewline = slice.index(after: lastNewline)
+        let rawTail = slice[afterNewline...]
+        guard String(rawTail) == trailing else { return nil }
+        return slice.distance(from: slice.startIndex, to: afterNewline)
     }
 
     func sizeThatFits(
@@ -237,6 +280,9 @@ struct StreamingTextView: UIViewRepresentable {
 
     final class Coordinator {
         var appliedText = ""
+        var appliedTextLength = 0
+        var appliedBaseOffset = 0
+        var completedRawPrefixEnd: Int?
         var fontSignature = ""
         var appliedForegroundColor: UIColor?
         var window = StreamingTextWindow()

@@ -9,6 +9,8 @@ final class NarrativeCoordinator {
     var state: NarrativeState?
     /// 叙事状态版本号，供轻量视图感知提交而不拷贝全量状态。
     var revision = 0
+    /// 独立存储的最新文风体检报告，更新时不推进 `NarrativeState.revision`，避免反向触发全书核查。
+    var latestStyleLint: StyleLintReport?
     /// 磁盘叙事目录损坏时阻止自动覆盖，需显式重置或覆盖导入后恢复写入。
     var isCorrupted = false
     /// 系统钥匙串暂时不可用（例如设备锁屏），阻止以空白状态覆盖现有密文文件。
@@ -41,19 +43,29 @@ final class NarrativeCoordinator {
         let pendingSyncNodeIDs: [String]
     }
 
+    struct PreloadedState: Sendable {
+        let loadState: NarrativeStore.LoadState
+        let styleLint: StyleLintReport?
+    }
+
     init(
         projectID: String,
         fileStore: FileStore,
         isReadOnly: @escaping () -> Bool,
         isSavesQuiesced: @escaping () -> Bool,
-        saveGeneration: @escaping () -> Int
+        saveGeneration: @escaping () -> Int,
+        preloaded: PreloadedState? = nil
     ) {
         self.projectID = projectID
         self.fileStore = fileStore
         self.isReadOnlyProvider = isReadOnly
         self.isSavesQuiescedProvider = isSavesQuiesced
         self.saveGenerationProvider = saveGeneration
-        loadFromDisk(using: fileStore)
+        if let preloaded {
+            applyLoadState(preloaded.loadState, styleLint: preloaded.styleLint)
+        } else {
+            loadFromDisk(using: fileStore)
+        }
     }
 
     // MARK: - 状态读写
@@ -88,12 +100,25 @@ final class NarrativeCoordinator {
         persistSynchronously: Bool = false
     ) {
         guard !isWriteBlocked else { return }
-        self.state = workspace
+        var updated = workspace
+        updated.revision &+= 1
+        self.state = updated
         revision &+= 1
         if persistSynchronously {
             try? saveNow()
         } else {
             scheduleSave()
+        }
+    }
+
+    func updateStyleLint(_ report: StyleLintReport?) {
+        guard !isWriteBlocked else { return }
+        latestStyleLint = report
+        guard !isReadOnlyProvider(), !isSavesQuiescedProvider() else { return }
+        let projectID = self.projectID
+        let fileStore = self.fileStore
+        Task.detached(priority: .utility) {
+            fileStore.narrative.saveStyleLint(report, projectID: projectID)
         }
     }
 
@@ -147,7 +172,7 @@ final class NarrativeCoordinator {
         let delta = isReplacement
             ? PlotNodeDelta(entityPageReplacements: [page], allowLockedEntityOverwrite: true)
             : PlotNodeDelta(entityPageUpserts: [page])
-        workspace.applyLedgerDelta(delta, sourceNodeID: workspace.storyGraph.headNodeID)
+        _ = try? workspace.amendHeadLedger(delta)
         noteUpdated(workspace)
     }
 
@@ -261,9 +286,9 @@ final class NarrativeCoordinator {
     func resetSyncAfterBodyReplace() {
         CommitCoordinator.cancelPendingSync(projectID: projectID)
         incrementalBM25 = ManuscriptIndex.IncrementalBM25Index()
+        updateStyleLint(nil)
         guard var workspace = state else { return }
         workspace.anchorIndex = AnchorIndex()
-        workspace.latestStyleLint = nil
         workspace.syncedManuscriptUTF16Offset = 0
         workspace.pendingSyncNodeIDs = []
         noteUpdated(workspace)
@@ -354,19 +379,20 @@ final class NarrativeCoordinator {
         let writeToken = NarrativeStore.currentWriteToken(for: projectID)
 
         Task { [weak self] in
-            let writeError: Error? = await Task.detached(priority: .utility) {
-                do {
+            let writeError: Error?
+            do {
+                try await ProjectPersistenceRuntime.runtime(for: projectID).performIO {
                     try fileStore.narrative.saveWorkspace(
                         snapshot,
                         previous: previous,
                         projectID: projectID,
                         expectedWriteToken: writeToken
                     )
-                    return nil
-                } catch {
-                    return error
                 }
-            }.value
+                writeError = nil
+            } catch {
+                writeError = error
+            }
             self?.finishSave(
                 snapshot: snapshot,
                 error: writeError,
@@ -379,25 +405,41 @@ final class NarrativeCoordinator {
     // MARK: - 内部辅助
 
     private func loadFromDisk(using store: FileStore) {
-        switch store.narrative.loadWorkspaceState(projectID: projectID) {
+        let loadState = store.narrative.loadWorkspaceState(projectID: projectID)
+        let styleLint: StyleLintReport?
+        switch loadState {
+        case .corrupted, .keyUnavailable:
+            styleLint = nil
+        case .loaded, .missing:
+            styleLint = store.narrative.loadStyleLint(projectID: projectID)
+        }
+        applyLoadState(loadState, styleLint: styleLint)
+    }
+
+    private func applyLoadState(_ loadState: NarrativeStore.LoadState, styleLint: StyleLintReport?) {
+        switch loadState {
         case .loaded(let workspace):
             state = workspace
             lastSavedState = workspace
+            latestStyleLint = styleLint
             isCorrupted = false
             isKeyUnavailable = false
         case .corrupted:
             state = nil
             lastSavedState = nil
+            latestStyleLint = nil
             isCorrupted = true
             isKeyUnavailable = false
         case .keyUnavailable:
             state = nil
             lastSavedState = nil
+            latestStyleLint = nil
             isCorrupted = false
             isKeyUnavailable = true
         case .missing:
             state = nil
             lastSavedState = nil
+            latestStyleLint = styleLint
             isCorrupted = false
             isKeyUnavailable = false
         }

@@ -57,8 +57,7 @@ extension SelfCheck {
             try expect(
                 afterUpdate.count == 1
                     && afterUpdate[0].topic == "调兵符真相"
-                    && afterUpdate[0].knowsSecret
-                    && state.beliefHistory.count == 2,
+                    && afterUpdate[0].knowsSecret,
                 "按 B1 更新认知即使 topic 改写也应原位覆写，不留旧盲区残影"
             )
 

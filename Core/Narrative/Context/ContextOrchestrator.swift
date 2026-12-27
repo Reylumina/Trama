@@ -314,7 +314,7 @@ enum ContextOrchestrator {
         }
         // 指定续写锚点激活时显式注入锚点尾段，供模型精准定位续写起点。
         if continuationAnchor != nil, !tailSlice.causalPrefix.isEmpty {
-            let anchorTail = PromptComposer.codePointTail(tailSlice.causalPrefix, limit: 200)
+            let anchorTail = UTF16Boundary.codePointTail(tailSlice.causalPrefix, limit: 200)
             sections.append(
                 PromptTemplate.render(PromptLibrary.continuationAnchorTemplate, ["锚点文本": anchorTail])
             )
@@ -413,7 +413,7 @@ enum ContextOrchestrator {
             maxSamples: 1,
             tokenBudget: max(256, inputBudget / 6),
             instructionText: cleanInstruction.isEmpty ? nil : cleanInstruction,
-            queryText: PromptComposer.codePointTail(tailText, limit: 800),
+            queryText: UTF16Boundary.codePointTail(tailText, limit: 800),
             baselineDialogueRatio: baselineDialogueRatio
         )
         guard let rendered = reference.block?.rendered, !rendered.isEmpty else { return nil }
@@ -429,7 +429,7 @@ enum ContextOrchestrator {
     ) -> String? {
         guard !StyleDistiller.requestsDialogue(userInstruction) else { return nil }
 
-        let recentTail = PromptComposer.codePointTail(tailText, limit: 1_500)
+        let recentTail = UTF16Boundary.codePointTail(tailText, limit: 1_500)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard recentTail.count >= 180 else { return nil }
 
@@ -465,7 +465,7 @@ enum ContextOrchestrator {
         let safeStart = UTF16Boundary.alignComposedBackward(range.location, in: nsManuscript)
         let rawEnd = safeStart + min(nsManuscript.length - safeStart, max(0, range.length))
         let safeEnd = UTF16Boundary.alignComposedBackward(rawEnd, in: nsManuscript)
-        let beforeContext = PromptComposer.codePointTail(nsManuscript.substring(to: safeStart), limit: 500)
+        let beforeContext = UTF16Boundary.codePointTail(nsManuscript.substring(to: safeStart), limit: 500)
         let afterContext = String(nsManuscript.substring(from: safeEnd).prefix(300))
         let cleanInstruction = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
 

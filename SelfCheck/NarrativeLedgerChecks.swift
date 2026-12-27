@@ -638,7 +638,7 @@ extension SelfCheck {
             var ws = NarrativeState(storyGraph: graph)
             try ws.synchronizeMaterializedHead()
             let manualLore = EntityPage(id: "lore_manual", kind: .lore, name: "海禁密令", identity: "子时闭港")
-            ws.applyLedgerDelta(PlotNodeDelta(entityPageUpserts: [manualLore]), sourceNodeID: "main_1")
+            try ws.amendHeadLedger(PlotNodeDelta(entityPageUpserts: [manualLore]))
             ws.realignLedgersToHead()
             let mainRestored = ws.currentState()
             try expect(
@@ -646,7 +646,7 @@ extension SelfCheck {
                     && mainRestored.epistemicBeliefs["c_lin\u{1F}暗门"] != nil
                     && mainRestored.activeFacts["c_lin\u{1F}location"]?.value == "北门客栈"
                     && mainRestored.entityPages["lore_manual"] != nil,
-                "realignLedgersToHead 应按头节点重放账本并保留全局实体档案"
+                "amendHeadLedger 后 realignLedgersToHead 应保留修订到头节点的实体档案"
             )
 
             ws.pyramid = NarrativePyramid(

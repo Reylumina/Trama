@@ -178,12 +178,12 @@ public enum ThinkingResolver {
         provider: ProviderSetting,
         model: String? = nil,
         forcesTool: Bool = false,
-        omitThinking: Bool = false
+        omitThinking: Bool = false,
+        thinkingCache: ModelThinkingCache = .shared
     ) -> ResolvedThinking {
         let effectiveModel = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let capability = effectiveModel.isEmpty
-            ? provider.thinkingCapability
-            : provider.thinkingCapability(for: effectiveModel)
+        let targetModel = effectiveModel.isEmpty ? provider.resolvedModel : effectiveModel
+        let capability = provider.thinkingCapability(for: targetModel, cache: thinkingCache)
         if omitThinking {
             return ResolvedThinking(
                 level: .off,

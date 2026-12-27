@@ -12,18 +12,18 @@ extension WriterPane {
     var writerMenu: some View {
         // 菜单内常驻撤销与重做操作入口。
         Button {
-            undoState.undo()
+            undoState?.undo()
         } label: {
-            Label(undoState.undoTitle, systemImage: "arrow.uturn.backward")
+            Label(undoState?.undoTitle ?? "撤销", systemImage: "arrow.uturn.backward")
         }
-        .disabled(!undoState.canUndo)
+        .disabled(!(undoState?.canUndo ?? false))
 
         Button {
-            undoState.redo()
+            undoState?.redo()
         } label: {
-            Label(undoState.redoTitle, systemImage: "arrow.uturn.forward")
+            Label(undoState?.redoTitle ?? "重做", systemImage: "arrow.uturn.forward")
         }
-        .disabled(!undoState.canRedo)
+        .disabled(!(undoState?.canRedo ?? false))
 
         Divider()
 
@@ -84,19 +84,13 @@ extension WriterPane {
         } label: {
             Label("多选消息", systemImage: "checklist")
         }
-        .disabled(controller.isBusy || session.payload.messages.isEmpty)
+        .disabled(controller.isBusy || session.conversation.messages.isEmpty)
 
         Divider()
 
         Button {
             dismissKeyboard()
-            // 延迟调用文件选择器，确保当前菜单收起转场完毕。
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(350))
-                DocumentPickerPresenter.present(allowedContentTypes: [.plainText, .text]) { result in
-                    handleBodyImport(result)
-                }
-            }
+            isImportingBody = true
         } label: {
             Label("导入正文…", systemImage: "square.and.arrow.down")
         }
@@ -257,7 +251,7 @@ extension WriterPane {
             },
             autoFocus: LaunchArguments.focusComposer
         )
-        .sensoryFeedback(.impact(weight: .light), trigger: session.payload.messages.count) { _, _ in store.settings.hapticsEnabled }
+        .sensoryFeedback(.impact(weight: .light), trigger: session.conversation.messages.count) { _, _ in store.settings.hapticsEnabled }
         // 预算弹窗确认逻辑：用户指令与挂起状态由控制器统一管理调度。
         .alert("上下文预算不足", isPresented: budgetAlertBinding) {
             Button("裁剪正文末尾后重试") {

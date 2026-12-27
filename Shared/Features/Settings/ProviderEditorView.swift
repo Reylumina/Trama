@@ -44,6 +44,8 @@ struct ProviderEditorView: View {
             .navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(viewModel.hasChanges)
             .task(id: "\(viewModel.draft.id)|\(viewModel.draft.wireBaseURL)") {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
                 await viewModel.prefetchModelMetadata()
             }
             .toolbar { toolbarContent }
@@ -305,11 +307,6 @@ struct ProviderEditorView: View {
 
     private func activate() {
         _ = viewModel.activate()
-    }
-
-    /// 常见 `sk-` Key 显示为 `sk-••••1234`；空串原样返回。
-    static func maskKey(_ key: String) -> String {
-        ProviderEditorViewModel.maskKey(key)
     }
 }
 

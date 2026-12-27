@@ -17,6 +17,7 @@ public struct AnthropicClient: LLMWireCodec {
     private let baseURL: String
     private let apiKey: String
     public let provider: ProviderSetting
+    private let thinkingCache: ModelThinkingCache
 
     public var probeFallbackModel: String? {
         provider.kind == .anthropic
@@ -29,11 +30,13 @@ public struct AnthropicClient: LLMWireCodec {
     public init(
         baseURL: String,
         apiKey: String,
-        provider: ProviderSetting
+        provider: ProviderSetting,
+        thinkingCache: ModelThinkingCache = .shared
     ) {
         self.baseURL = baseURL
         self.apiKey = apiKey
         self.provider = provider
+        self.thinkingCache = thinkingCache
     }
 
     // MARK: - URL 与请求头
@@ -64,15 +67,14 @@ public struct AnthropicClient: LLMWireCodec {
             accept: accept,
             attemptId: attemptId,
             authHeader: authHeader,
-            extraHeaders: ["anthropic-version": Self.apiVersion],
-            provider: provider
+            extraHeaders: ["anthropic-version": Self.apiVersion]
         )
     }
 
     public func makeStreamRequest(for request: LLMRequest) throws -> URLRequest {
         try makeRequest(
             v1Subpath: "/messages",
-            body: Self.requestBody(for: request, provider: provider),
+            body: Self.requestBody(for: request, provider: provider, thinkingCache: thinkingCache),
             accept: "text/event-stream",
             attemptId: request.attemptId
         )
@@ -81,7 +83,7 @@ public struct AnthropicClient: LLMWireCodec {
     public func makeCompleteRequest(for request: LLMRequest) throws -> URLRequest {
         try makeRequest(
             v1Subpath: "/messages",
-            body: Self.requestBody(for: request, provider: provider),
+            body: Self.requestBody(for: request, provider: provider, thinkingCache: thinkingCache),
             attemptId: request.attemptId
         )
     }
@@ -99,13 +101,10 @@ public struct AnthropicClient: LLMWireCodec {
     /// 将通用 `LLMRequest` 转换为 Anthropic `/v1/messages` 请求体。
     public static func requestBody(
         for request: LLMRequest,
-        provider: ProviderSetting
+        provider: ProviderSetting,
+        thinkingCache: ModelThinkingCache = .shared
     ) -> Data {
-        let systemText = request.messages
-            .filter { $0.role == .system }
-            .map(\.content)
-            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .joined(separator: "\n\n")
+        let systemText = LLMHTTPTransport.systemPromptText(for: request.messages)
 
         var chatMessages = encodeAnthropicMessages(from: request.messages)
         var mappedTools = encodeTools(from: request.tools)
@@ -154,22 +153,33 @@ public struct AnthropicClient: LLMWireCodec {
         }
 
         // Anthropic 不允许在强制 tool_choice 时开启 thinking。
-        let resolved = request.resolveThinking(for: provider)
+        let resolved = request.resolveThinking(for: provider, thinkingCache: thinkingCache)
         var thinking: AnthropicThinking?
-        var outputConfig: AnthropicOutputConfig?
+        var effort: String?
         if resolved.isEnabled {
             switch resolved.wireFormat {
             case .anthropicAdaptive:
                 thinking = AnthropicThinking(type: "adaptive")
-                outputConfig = AnthropicOutputConfig(effort: resolved.wireEffort)
+                effort = resolved.wireEffort
             case .anthropicEffortOnly:
-                outputConfig = AnthropicOutputConfig(effort: resolved.wireEffort)
+                effort = resolved.wireEffort
             case .anthropicEnabledToggle:
                 thinking = AnthropicThinking(type: "enabled")
             default:
                 break
             }
         }
+        let outputFormat: AnthropicOutputFormat?
+        switch request.responseFormat {
+        case .jsonSchema(_, let schema, _):
+            outputFormat = AnthropicOutputFormat(type: "json_schema", schema: schema)
+        case .jsonObject, .text, .none:
+            // Anthropic Messages API output_config.format 仅支持 json_schema，不支持 json_object。
+            outputFormat = nil
+        }
+        let outputConfig: AnthropicOutputConfig? = (effort != nil || outputFormat != nil)
+            ? AnthropicOutputConfig(effort: effort, format: outputFormat)
+            : nil
 
         // anthropic-version 2026-10-21 起移除 temperature / top_p / top_k，不再发送。
         let body = AnthropicRequestBody(
@@ -236,6 +246,7 @@ public struct AnthropicClient: LLMWireCodec {
 
     public struct StreamState {
         fileprivate var pendingToolCalls: [Int: PendingToolCall] = [:]
+        fileprivate let decoder = JSONDecoder()
     }
 
     public func makeStreamState() -> StreamState {
@@ -261,7 +272,7 @@ public struct AnthropicClient: LLMWireCodec {
         collector: inout LLMStreamCollector,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) throws -> Bool {
-        guard let decoded = try? JSONDecoder().decode(StreamEvent.self, from: payload) else {
+        guard let decoded = try? state.decoder.decode(StreamEvent.self, from: payload) else {
             return false
         }
         try handleStreamEvent(
@@ -320,8 +331,8 @@ public struct AnthropicClient: LLMWireCodec {
                 collector.noteEmitted()
             }
         case "message_delta":
-            if let reason = event.delta?.stop_reason, !reason.isEmpty {
-                collector.finishReason = reason == "max_tokens" ? "length" : reason
+            if let reason = LLMHTTPTransport.normalizedFinishReason(event.delta?.stop_reason) {
+                collector.finishReason = reason
             }
         case "message_stop":
             collector.sawDone = true
@@ -360,7 +371,7 @@ public struct AnthropicClient: LLMWireCodec {
             text: outputText,
             reasoning: reasoningText,
             toolCalls: toolCalls,
-            finishReason: decoded.stop_reason == "max_tokens" ? "length" : decoded.stop_reason,
+            finishReason: LLMHTTPTransport.normalizedFinishReason(decoded.stop_reason),
             promptTokens: promptTokens > 0 ? promptTokens : nil,
             completionTokens: completionTokens > 0 ? completionTokens : nil,
             totalTokens: nil,

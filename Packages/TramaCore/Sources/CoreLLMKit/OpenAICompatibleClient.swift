@@ -13,6 +13,7 @@ public struct OpenAICompatibleClient: LLMWireCodec {
     private let baseURL: String
     private let apiKey: String
     public let provider: ProviderSetting
+    private let thinkingCache: ModelThinkingCache
 
     public var supportsStreamOptionsFallback: Bool { true }
     public var supportsToolsFallback: Bool { true }
@@ -21,11 +22,13 @@ public struct OpenAICompatibleClient: LLMWireCodec {
     public init(
         baseURL: String,
         apiKey: String,
-        provider: ProviderSetting
+        provider: ProviderSetting,
+        thinkingCache: ModelThinkingCache = .shared
     ) {
         self.baseURL = baseURL
         self.apiKey = apiKey
         self.provider = provider
+        self.thinkingCache = thinkingCache
     }
 
     // MARK: - URL 与请求
@@ -43,15 +46,14 @@ public struct OpenAICompatibleClient: LLMWireCodec {
             body: body,
             accept: accept,
             attemptId: attemptId,
-            authHeader: apiKey.isEmpty ? nil : ("Authorization", "Bearer \(apiKey)"),
-            provider: provider
+            authHeader: apiKey.isEmpty ? nil : ("Authorization", "Bearer \(apiKey)")
         )
     }
 
     public func makeStreamRequest(for request: LLMRequest) throws -> URLRequest {
         try makeRequest(
             path: "/chat/completions",
-            body: Self.requestBody(for: request, provider: provider),
+            body: Self.requestBody(for: request, provider: provider, thinkingCache: thinkingCache),
             accept: "text/event-stream",
             attemptId: request.attemptId
         )
@@ -60,7 +62,7 @@ public struct OpenAICompatibleClient: LLMWireCodec {
     public func makeCompleteRequest(for request: LLMRequest) throws -> URLRequest {
         try makeRequest(
             path: "/chat/completions",
-            body: Self.requestBody(for: request, provider: provider),
+            body: Self.requestBody(for: request, provider: provider, thinkingCache: thinkingCache),
             attemptId: request.attemptId
         )
     }
@@ -75,39 +77,35 @@ public struct OpenAICompatibleClient: LLMWireCodec {
 
     // MARK: - 请求体组装
 
-    /// 推理方言：统一封装不同服务商/模型对 `reasoning_content` 字段的差异。
+    /// 推理方言：委托给共享 `ModelFamilyDialect`，统一封装不同服务商/模型对 `reasoning_content` 字段的差异。
     private enum ReasoningDialect {
         case deepseek
-        case kimi
-        case glm
-        case standard
+        case other(ModelFamilyDialect)
 
         init(isDeepSeek: Bool, model: String) {
             if isDeepSeek {
                 self = .deepseek
                 return
             }
-            let lower = model.lowercased()
-            if lower.contains("deepseek") {
-                self = .deepseek
-            } else if lower.contains("kimi") || lower.contains("moonshot") {
-                self = .kimi
-            } else if lower.contains("glm") {
-                self = .glm
-            } else {
-                self = .standard
-            }
+            let family = ModelFamilyDialect(model: model)
+            self = family == .deepseek ? .deepseek : .other(family)
         }
 
-        var supportsReasoningContent: Bool { self != .standard }
+        var supportsReasoningContent: Bool {
+            switch self {
+            case .deepseek: return true
+            case .other(let family): return family.supportsReasoningContent
+            }
+        }
     }
 
     public static func requestBody(
         for request: LLMRequest,
-        provider: ProviderSetting
+        provider: ProviderSetting,
+        thinkingCache: ModelThinkingCache = .shared
     ) -> Data {
         let style = provider.requestStyle
-        let resolved = request.resolveThinking(for: provider)
+        let resolved = request.resolveThinking(for: provider, thinkingCache: thinkingCache)
         let dialect = ReasoningDialect(isDeepSeek: style.isDeepSeek, model: request.model)
 
         var body = ChatCompletionsBody(
@@ -124,9 +122,8 @@ public struct OpenAICompatibleClient: LLMWireCodec {
             body.response_format = encodeResponseFormat(format)
         }
 
-        let mappedTools: [ChatTool] = (request.tools ?? []).compactMap { tool in
-            guard let parameters = JSONValue.parse(tool.parametersJSON) else { return nil }
-            return ChatTool(
+        let mappedTools: [ChatTool] = LLMHTTPTransport.parsedTools(from: request.tools).map { tool, parameters in
+            ChatTool(
                 type: "function",
                 function: ChatFunctionDefinition(
                     name: tool.name,
@@ -251,6 +248,7 @@ public struct OpenAICompatibleClient: LLMWireCodec {
 
     public struct StreamState {
         fileprivate var toolCalls = ToolCallAccumulator()
+        fileprivate let decoder = JSONDecoder()
     }
 
     public func makeStreamState() -> StreamState {
@@ -268,7 +266,7 @@ public struct OpenAICompatibleClient: LLMWireCodec {
         collector: inout LLMStreamCollector,
         continuation: AsyncThrowingStream<LLMStreamEvent, Error>.Continuation
     ) throws -> Bool {
-        guard let chunk = try? JSONDecoder().decode(StreamChunk.self, from: payload) else {
+        guard let chunk = try? state.decoder.decode(StreamChunk.self, from: payload) else {
             return false
         }
         try handleChunk(

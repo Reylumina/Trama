@@ -1,7 +1,10 @@
 // 旁白去模板化文风体检页：按语域基线检测末尾正文，并支持一键带语境跳转润色。
 
+import CoreTextKit
 import Foundation
+import CoreTextKit
 import SwiftUI
+import CoreTextKit
 import CoreNarrativeKit
 
 struct StyleLintCardView: View {
@@ -239,8 +242,7 @@ struct StyleLintCardView: View {
     }
 
     private func loadLatestReport() {
-        let workspace = session.narrative.ensureState()
-        report = workspace.latestStyleLint
+        report = session.narrative.latestStyleLint
     }
 
     private func runLintOnTail() async {
@@ -262,9 +264,7 @@ struct StyleLintCardView: View {
         let generated = await Self.lintTail(context)
 
         guard let generated else { return }
-        var workspace = session.narrative.ensureState()
-        workspace.latestStyleLint = generated
-        session.narrative.noteUpdated(workspace)
+        session.narrative.updateStyleLint(generated)
         report = generated
         hapticTrigger &+= 1
         store.feedback.showToast(generated.flaggedSpans.isEmpty
@@ -297,7 +297,7 @@ struct StyleLintCardView: View {
         let pageIndex = prevPage == nil ? context.pageCount - 1 : context.pageCount - 2
         let baseOffset = prevPage == nil ? context.lastPageBaseOffset : context.prevPageBaseOffset
 
-        let tail = PromptComposer.codePointTail(sourceText, limit: 3_000)
+        let tail = UTF16Boundary.codePointTail(sourceText, limit: 3_000)
         guard !tail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let tailOffsetInSource = max(0, (sourceText as NSString).length - (tail as NSString).length)
         let absoluteStart = baseOffset + tailOffsetInSource
@@ -316,7 +316,7 @@ struct StyleLintCardView: View {
         _ sourceText: String,
         thresholds: StyleLintThresholds
     ) -> StyleLintReport? {
-        let tail = PromptComposer.codePointTail(sourceText, limit: 3_000)
+        let tail = UTF16Boundary.codePointTail(sourceText, limit: 3_000)
         guard !tail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let tailOffset = max(0, (sourceText as NSString).length - (tail as NSString).length)
         let fallbackPage = tailOffset / max(1, FileStore.bodyPageSize)
