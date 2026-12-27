@@ -64,7 +64,9 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        BUILD_LOG="$RUNNER_TEMP/xcodebuild.log"
         # 保留 ad-hoc 签名以提供 application-identifier，避免 Keychain 返回 -34018。
+        set +e
         xcodebuild \
           -project "${{ inputs.project }}" \
           -scheme "${{ inputs.scheme }}" \
@@ -72,7 +74,16 @@ runs:
           -destination "id=$DEVICE" \
           -derivedDataPath "$RUNNER_TEMP/DerivedData" \
           ${{ inputs.extra-build-args }} \
-          build
+          build 2>&1 | tee "$BUILD_LOG"
+        BUILD_EXIT=${PIPESTATUS[0]}
+        set -e
+        if [ "$BUILD_EXIT" -ne 0 ]; then
+          echo "### ${{ inputs.scheme }} Build Errors" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          grep -E ' error: ' "$BUILD_LOG" | sort -u | head -40 >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "$BUILD_EXIT"
+        fi
         APP="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/${{ inputs.app-name }}"
         if [ ! -d "$APP" ]; then
           echo "Expected simulator app bundle not found: $APP" >&2

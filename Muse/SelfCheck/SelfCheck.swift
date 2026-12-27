@@ -1,29 +1,26 @@
 #if DEBUG
 import Foundation
 
-/// Debug 启动参数 `-runSelfCheck` 的自检入口。
+/// Muse iOS 宿主集成自检入口（`-runSelfCheck`）。
 enum SelfCheck {
     static var isRequested: Bool {
         LaunchArguments.runsSelfCheck
     }
 
+    @MainActor
     static func run() -> Int32 {
-        PayloadCipher.useSelfCheckKey()
-        var failures: [String] = []
-        failures.append(contentsOf: PromptBuilderChecks.run())
-        failures.append(contentsOf: ArchiveChecks.run())
-
-        if failures.isEmpty {
-            print("[SELF CHECK] ALL PASS")
-            fflush(nil)
-            return 0
+        SelfCheckRunner.runSuite {
+            SelfCheckRunner.check("promptBuilder.all") {
+                let failures = PromptBuilderChecks.run()
+                try SelfCheckRunner.expect(failures.isEmpty, failures.joined(separator: "\n"))
+                return "提示词装配自检通过"
+            }
+            SelfCheckRunner.check("archive.all") {
+                let failures = ArchiveChecks.run()
+                try SelfCheckRunner.expect(failures.isEmpty, failures.joined(separator: "\n"))
+                return "存档往返与恢复自检通过"
+            }
         }
-        for failure in failures {
-            print("[SELF CHECK] FAIL: \(failure)")
-        }
-        print("[SELF CHECK] \(failures.count) FAILED")
-        fflush(nil)
-        return 1
     }
 }
 #endif

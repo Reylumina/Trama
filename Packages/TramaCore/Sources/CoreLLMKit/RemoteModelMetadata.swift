@@ -406,14 +406,14 @@ public enum RemoteModelMetadataExtractor {
 
     // MARK: - 公开纯解析接口
 
-    public static func parseOpenAIStyleModels(from data: Data) throws -> ExtractedModelList {
+    public static func parseOpenAIStyleModels(from data: Data) throws(LLMError) -> ExtractedModelList {
         guard let envelope = try? JSONDecoder().decode(OpenAIModelsEnvelope.self, from: data) else {
             throw LLMError.decoding("模型列表结构不符合预期")
         }
         return extractList(envelope.data, idTransform: { $0.id })
     }
 
-    public static func parseGeminiModels(from data: Data) throws -> ExtractedModelList {
+    public static func parseGeminiModels(from data: Data) throws(LLMError) -> ExtractedModelList {
         guard let envelope = try? JSONDecoder().decode(GeminiModelsEnvelope.self, from: data) else {
             throw LLMError.decoding("模型列表结构不符合预期")
         }

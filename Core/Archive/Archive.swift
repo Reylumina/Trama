@@ -183,7 +183,7 @@ enum Archive {
 
     // MARK: - 打包与读取
 
-    static func makeProjectArchive(_ projects: [ProjectBackup]) throws -> Data {
+    static func makeProjectArchive(_ projects: [ProjectBackup]) throws(ArchiveError) -> Data {
         guard !projects.isEmpty else { throw ArchiveError.emptyProjectArchive }
         let payload = ProjectArchivePayload(projects: projects)
         let envelope = PlainEnvelope(format: projectFormat, payload: payload)
@@ -198,7 +198,7 @@ enum Archive {
         settings: AppSettings,
         projects: [ProjectBackup],
         activeProjectID: String = ""
-    ) throws -> Data {
+    ) throws(ArchiveError) -> Data {
         let payload = FullBackupPayload(
             settings: settings,
             projects: projects,
@@ -212,14 +212,14 @@ enum Archive {
         }
     }
 
-    static func readProjectArchive(_ data: Data) throws -> ProjectArchivePayload {
+    static func readProjectArchive(_ data: Data) throws(ArchiveError) -> ProjectArchivePayload {
         guard case .projects(let payload) = try openAny(data) else {
             throw ArchiveError.unsupportedFormat
         }
         return payload
     }
 
-    static func readFullBackup(_ data: Data) throws -> FullBackupPayload {
+    static func readFullBackup(_ data: Data) throws(ArchiveError) -> FullBackupPayload {
         guard case .full(let payload) = try openAny(data) else {
             throw ArchiveError.unsupportedFormat
         }
@@ -227,7 +227,7 @@ enum Archive {
     }
 
     /// 单次解码信封与载荷，避免按格式探针重复完整解析大体积备份。
-    static func openAny(_ data: Data) throws -> AnyArchive {
+    static func openAny(_ data: Data) throws(ArchiveError) -> AnyArchive {
         guard !data.isEmpty else { throw ArchiveError.emptyOrDamaged }
         guard data.count <= maxBytes else { throw ArchiveError.fileTooLarge(isFull: true) }
         let decoded: AnyArchive

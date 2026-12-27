@@ -113,13 +113,13 @@ jobs:
 
           case "$RESOLVED" in
             trama)
-              MATRIX='[{"key":"trama","name":"Trama","project":"Trama.xcodeproj","scheme":"Trama","app-name":"Trama.app","bundle-id":"com.reylumina.trama","pass-marker":"=== ALL PASS ==="}]'
+              MATRIX='[{"key":"trama","name":"Trama","project":"Trama.xcodeproj","scheme":"Trama","app-name":"Trama.app","bundle-id":"com.reylumina.trama"}]'
               ;;
             muse)
-              MATRIX='[{"key":"muse","name":"Muse","project":"Muse/Muse.xcodeproj","scheme":"Muse","app-name":"Muse.app","bundle-id":"com.muse.app","pass-marker":"[SELF CHECK] ALL PASS"}]'
+              MATRIX='[{"key":"muse","name":"Muse","project":"Muse/Muse.xcodeproj","scheme":"Muse","app-name":"Muse.app","bundle-id":"com.muse.app"}]'
               ;;
             *)
-              MATRIX='[{"key":"trama","name":"Trama","project":"Trama.xcodeproj","scheme":"Trama","app-name":"Trama.app","bundle-id":"com.reylumina.trama","pass-marker":"=== ALL PASS ==="},{"key":"muse","name":"Muse","project":"Muse/Muse.xcodeproj","scheme":"Muse","app-name":"Muse.app","bundle-id":"com.muse.app","pass-marker":"[SELF CHECK] ALL PASS"}]'
+              MATRIX='[{"key":"trama","name":"Trama","project":"Trama.xcodeproj","scheme":"Trama","app-name":"Trama.app","bundle-id":"com.reylumina.trama"},{"key":"muse","name":"Muse","project":"Muse/Muse.xcodeproj","scheme":"Muse","app-name":"Muse.app","bundle-id":"com.muse.app"}]'
               ;;
           esac
 
@@ -205,8 +205,8 @@ jobs:
             echo "SelfCheck exited with code $LAUNCH_EXIT" >&2
             exit "$LAUNCH_EXIT"
           fi
-          if ! grep -Fq "${{ matrix.pass-marker }}" "$LOG"; then
-            echo "SelfCheck output missing pass marker: ${{ matrix.pass-marker }}" >&2
+          if ! grep -Fq "=== ALL PASS ===" "$LOG"; then
+            echo "SelfCheck output missing pass marker: === ALL PASS ===" >&2
             exit 1
           fi
 

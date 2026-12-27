@@ -111,6 +111,21 @@ tasks:
       - git config core.hooksPath script/githooks
       - echo "Git hooks enabled at script/githooks"
 
+  ci:
+    desc: 触发 GitHub Actions 智能 CI（默认 target=auto, scope=full）
+    cmds:
+      - gh workflow run ci.yml --ref main -f target={{.TARGET | default "auto"}} -f scope={{.SCOPE | default "full"}}
+
+  ci:fast:
+    desc: 触发 GitHub Actions 快速 Linux 静态+单测 CI
+    cmds:
+      - gh workflow run ci.yml --ref main -f target={{.TARGET | default "auto"}} -f scope=fast
+
+  release:
+    desc: 触发未签名 IPA 打包（传入 TAG=v0.5.5 时自动更新对应 Release）
+    cmds:
+      - gh workflow run release-ipa.yml --ref main -f target={{.TARGET | default "all"}} -f release_tag={{.TAG | default ""}}
+
   _check-target:
     internal: true
     cmds:

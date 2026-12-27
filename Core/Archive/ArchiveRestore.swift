@@ -6,7 +6,7 @@ extension Archive {
 
     // MARK: - 语义校验
 
-    static func validate(_ payload: ProjectArchivePayload) throws {
+    static func validate(_ payload: ProjectArchivePayload) throws(ArchiveError) {
         guard payload.formatVersion == payloadVersion else {
             throw ArchiveError.projectVersionUnsupported
         }
@@ -16,14 +16,14 @@ extension Archive {
         try validateProjects(payload.projects, isFull: false)
     }
 
-    static func validate(_ payload: FullBackupPayload) throws {
+    static func validate(_ payload: FullBackupPayload) throws(ArchiveError) {
         guard payload.formatVersion == payloadVersion else {
             throw ArchiveError.payloadVersionUnsupported
         }
         try validateProjects(payload.projects, isFull: true)
     }
 
-    private static func validateProjects(_ projects: [ProjectBackup], isFull: Bool) throws {
+    private static func validateProjects(_ projects: [ProjectBackup], isFull: Bool) throws(ArchiveError) {
         var projectIDs = Set<String>()
         for backup in projects {
             guard !backup.projectId.isEmpty else {
@@ -56,7 +56,7 @@ extension Archive {
     static func restore(
         _ backups: [ProjectBackup],
         into files: FileStore
-    ) throws -> [Project] {
+    ) throws(ArchiveError) -> [Project] {
         guard !backups.isEmpty else { throw ArchiveError.emptyProjectArchive }
         var restored: [Project] = []
         let stagingRoot: URL
