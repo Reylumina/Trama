@@ -118,6 +118,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if ! command -v python3 >/dev/null 2>&1; then
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3
+          fi
           TARGET="${{ needs.plan.outputs.target }}"
           if [ "$TARGET" = "trama" ] || [ "$TARGET" = "all" ]; then
             python3 script/wsl_typecheck.py parse .
