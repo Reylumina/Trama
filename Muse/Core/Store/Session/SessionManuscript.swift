@@ -222,4 +222,20 @@ extension ProjectSession {
             settings: settings
         )
     }
+
+    func applyManuscriptRewrite(range: NSRange, replacement: String) -> Int? {
+        let ns = manuscript as NSString
+        guard range.location >= 0,
+              range.length >= 0,
+              range.location + range.length <= ns.length
+        else { return nil }
+
+        let updated = ns.replacingCharacters(in: range, with: replacement)
+        let replacementLength = (replacement as NSString).length
+        updateManuscript(updated, editedRange: range, replacementUTF16Length: replacementLength)
+        recallIndexCache.invalidate()
+        noteManuscriptEdited()
+        saveNow()
+        return range.location + replacementLength
+    }
 }

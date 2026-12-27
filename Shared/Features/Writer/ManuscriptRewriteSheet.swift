@@ -306,22 +306,11 @@ struct ManuscriptRewriteSheet: View {
     private func apply() {
         let replacement = trimmedResult
         guard !replacement.isEmpty else { return }
-        let ns = session.manuscript as NSString
-        guard range.location >= 0,
-              range.length >= 0,
-              range.location + range.length <= ns.length
-        else {
+        guard let nextCursor = session.applyManuscriptRewrite(range: range, replacement: replacement) else {
             errorText = "选区已失效"
             return
         }
-
-        let updated = ns.replacingCharacters(in: range, with: replacement)
-        // updateManuscript 内部已执行偏移平移与保存调度，此处再交由各应用补充后处理。
-        session.updateManuscript(updated)
-        session.didApplyManuscriptRewrite(range: range, replacement: replacement)
-        session.noteManuscriptEdited()
-        session.saveNow()
-        cursor = range.location + (replacement as NSString).length
+        cursor = nextCursor
         dismiss()
     }
 }

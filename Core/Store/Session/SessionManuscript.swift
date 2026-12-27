@@ -285,18 +285,31 @@ extension ProjectSession {
         )
     }
 
-    func didApplyManuscriptRewrite(range: NSRange, replacement: String) {
+    func applyManuscriptRewrite(range: NSRange, replacement: String) -> Int? {
+        let ns = manuscript as NSString
+        guard range.location >= 0,
+              range.length >= 0,
+              range.location + range.length <= ns.length
+        else { return nil }
+
+        let updated = ns.replacingCharacters(in: range, with: replacement)
+        let replacementLength = (replacement as NSString).length
+        updateManuscript(updated, editedRange: range, replacementUTF16Length: replacementLength)
         narrative.updateStyleLint(nil)
-        guard var workspace = narrative.state else { return }
-        let knownEntities = workspace.currentState().entityPages.values.sorted { $0.id < $1.id }
-        let pageIndex = manuscriptDoc.pageIndex(forUTF16Offset: range.location)
-        AnchorExtractor.appendPage(
-            replacement,
-            pageIndex: pageIndex,
-            baseUTF16Offset: range.location,
-            knownEntities: knownEntities,
-            to: &workspace.anchorIndex
-        )
-        narrative.noteUpdated(workspace)
+        if var workspace = narrative.state {
+            let knownEntities = workspace.currentState().entityPages.values.sorted { $0.id < $1.id }
+            let pageIndex = manuscriptDoc.pageIndex(forUTF16Offset: range.location)
+            AnchorExtractor.appendPage(
+                replacement,
+                pageIndex: pageIndex,
+                baseUTF16Offset: range.location,
+                knownEntities: knownEntities,
+                to: &workspace.anchorIndex
+            )
+            narrative.noteUpdated(workspace)
+        }
+        noteManuscriptEdited()
+        saveNow()
+        return range.location + replacementLength
     }
 }
