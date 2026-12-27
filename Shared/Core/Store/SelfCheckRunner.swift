@@ -110,9 +110,10 @@ enum SelfCheckRunner {
         return try body(root)
     }
 
+    @MainActor
     static func withTempDirectory<T>(
         _ prefix: String = "selfcheck",
-        _ body: (URL) async throws -> T
+        _ body: @MainActor (URL) async throws -> T
     ) async throws -> T {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
