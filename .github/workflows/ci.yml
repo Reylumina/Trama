@@ -26,12 +26,34 @@ on:
         type: string
         required: false
         default: ""
+      base_ref:
+        description: Optional base git ref for auto target detection (default HEAD~1)
+        type: string
+        required: false
+        default: ""
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: false
+        default: all
+      scope:
+        type: string
+        required: false
+        default: full
+      selfcheck_only:
+        type: string
+        required: false
+        default: ""
+      base_ref:
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 env:
-  DIFF_FETCH_DEPTH: 2
   FAILURE_SUMMARY_LINES: 40
   LOG_RETENTION_DAYS: 7
 
@@ -54,87 +76,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          fetch-depth: ${{ env.DIFF_FETCH_DEPTH }}
+          fetch-depth: ${{ inputs.base_ref != '' && 0 || 2 }}
 
       - name: Resolve targets & scope
         id: plan
         run: |
-          set -euo pipefail
-          REQ_TARGET="${{ inputs.target || 'auto' }}"
-          REQ_SCOPE="${{ inputs.scope || 'full' }}"
-
-          RESOLVED="$REQ_TARGET"
-          RUN_PACKAGES="true"
-          RUN_IOS="true"
-
-          if [ "$REQ_TARGET" = "auto" ]; then
-            CHANGED="$(git diff --name-only HEAD~1..HEAD 2>/dev/null || true)"
-            HAS_SHARED=0
-            HAS_TRAMA=0
-            HAS_MUSE=0
-            HAS_CODE=0
-            while IFS= read -r path; do
-              [ -z "$path" ] && continue
-              case "$path" in
-                Packages/*|Shared/*|script/*|.github/*)
-                  HAS_SHARED=1
-                  HAS_CODE=1
-                  ;;
-                Muse/*)
-                  HAS_MUSE=1
-                  case "$path" in *.swift|*.pbxproj|*.plist) HAS_CODE=1 ;; esac
-                  ;;
-                App/*|Core/*|Features/*|SelfCheck/*|Trama.xcodeproj/*|Info.plist)
-                  HAS_TRAMA=1
-                  HAS_CODE=1
-                  ;;
-                *.swift)
-                  HAS_TRAMA=1
-                  HAS_CODE=1
-                  ;;
-              esac
-            done <<EOF
-          $CHANGED
-          EOF
-
-            if [ "$HAS_CODE" = "0" ] && [ -n "$CHANGED" ]; then
-              RESOLVED="all"
-              RUN_PACKAGES="false"
-              RUN_IOS="false"
-            elif [ "$HAS_SHARED" = "1" ] || ([ "$HAS_TRAMA" = "1" ] && [ "$HAS_MUSE" = "1" ]); then
-              RESOLVED="all"
-            elif [ "$HAS_MUSE" = "1" ]; then
-              RESOLVED="muse"
-            else
-              RESOLVED="trama"
-            fi
-          fi
-
-          if [ "$REQ_SCOPE" = "fast" ]; then
-            RUN_IOS="false"
-          elif [ "$REQ_SCOPE" = "ios-only" ]; then
-            RUN_PACKAGES="false"
-          fi
-
-          case "$RESOLVED" in
-            trama)
-              MATRIX='[{"key":"trama","name":"Trama","project":"Trama.xcodeproj","scheme":"Trama","app-name":"Trama.app","bundle-id":"com.reylumina.trama"}]'
-              ;;
-            muse)
-              MATRIX='[{"key":"muse","name":"Muse","project":"Muse/Muse.xcodeproj","scheme":"Muse","app-name":"Muse.app","bundle-id":"com.muse.app"}]'
-              ;;
-            *)
-              MATRIX='[{"key":"trama","name":"Trama","project":"Trama.xcodeproj","scheme":"Trama","app-name":"Trama.app","bundle-id":"com.reylumina.trama"},{"key":"muse","name":"Muse","project":"Muse/Muse.xcodeproj","scheme":"Muse","app-name":"Muse.app","bundle-id":"com.muse.app"}]'
-              ;;
-          esac
-
-          echo "target=$RESOLVED" >> "$GITHUB_OUTPUT"
-          echo "run_packages=$RUN_PACKAGES" >> "$GITHUB_OUTPUT"
-          echo "run_ios=$RUN_IOS" >> "$GITHUB_OUTPUT"
-          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
-          echo "### CI Plan" >> "$GITHUB_STEP_SUMMARY"
-          echo "- target: \`$RESOLVED\` (requested: \`$REQ_TARGET\`)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- packages: \`$RUN_PACKAGES\` | ios-selfcheck: \`$RUN_IOS\`" >> "$GITHUB_STEP_SUMMARY"
+          python3 script/ci_plan.py github \
+            --target "${{ inputs.target || 'auto' }}" \
+            --scope "${{ inputs.scope || 'full' }}" \
+            --base-ref "${{ inputs.base_ref || '' }}"
 
       - name: Run architecture, design, and prose checks
         run: |
@@ -187,7 +137,7 @@ jobs:
         with:
           project: ${{ matrix.project }}
           scheme: ${{ matrix.scheme }}
-          app-name: ${{ matrix.app-name }}
+          app-name: ${{ matrix.app }}
           max-error-lines: ${{ env.FAILURE_SUMMARY_LINES }}
 
       - name: Run SelfCheck on simulator
@@ -203,7 +153,7 @@ jobs:
           set +e
           xcrun simctl launch --console-pty \
             "${{ steps.sim.outputs.device }}" \
-            "${{ matrix.bundle-id }}" \
+            "${{ matrix.bundle_id }}" \
             "${ARGS[@]}" 2>&1 | tee "$LOG"
           LAUNCH_EXIT=${PIPESTATUS[0]}
           set -e
@@ -216,11 +166,11 @@ jobs:
             exit 1
           fi
 
-      - name: Summarize build or SelfCheck failures
+      - name: Summarize SelfCheck failures
         if: failure()
         run: |
-          echo "### ${{ matrix.name }} Failure Summary" >> "$GITHUB_STEP_SUMMARY"
           if [ -f "$RUNNER_TEMP/${{ matrix.name }}-selfcheck.log" ]; then
+            echo "### ${{ matrix.name }} SelfCheck Failures" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
             grep -E 'FAIL |SUMMARY|===' "$RUNNER_TEMP/${{ matrix.name }}-selfcheck.log" | tail -n "$FAILURE_SUMMARY_LINES" >> "$GITHUB_STEP_SUMMARY" || true
             echo '```' >> "$GITHUB_STEP_SUMMARY"

@@ -18,11 +18,17 @@ on:
         required: false
         default: ""
         type: string
+      run_ci:
+        description: Run CI validation before archiving IPAs
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
 
 env:
+  FAILURE_SUMMARY_LINES: 40
   IPA_RETENTION_DAYS: 14
   LOG_RETENTION_DAYS: 7
 
@@ -31,30 +37,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  verify:
+    name: Verify (CI)
+    if: ${{ inputs.run_ci }}
+    uses: ./.github/workflows/ci.yml
+    with:
+      target: ${{ inputs.target }}
+      scope: full
+
   plan:
     name: Resolve targets
+    needs: [verify]
+    if: ${{ always() && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
+      - uses: actions/checkout@v4
       - id: set-matrix
-        run: |
-          case "${{ inputs.target }}" in
-            trama)
-              MATRIX='[{"name":"Trama","project":"Trama.xcodeproj","scheme":"Trama","app":"Trama.app","ipa":"Trama-unsigned.ipa","artifact":"Trama-unsigned-ipa"}]'
-              ;;
-            muse)
-              MATRIX='[{"name":"Muse","project":"Muse/Muse.xcodeproj","scheme":"Muse","app":"Muse.app","ipa":"Muse-unsigned.ipa","artifact":"Muse-unsigned-ipa"}]'
-              ;;
-            *)
-              MATRIX='[{"name":"Trama","project":"Trama.xcodeproj","scheme":"Trama","app":"Trama.app","ipa":"Trama-unsigned.ipa","artifact":"Trama-unsigned-ipa"},{"name":"Muse","project":"Muse/Muse.xcodeproj","scheme":"Muse","app":"Muse.app","ipa":"Muse-unsigned.ipa","artifact":"Muse-unsigned-ipa"}]'
-              ;;
-          esac
-          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+        run: python3 script/ci_plan.py matrix --target "${{ inputs.target }}"
 
   archive:
     name: Archive ${{ matrix.name }} IPA
-    needs: plan
+    needs: [plan]
     runs-on: macos-15
     timeout-minutes: 30
     strategy:
@@ -66,18 +71,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - uses: maxim-lobanov/setup-xcode@v1
+      - uses: ./.github/actions/xcode-setup
         with:
-          xcode-version: latest-stable
-
-      - name: Show toolchain
-        run: |
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
+          sdk: iphoneos
 
       - name: Archive for device
         run: |
           set -euo pipefail
+          ARCHIVE_LOG="$RUNNER_TEMP/${{ matrix.name }}-archive.log"
+          set +e
           xcodebuild \
             -project "${{ matrix.project }}" \
             -scheme "${{ matrix.scheme }}" \
@@ -88,7 +90,16 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            archive
+            archive 2>&1 | tee "$ARCHIVE_LOG"
+          ARCHIVE_EXIT=${PIPESTATUS[0]}
+          set -e
+          if [ "$ARCHIVE_EXIT" -ne 0 ]; then
+            echo "### ${{ matrix.name }} Archive Errors" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            grep -E ' error: ' "$ARCHIVE_LOG" | sort -u | head -n "$FAILURE_SUMMARY_LINES" >> "$GITHUB_STEP_SUMMARY" || true
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            exit "$ARCHIVE_EXIT"
+          fi
 
       - name: Package unsigned IPA
         run: |

@@ -1,0 +1,21 @@
+name: Xcode Setup
+description: Select latest stable Xcode and print toolchain & SDK version.
+
+inputs:
+  sdk:
+    description: SDK to inspect (iphonesimulator or iphoneos)
+    required: false
+    default: iphonesimulator
+
+runs:
+  using: composite
+  steps:
+    - uses: maxim-lobanov/setup-xcode@v1
+      with:
+        xcode-version: latest-stable
+
+    - name: Show toolchain
+      shell: bash
+      run: |
+        xcodebuild -version
+        xcrun --sdk "${{ inputs.sdk }}" --show-sdk-version

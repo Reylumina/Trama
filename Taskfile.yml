@@ -122,9 +122,9 @@ tasks:
       - gh workflow run ci.yml --ref main -f target={{.TARGET | default "auto"}} -f scope=fast
 
   release:
-    desc: 触发未签名 IPA 打包（传入 TAG=v0.5.5 时自动更新对应 Release）
+    desc: 触发未签名 IPA 打包（默认先跑 CI，传入 RUN_CI=false 可跳过；传入 TAG=v0.5.5 自动更新 Release）
     cmds:
-      - gh workflow run release-ipa.yml --ref main -f target={{.TARGET | default "all"}} -f release_tag={{.TAG | default ""}}
+      - gh workflow run release-ipa.yml --ref main -f target={{.TARGET | default "all"}} -f release_tag={{.TAG | default ""}} -f run_ci={{.RUN_CI | default "true"}}
 
   _check-target:
     internal: true
