@@ -52,11 +52,11 @@ enum StoryDirectionAxis: String, CaseIterable, Codable, Hashable {
         case .proactiveAction:
             return "由在场角色主动采取具体行动或决定，改变当前位置、物品归属或人际关系。"
         case .epistemicShift:
-            return "利用既有盲区、隐藏动机或线索制造延迟揭示、起疑或误判，不直接挑明底牌。"
+            return "利用既有盲区、隐藏动机或线索制造延迟揭示、起疑或误判，将底牌留待后文。"
         case .externalCatalyst:
             return "引入环境变化、第三方到场、突发消息或未决事件，打破当前僵局。"
         case .slowBurnSetup:
-            return "暂不给出结论，通过具体动作、环境细节或心理变化铺垫情绪与悬念。"
+            return "暂缓揭示结论，借具体动作、环境细节或心理变化铺垫情绪与悬念。"
         case .stakesEscalation:
             return "在人物底线内引入现实阻碍、时间限制或两难选择，促使角色表态或行动。"
         case .scenePivot:
@@ -259,21 +259,21 @@ enum StoryChoicePlanner {
 
         return """
         【任务】
-        紧接「当前正文末尾」的处境，严格遵守全局基调、写作规则、在场角色底线与视角盲区，按下方指定的 \(count) 个推进维度，各构思 1 个结构迥异、可直接用于续写的场景节拍。
+        紧接「当前正文末尾」的处境，遵守全局基调、写作规则、在场角色底线与视角盲区，按下方指定的 \(count) 个推进维度，各构思 1 个结构迥异、可直接续写的场景节拍。
 
         【输出格式】
-        仅返回严格 JSON 对象（不输出解释文字或额外键名）：
+        仅输出单个合法 JSON 对象，字段与下方模板完全一致，省略解释文字：
         {"choices":[{"title":"","direction":"","tone_note":"","involved_entity_ids":[""]}]}
 
-        【本批槽位分工（一一对应，不得将同一思路改写为多个选项）】
+        【本批槽位分工（一一对应，保持各选项思路独立）】
         \(slotInstructions)
 
-        【硬性约束】
+        【约束】
         1. 忠于全局基调、长期写作规则与在场人物底线；日常或舒缓语境下保持生活质感，同时推动局面产生实际变化。
-        2. 严禁让处于未知盲区的视角角色凭空知晓未公开的秘密，也不得作出违背既有客观事实的动作。
-        3. `direction` 用 40 至 95 字写明具体可执行的场景推进（起始动作、局势变化与收尾落点），侧重事件与行动，不代写大段台词，也不以连续问答填充篇幅。
-        4. `title` 用 4 至 10 字概括动作或转折焦点；`tone_note` 用 10 至 24 字说明本幕节奏与描写重心（如「蓄势铺垫，以动作和环境细节为主，减少对白」「借旧线索引发立场分歧」「自然转场，切入新地点」）。
-        5. 若提供了「本批避开的已展示方向」，必须给出不同的切入动作或场景变化。
+        2. 处于未知盲区的视角角色保持其当前认知局限，所有动作与判断须符合既有客观事实。
+        3. `direction` 用 40 至 95 字写明具体可执行的场景推进（起始动作、局势变化与收尾落点），侧重事件与行动，以叙述概括替代大段台词和连续问答。
+        4. `title` 用 4 至 10 字概括动作或转折焦点；`tone_note` 用 10 至 24 字说明本幕节奏与描写重心（如「蓄势铺垫，以动作和环境细节为主，精简对白」「借旧线索引发立场分歧」「自然转场，切入新地点」）。
+        5. 若提供了「本批避开的已展示方向」，改用新的切入动作或场景变化。
         """
     }
 
@@ -352,10 +352,10 @@ enum StoryChoicePlanner {
         if let povID = resolvedPOVID, let povPage = state.entityPages[povID] {
             var povLines = [
                 "【当前叙事视角（POV：\(povPage.name)）】",
-                "- 各选项须立足「\(povPage.name)」的限知视角推进，不越过其感知范围交代他人内心或不在场秘密。",
+                "- 各选项立足「\(povPage.name)」的感知与认知范围推进，他人内心仅借外在表现呈现。",
             ]
             povLines.append(contentsOf: povBlindSpots.map {
-                "- 盲区[\($0.topic)]：\($0.believedTruth)（禁止选项提前泄密）"
+                "- 盲区[\($0.topic)]：\($0.believedTruth)（当前视角暂不知情，保持保密）"
             })
             sections.append(povLines.joined(separator: "\n"))
         }

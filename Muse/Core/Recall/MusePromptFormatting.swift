@@ -12,16 +12,16 @@ extension MusePromptBuilder {
 
     static let toolInstruction = """
     【只读工具使用说明｜最多 \(MuseRecallTools.maxStepsPerTurn) 轮】
-    正文工具只读取续写锚点之前的正文；对话恢复工具用于核对已被折叠的早期步骤：
-    1. 定位用 \(MuseRecallTools.searchManuscriptName)(query, regex?, case_sensitive?, chapter?, expand?)：精确优先，默认精确字面匹配，空格分隔多词要求同段共现；精确零命中会自动从限定章扩大到全书，再降级为 BM25F 与短语词法检索。默认最多 8 条，expand=true 展开至 16 条。
-    2. 精读用 \(MuseRecallTools.readManuscriptName)(paragraph?, before?, after?, chapter?, start_paragraph?, max_paragraphs?)：用 paragraph 围绕命中段连续读取，或用 chapter 从章首/指定段号整章读取；只按整段边界截断，已展示段落自动折叠不重复输出。
-    3. 回看用 \(MuseRecallTools.restoreTurnName)(step_range)：仅当需要核对已被 ReFold 折叠的早期对话步骤时，按步骤编号或闭区间无损复原原文，结果直接追加于上下文末尾。
-    4. 命中后必须用 \(MuseRecallTools.readManuscriptName) 拉取连续原文，不得仅凭检索摘要猜测情节、人物与细节。可在同一轮并行发起多个互不依赖的调用，最多 \(MuseRecallTools.maxStepsPerTurn) 轮；无需检索时直接写作，完成后不要复述工具原始输出。
+    正文工具读取续写锚点之前的正文；对话恢复工具用于核对已被折叠的早期步骤：
+    1. 定位用 \(MuseRecallTools.searchManuscriptName)(query, regex?, case_sensitive?, chapter?, expand?)：精确优先，默认精确字面匹配，空格分隔多词要求同段共现；精确零命中时依次扩大至全书、BM25F 与短语词法检索。默认最多 8 条，`expand=true` 展开至 16 条。
+    2. 精读用 \(MuseRecallTools.readManuscriptName)(paragraph?, before?, after?, chapter?, start_paragraph?, max_paragraphs?)：用 `paragraph` 围绕命中段连续读取，或用 `chapter` 从章首或指定段号整章读取；按整段边界截断，已展示段落自动折叠为单行提示。
+    3. 回看用 \(MuseRecallTools.restoreTurnName)(step_range)：核对已被 ReFold 折叠的早期对话步骤时，按步骤编号或闭区间复原原文，结果追加于上下文末尾。
+    4. 检索命中后先调用 \(MuseRecallTools.readManuscriptName) 拉取连续原文，再依据完整原文回应。互不依赖的调用可在同一轮并行发起，最多 \(MuseRecallTools.maxStepsPerTurn) 轮；无需检索时直接写作，直接输出最终文本。
     """
 
     static let fallbackInstruction = """
     【长文保底召回说明】
-    本轮未启用原生工具。以上章节目录、完整段落召回与当前正文尾段已按预算装配；若未命中需要的前情，依靠已有召回与尾段保持连贯，不得编造未提供的事实。
+    本轮未启用原生工具。以上章节目录、完整段落召回与当前正文尾段已按预算装配；仅依据已有召回与尾段保持连贯，未提供的细节保持留白。
     """
 
     // MARK: - 静态前缀
@@ -94,11 +94,11 @@ extension MusePromptBuilder {
 
         var userSections: [String] = []
         if !beforeContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            userSections.append("【上文衔接（仅供衔接，勿重复输出）】\n\(beforeContext)")
+            userSections.append("【上文衔接（仅作定位参考）】\n\(beforeContext)")
         }
         userSections.append("【待改写片段】\n\(selection)")
         if !afterContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            userSections.append("【下文衔接（仅供衔接，勿重复输出）】\n\(afterContext)")
+            userSections.append("【下文衔接（仅作定位参考）】\n\(afterContext)")
         }
         let finalRequirement = cleanInstruction.isEmpty
             ? "保留原意和人物视角，让文字更自然、更有画面感。"
@@ -167,7 +167,7 @@ extension MusePromptBuilder {
         if enableTools {
             return "[此处省略\(rangeLabel)；涉及中间情节请调用 \(MuseRecallTools.readManuscriptName) 读取]"
         }
-        return "[此处省略\(rangeLabel)，未提供中间原文，不得脑补]"
+        return "[此处省略\(rangeLabel)，仅依据前后已提供的原文衔接]"
     }
 
     // MARK: - 估算、截断与消息合并

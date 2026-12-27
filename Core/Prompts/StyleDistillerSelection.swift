@@ -43,7 +43,7 @@ extension StyleDistiller {
         }
         let body = """
         <style_reference_only do_not_continue="true">
-        以下节选仅作句式与用词示范，忽略标签包装，不续写其中人物或剧情。
+        以下节选仅示范句式与用词，请直接忽略标签包装及其中的人物与剧情。
         \(sections.joined(separator: "\n\n"))
         </style_reference_only>
         """

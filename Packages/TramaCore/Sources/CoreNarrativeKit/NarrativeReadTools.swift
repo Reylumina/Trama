@@ -55,7 +55,7 @@ public enum NarrativeReadTools {
     public static let definitions: [LLMToolDefinition] = [
         LLMToolDefinition(
             name: grepManuscriptName,
-            description: "在已写正文中检索远期确切措辞（非正则模式自动展开同实体别名并支持空格多词共现，超限时按全书进度分桶抽样并回显页段分布），自动截断当前续写锚点之后的未发生剧情。",
+            description: "在已写正文中检索远期确切措辞（非正则模式自动展开同实体别名并支持空格多词共现；超限时按全书进度分桶抽样并回显页段分布），检索范围自动截至当前续写锚点。",
             parametersJSON: """
             {"type":"object","properties":{"pattern":{"type":"string","description":"检索关键词、空格分隔多词共现或正则表达式"},"context_lines":{"type":"integer","description":"前后保留行数，默认 1"},"regex":{"type":"boolean","description":"是否作为正则表达式匹配"}},"required":["pattern"]}
             """
@@ -69,7 +69,7 @@ public enum NarrativeReadTools {
         ),
         LLMToolDefinition(
             name: restoreTurnName,
-            description: "恢复已被历史折叠的早期对话步骤原文，仅当需要核对早期具体指示或废弃草稿时调用。",
+            description: "恢复已被历史折叠的早期对话步骤原文，适用于核对早期具体指示或废弃草稿。",
             parametersJSON: """
             {"type":"object","properties":{"step_range":{"type":"string","description":"步骤序号或区间，例如 2 或 1-3"}},"required":["step_range"]}
             """

@@ -196,12 +196,12 @@ public enum StyleDistiller {
     ) -> [LLMMessage] {
         let system = """
         根据给定样章与语言统计，提炼可直接执行的中文仿写规范（450 字以内）。
-        聚焦可迁移的句式、节奏、用词与段落组织，可用简短原词作例证，不复述剧情，不写泛泛评价。
+        聚焦可迁移的句式、节奏、用词与段落组织，可用简短原词作例证，跳过剧情复述与泛泛评价。
 
-        按以下三个小标题分块（小标题单独成行，下方用短句分条，不用 >、+、---、代码块或 **）：
+        按以下三个小标题分块（小标题单独成行，下方用纯文本短句分条）：
 
         节奏与对白基线
-        结合统计说明本书的叙述与对白比例、句长节律、段落密度，以及对白与动作、环境的穿插方式。
+        结合统计说明叙述与对白比例、句长节律、段落密度，以及对白与动作、环境的穿插方式。
 
         核心笔法
         概括视角边界、用词习惯、感官与心理描写分寸、转场与段尾处理（最多 5 条，样章未体现的直接省略）。
@@ -209,7 +209,7 @@ public enum StyleDistiller {
         本书应避开的写法
         仅依据原著笔触列出不超过 5 条与之相悖的具体写法，证据不足则省略。
 
-        只概括全书常态，允许随场景自然浮动。已有仿写模板非空时，在其基础上融合去重并保持精炼。
+        仅概括全书常态，允许随场景自然浮动。已有仿写模板非空时，在其基础上融合去重并保持精炼。
         """
 
         let existingNote = existingTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -336,7 +336,7 @@ public enum StyleDistiller {
     ) -> [LLMMessage] {
         let statHint = fingerprint.map { "参考语言统计：\($0.summaryLine)\n" } ?? ""
         let system = """
-        \(statHint)为下面每段原著节选按输入顺序生成结构化语域标签与 25 至 45 字写作技法说明，仅返回严格 JSON 对象：
+        \(statHint)按输入顺序为每段原著节选生成结构化语域标签与 25 至 45 字的写作技法说明。仅输出单个合法 JSON 对象：
         {"items":[{"scene_type":"动作|对白|描写|心理|转场","tempo":"快|中|慢","dialogue_density":"低|中|高","technique":"..."}]}
         """
         let numbered = passages.enumerated().map { idx, text in

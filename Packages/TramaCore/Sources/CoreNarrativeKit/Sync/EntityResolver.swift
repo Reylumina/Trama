@@ -341,18 +341,18 @@ public enum EntityResolver {
 
         let systemPrompt = """
         【任务】
-        核对同分类下的「本轮新增候选」之间，以及候选与「已有档案」之间是否指代同一对象或同一人物。
+        核对同分类下「本轮新增候选」之间，以及候选与「已有档案」之间是否指代同一对象或同一人物。
 
         【输出格式】
-        仅返回严格 JSON 对象（不输出解释文字或额外键名）：
+        仅输出单个合法 JSON 对象，字段与下方模板完全一致，省略解释文字：
         {"resolutions":[{"id":0,"duplicate_candidate_id":-1,"merge_with_new_id":-1,"canonical_name":"","aliases":[]}]}
 
-        【硬性约束】
+        【约束】
         1. 每个候选 `id`（0 至 \(sameKindCandidates.count - 1)）最多出现一次。
-        2. 仅当确认为同一实体（本名与别称、简称、头衔变体且身份描述兼容）时才合并；名称相似但实为不同个体或存在不确定性时，必须保持 `duplicate_candidate_id: -1` 且 `merge_with_new_id: -1`。
-        3. 若命中「已有档案」，将对应 `candidate_id` 填入 `duplicate_candidate_id` 并保持 `merge_with_new_id: -1`，不要修改已有档案名称。
-        4. 若未命中「已有档案」，但与更小序号的本轮候选为同一实体，保持 `duplicate_candidate_id: -1` 并将该更小序号 `id` 填入 `merge_with_new_id`。
-        5. 严禁把无归属泛称或称谓（如师父、黑衣人、掌柜、哥哥、医生、警官）作为合并依据。
+        2. 仅当确认为同一实体（本名、别称、简称或头衔变体且身份描述兼容）时才合并；名称相似但实为不同个体或存疑时，保持 `duplicate_candidate_id: -1` 与 `merge_with_new_id: -1`。
+        3. 命中「已有档案」时，将对应 `candidate_id` 填入 `duplicate_candidate_id`，保持 `merge_with_new_id: -1` 并保留已有档案原名。
+        4. 未命中「已有档案」但与更小序号的本轮候选为同一实体时，保持 `duplicate_candidate_id: -1`，并将该更小序号 `id` 填入 `merge_with_new_id`。
+        5. 合并依据仅限专名与可唯一对应的别称，跳过师父、黑衣人、掌柜、哥哥、医生、警官等无归属泛称与称谓。
         """
 
         var userLines: [String] = ["【实体分类】\(kind.displayName)（\(kind.rawValue)）", "【本轮新增候选】"]

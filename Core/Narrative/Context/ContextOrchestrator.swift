@@ -438,7 +438,7 @@ enum ContextOrchestrator {
         let ratioThreshold = baselineDialogueRatio.map { min(0.45, max(0.32, $0 + 0.12)) } ?? 0.38
 
         guard tailRatio > ratioThreshold || consecutiveDialogue >= 4 else { return nil }
-        return "【本轮节奏调整】\n- 上文对白比例偏高，本段请转为动作、环境细节与叙述推进，减少直接引语，避免连续问答。"
+        return "【本轮节奏调整】\n- 上文对白比例偏高，本段转为动作、环境细节与叙述推进，适当精简直接引语。"
     }
 
     /// 构建选区改写提示词：注入全局预设、仿写模板、文风规范、POV 约束、Query-Cone 与前后文衔接。
@@ -450,7 +450,7 @@ enum ContextOrchestrator {
         instruction: String,
         settings: AppSettings
     ) -> [LLMMessage] {
-        let rewriteRule = "只改写【待改写片段】，严格保留未要求改动的人物事实、视角、时态与上下文衔接。只输出改写后的片段本身，不重复上下文、不解释、不加引号、不使用 Markdown、不复述要求。"
+        let rewriteRule = "仅改写【待改写片段】，完整保留未要求改动的人物事实、视角、时态与上下文衔接。仅输出改写后的纯文本片段本身，省去引号、Markdown 标记、前后文与解释文字。"
         let tierZeroPrompt = PromptComposer.systemPrompt(from: PromptComposer.tierZeroBlocks(
             globalPreset: settings.globalPreset,
             skills: settings.skills,
@@ -493,11 +493,11 @@ enum ContextOrchestrator {
         }
 
         if !beforeContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            userSections.append(PromptComposer.section("上文衔接（仅供衔接，勿重复输出）", beforeContext))
+            userSections.append(PromptComposer.section("上文衔接（仅作定位参考）", beforeContext))
         }
         userSections.append(PromptComposer.section("待改写片段", selection))
         if !afterContext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            userSections.append(PromptComposer.section("下文衔接（仅供衔接，勿重复输出）", afterContext))
+            userSections.append(PromptComposer.section("下文衔接（仅作定位参考）", afterContext))
         }
         let finalRequirement = cleanInstruction.isEmpty
             ? "保留原意和人物视角，让文字更自然、更有画面感。"

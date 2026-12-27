@@ -33,11 +33,11 @@ struct Skill: Identifiable, Codable, Hashable {
         ])
     }
 
-    /// 自由写作 Agent 基础规范：默认技能，也是没有自定义技能时的默认规范。
+    /// Agent自由写作基础规范：默认技能，也是没有自定义技能时的默认规范。
     static var builtinFreeWritingAgent: Skill {
         Skill(
             id: "builtin-free-writing-agent",
-            name: "自由写作 Agent 基础规范",
+            name: "Agent自由写作基础规范",
             content: PromptLibrary.freeWritingAgentBase,
             enabled: true
         )

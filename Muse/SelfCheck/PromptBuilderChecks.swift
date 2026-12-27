@@ -294,8 +294,8 @@ enum PromptBuilderChecks {
             enableTools: false
         )
         expect(
-            fallbackFormatted.contains("[此处省略第 3–4 段（共 2 段），未提供中间原文，不得脑补]"),
-            "保底模式应插入禁止脑补的区间省略标记",
+            fallbackFormatted.contains("[此处省略第 3–4 段（共 2 段），仅依据前后已提供的原文衔接]"),
+            "保底模式应插入正向衔接提示的区间省略标记",
             &failures
         )
 
@@ -317,7 +317,7 @@ enum PromptBuilderChecks {
         )
         expect(
             MusePromptBuilder.formatRecalledPassages([first, adjacentNext], enableTools: false)
-                .contains("[此处省略第 3 段，未提供中间原文，不得脑补]"),
+                .contains("[此处省略第 3 段，仅依据前后已提供的原文衔接]"),
             "保底模式单段省略应使用单段文案",
             &failures
         )
@@ -378,7 +378,7 @@ enum PromptBuilderChecks {
         expect(fallbackPrepared.mode == .longFallback, "省略标记保底场景应走 longFallback", &failures)
         let fallbackText = fallbackPrepared.messages.map(\.content).joined(separator: "\n")
         expect(
-            fallbackText.contains("[此处省略第 3–4 段（共 2 段），未提供中间原文，不得脑补]"),
+            fallbackText.contains("[此处省略第 3–4 段（共 2 段），仅依据前后已提供的原文衔接]"),
             "longFallback 实际装配应在同章不连续召回块之间插入省略标记",
             &failures
         )

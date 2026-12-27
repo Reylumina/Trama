@@ -183,14 +183,14 @@ public enum MuseRecallTools {
         ),
         LLMToolDefinition(
             name: readManuscriptName,
-            description: "连续精读续写锚点之前的完整原文。传入 paragraph（1-based 全局段号）时以该段为中心读取，默认 before=3、after=6；未传 paragraph 而传 chapter（1-based 章号）时从章首或 start_paragraph 开始连续读取，可受 max_paragraphs 与 8,000 字上限约束。每段带 [P段号] 前缀，只按整段边界截断，自动标注跨章边界；已在本轮前文展示的段落折叠为单行提示，不重复输出。",
+            description: "连续精读续写锚点之前的完整原文。传入 paragraph（1-based 全局段号）时围绕该段读取，默认 before=3、after=6；未传 paragraph 而传 chapter（1-based 章号）时从章首或 start_paragraph 开始连续读取，受 max_paragraphs 与 8,000 字上限约束。每段带 [P段号] 前缀，按整段边界截断并自动标注跨章边界；本轮已展示段落折叠为单行提示。",
             parametersJSON: """
             {"type":"object","properties":{"paragraph":{"type":"integer","description":"1-based 全局段号；提供时围绕该段读取"},"before":{"type":"integer","description":"围绕 paragraph 时向前读取段数，默认 3"},"after":{"type":"integer","description":"围绕 paragraph 时向后读取段数，默认 6"},"chapter":{"type":"integer","description":"1-based 章号；未提供 paragraph 时按章读取"},"start_paragraph":{"type":"integer","description":"按章读取时的 1-based 全局起始段号；省略则从章首开始"},"max_paragraphs":{"type":"integer","description":"按章读取时最多读取段数；省略则读至章末或 8,000 字上限"}},"required":[]}
             """
         ),
         LLMToolDefinition(
             name: restoreTurnName,
-            description: "从无损历史中恢复已被 ReFold 折叠的早期对话步骤原文。仅在需要核对早期具体指令、回复或废弃草稿时调用；结果直接追加于上下文末尾，不改变前部折叠边界。",
+            description: "从无损历史中恢复已被 ReFold 折叠的早期对话步骤原文。适用于核对早期具体指令、回复或废弃草稿；结果追加于上下文末尾，保持前部折叠边界不变。",
             parametersJSON: """
             {"type":"object","properties":{"step_range":{"type":"string","description":"步骤序号或闭区间，例如 2 或 1-3"}},"required":["step_range"]}
             """
