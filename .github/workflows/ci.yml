@@ -30,6 +30,11 @@ on:
 permissions:
   contents: read
 
+env:
+  DIFF_FETCH_DEPTH: 2
+  FAILURE_SUMMARY_LINES: 40
+  LOG_RETENTION_DAYS: 7
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -49,7 +54,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ env.DIFF_FETCH_DEPTH }}
 
       - name: Resolve targets & scope
         id: plan
@@ -183,6 +188,7 @@ jobs:
           project: ${{ matrix.project }}
           scheme: ${{ matrix.scheme }}
           app-name: ${{ matrix.app-name }}
+          max-error-lines: ${{ env.FAILURE_SUMMARY_LINES }}
 
       - name: Run SelfCheck on simulator
         run: |
@@ -216,7 +222,7 @@ jobs:
           echo "### ${{ matrix.name }} Failure Summary" >> "$GITHUB_STEP_SUMMARY"
           if [ -f "$RUNNER_TEMP/${{ matrix.name }}-selfcheck.log" ]; then
             echo '```' >> "$GITHUB_STEP_SUMMARY"
-            grep -E 'FAIL |SUMMARY|===' "$RUNNER_TEMP/${{ matrix.name }}-selfcheck.log" | tail -40 >> "$GITHUB_STEP_SUMMARY" || true
+            grep -E 'FAIL |SUMMARY|===' "$RUNNER_TEMP/${{ matrix.name }}-selfcheck.log" | tail -n "$FAILURE_SUMMARY_LINES" >> "$GITHUB_STEP_SUMMARY" || true
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -229,4 +235,4 @@ jobs:
             ${{ runner.temp }}/${{ matrix.name }}-selfcheck.log
             ${{ runner.temp }}/DerivedData/Logs/Build
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: ${{ env.LOG_RETENTION_DAYS }}

@@ -22,6 +22,10 @@ on:
 permissions:
   contents: write
 
+env:
+  IPA_RETENTION_DAYS: 14
+  LOG_RETENTION_DAYS: 7
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.target }}
   cancel-in-progress: true
@@ -103,7 +107,7 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ runner.temp }}/${{ matrix.ipa }}
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ env.IPA_RETENTION_DAYS }}
 
       - name: Upload archive log on failure
         if: failure()
@@ -112,7 +116,7 @@ jobs:
           name: ${{ matrix.name }}-archive-log
           path: ${{ runner.temp }}/DerivedData/Logs/Build
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: ${{ env.LOG_RETENTION_DAYS }}
 
   publish-release:
     name: Update Release (${{ inputs.release_tag }})

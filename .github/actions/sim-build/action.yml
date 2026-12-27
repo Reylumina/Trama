@@ -22,6 +22,14 @@ inputs:
     description: Print available simulator devices
     required: false
     default: "false"
+  max-device-lines:
+    description: Maximum simulator device lines printed when show-devices is true
+    required: false
+    default: "30"
+  max-error-lines:
+    description: Maximum unique compiler error lines written to step summary on failure
+    required: false
+    default: "40"
 
 outputs:
   device:
@@ -44,7 +52,7 @@ runs:
         xcodebuild -version
         xcrun --sdk iphonesimulator --show-sdk-version
         if [ "${{ inputs.show-devices }}" = "true" ]; then
-          xcrun simctl list devices available | head -30
+          xcrun simctl list devices available | head -n "${{ inputs.max-device-lines }}"
         fi
 
     - name: Boot simulator
@@ -80,7 +88,7 @@ runs:
         if [ "$BUILD_EXIT" -ne 0 ]; then
           echo "### ${{ inputs.scheme }} Build Errors" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          grep -E ' error: ' "$BUILD_LOG" | sort -u | head -40 >> "$GITHUB_STEP_SUMMARY" || true
+          grep -E ' error: ' "$BUILD_LOG" | sort -u | head -n "${{ inputs.max-error-lines }}" >> "$GITHUB_STEP_SUMMARY" || true
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           exit "$BUILD_EXIT"
         fi

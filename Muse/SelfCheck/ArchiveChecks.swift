@@ -78,14 +78,10 @@ enum ArchiveChecks {
         do {
             _ = try Archive.openAny(Data(legacy.utf8))
             failures.append("Trama 旧格式备份应被拒绝，不应兼容导入")
-        } catch let error as ArchiveError {
-            if case .unsupportedFormat = error {
-                // Expected: Muse only accepts its own formats.
-            } else {
-                failures.append("旧格式拒绝原因应为 unsupportedFormat，实际 \(error)")
-            }
+        } catch .unsupportedFormat {
+            // Muse 仅接受自身存档格式。
         } catch {
-            failures.append("旧格式拒绝抛出非预期错误：\(error.localizedDescription)")
+            failures.append("旧格式拒绝原因应为 unsupportedFormat，实际 \(error)")
         }
     }
 
