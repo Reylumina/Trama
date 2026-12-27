@@ -1,4 +1,5 @@
 #if DEBUG
+import CoreContextKit
 import CoreModelKit
 import CoreRecallKit
 import Foundation
@@ -476,6 +477,9 @@ enum PromptBuilderChecks {
 
     private static func checkHistoryAndMessageModes() throws {
         var settings = AppSettings()
+        settings.globalPreset = ""
+        settings.aiFlavorRules = ""
+        settings.skills = []
         settings.enableRecallTools = false
         var messages: [ChatMessage] = []
         for index in 0..<24 {
@@ -488,6 +492,15 @@ enum PromptBuilderChecks {
         messages.append(lastUser)
         messages.append(lastAssistant)
 
+        let historyBudget = 12_000
+        let rawHistoryTokens = TokenEstimator.estimate(
+            messages: PromptComposer.llmMessages(from: messages, reasoningPolicy: settings.reasoningContextPolicy)
+        )
+        try SelfCheckRunner.expect(
+            rawHistoryTokens + 4_000 > historyBudget,
+            "历史样本加上尾段应明显超出输入预算，不依赖默认提示词长度"
+        )
+
         let snapshot = MusePromptSnapshot(
             action: .send(instruction: "基于最近对话继续"),
             manuscript: makeLongManuscript(),
@@ -497,14 +510,14 @@ enum PromptBuilderChecks {
             bodyPromptSendWhole: false,
             bodyPromptTailCodePoints: 5_000,
             continuationAnchor: nil,
-            inputBudget: 16_000
+            inputBudget: historyBudget
         )
         let prepared = MusePromptBuilder.prepare(snapshot)
         try SelfCheckRunner.expect(prepared.omittedHistoryMessages > 0, "超预算历史应从旧到新裁剪")
         let historyText = prepared.messages.map(\.content).joined(separator: "\n")
         try SelfCheckRunner.expect(historyText.contains("最近一轮用户指令"), "应保留最近用户消息")
         try SelfCheckRunner.expect(historyText.contains("最近一轮助手回复"), "应保留最近助手回复")
-        try SelfCheckRunner.expect(prepared.estimatedInputTokens <= 16_000, "裁剪后历史应落在输入预算内")
+        try SelfCheckRunner.expect(prepared.estimatedInputTokens <= historyBudget, "裁剪后历史应落在输入预算内")
 
         let summaryMessage = ChatMessage(
             role: .user,
@@ -543,13 +556,16 @@ enum PromptBuilderChecks {
     }
 
     private static func checkHistoryReFoldBoundary() throws {
-        let body = String(repeating: "旧对话内容。", count: 12)
+        let body = String(repeating: "旧对话内容。", count: 20)
         var messages: [ChatMessage] = []
         for index in 0..<16 {
             messages.append(ChatMessage(role: .user, content: "第\(index)轮用户：" + body))
             messages.append(ChatMessage(role: .assistant, content: "第\(index)轮助手：" + body))
         }
         var settings = AppSettings()
+        settings.globalPreset = ""
+        settings.aiFlavorRules = ""
+        settings.skills = []
         settings.enableRecallTools = false
         let snapshot = MusePromptSnapshot(
             action: .send(instruction: "继续写"),

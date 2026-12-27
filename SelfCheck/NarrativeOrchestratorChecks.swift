@@ -185,7 +185,10 @@ extension SelfCheck {
                     && FactAttribute.canonical("所在") == "location"
                     && FactAttribute.canonical("短期目标") == "goal"
                     && FactAttribute.canonical("眼下状态") == "status"
-                    && FactAttribute.canonical("对沈清秋") == "relation:沈清秋"
+                    && FactAttribute.canonical("对沈清秋的态度") == "relation:沈清秋"
+                    && FactAttribute.canonical("对:沈清秋") == "relation:沈清秋"
+                    && FactAttribute.canonical("与沈清秋关系") == "relation:沈清秋"
+                    && FactAttribute.canonical("对手实力") == "对手实力"
                     && FactAttribute.canonical("归属") == FactAttribute.Key.owner
                     && FactAttribute.canonical("行动") == nil
                     && FactAttribute.canonical("action") == nil,

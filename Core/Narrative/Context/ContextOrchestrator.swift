@@ -269,9 +269,6 @@ enum ContextOrchestrator {
             mergedExemplars.append(entry)
         }
         effectiveStyle.exemplars = mergedExemplars
-        if effectiveStyle.centroidExemplar == nil {
-            effectiveStyle.centroidExemplar = mergedExemplars.first
-        }
         return effectiveStyle
     }
 
@@ -384,8 +381,12 @@ enum ContextOrchestrator {
         cleanInstruction: String,
         inputBudget: Int
     ) -> String? {
+        let centroidID = effectiveStyle.centroidExemplar?.id
+        let sceneEntries = centroidID.map { id in
+            effectiveStyle.exemplars.filter { $0.id != id }
+        } ?? effectiveStyle.exemplars
         if let rendered = renderStyleBlock(
-            entries: effectiveStyle.exemplars,
+            entries: sceneEntries,
             libraryID: "preserved-exemplars",
             libraryName: "场景示范",
             tailText: tailText,
