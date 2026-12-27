@@ -129,25 +129,27 @@ final class ProjectSession {
         preloadedBodyMeta: FileStore.BodyMeta? = nil,
         preloadedSnapshots: [RequestSnapshot]? = nil
     ) {
-        self.project = project
+        var initialProject = project
         var initialPayload = payload
         _ = initialPayload.recoverInterruptedGeneration()
-        self.payload = initialPayload
-        self.store = store
-        self.isReadOnly = readOnly
 
         let meta = hasPreloadedBodyMeta ? preloadedBodyMeta : store.loadBodyMeta(project.id)
         if initialPayload.manuscript.isEmpty, let meta {
-            self.project.bodyCharacterCount = meta.characterCount
-            self.project.bodyUTF16Length = meta.utf16Length
+            initialProject.bodyCharacterCount = meta.characterCount
+            initialProject.bodyUTF16Length = meta.utf16Length
         }
+
+        self.project = initialProject
+        self.payload = initialPayload
+        self.store = store
+        self.isReadOnly = readOnly
 
         self.manuscriptDoc = ManuscriptDocument(
             projectID: project.id,
             store: store,
             initialManuscript: initialPayload.manuscript,
-            projectBodyCharacterCount: self.project.bodyCharacterCount,
-            projectBodyUTF16Length: self.project.bodyUTF16Length,
+            projectBodyCharacterCount: initialProject.bodyCharacterCount,
+            projectBodyUTF16Length: initialProject.bodyUTF16Length,
             meta: meta
         )
         self.conversation = ConversationStore(

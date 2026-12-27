@@ -95,27 +95,29 @@ final class ProjectSession {
         preloadedSnapshots: [RequestSnapshot]? = nil,
         preloadedNarrative: NarrativeCoordinator.PreloadedState? = nil
     ) {
-        self.project = project
+        var initialProject = project
         var initialPayload = payload
         // 若上次进程在生成中途异常退出：将断点状态转换为明确的中断标记。
         _ = initialPayload.recoverInterruptedGeneration()
-        self.payload = initialPayload
-        self.store = store
-        self.isReadOnly = readOnly
 
         // 后台打开时直接复用预读的 body.meta，避免主线程二次解密。
         let meta = hasPreloadedBodyMeta ? preloadedBodyMeta : store.loadBodyMeta(project.id)
         if initialPayload.manuscript.isEmpty, let meta {
-            self.project.bodyCharacterCount = meta.characterCount
-            self.project.bodyUTF16Length = meta.utf16Length
+            initialProject.bodyCharacterCount = meta.characterCount
+            initialProject.bodyUTF16Length = meta.utf16Length
         }
+
+        self.project = initialProject
+        self.payload = initialPayload
+        self.store = store
+        self.isReadOnly = readOnly
 
         self.manuscriptDoc = ManuscriptDocument(
             projectID: project.id,
             store: store,
             initialManuscript: initialPayload.manuscript,
-            projectBodyCharacterCount: self.project.bodyCharacterCount,
-            projectBodyUTF16Length: self.project.bodyUTF16Length,
+            projectBodyCharacterCount: initialProject.bodyCharacterCount,
+            projectBodyUTF16Length: initialProject.bodyUTF16Length,
             meta: meta
         )
         self.conversation = ConversationStore(
