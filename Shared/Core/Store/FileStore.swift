@@ -306,9 +306,9 @@ struct FileStore {
         )
     }
 
-    /// 导出用：拼回全文并校验页数与 UTF-16 长度。
+    /// 导出用：合并全文并校验页数与 UTF-16 长度。
     ///
-    /// 缺页或解密失败时显式抛出异常，避免导出正文丢失的无效备份包。
+    /// 缺页或解密失败时抛出错误，避免导出正文缺失的备份包。
     func loadVerifiedFullPayload<Payload: StorableProjectPayload>(
         _ projectID: String,
         as type: Payload.Type = Payload.self

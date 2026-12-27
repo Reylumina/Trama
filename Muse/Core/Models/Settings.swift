@@ -40,7 +40,7 @@ struct AppSettings: Codable {
     @Default<AppThemeDefault> var theme: AppTheme
     /// 浅色纸感杂志主题（同时联动暗黑策展深色态的暖墨与印章强调色）。
     @Default<LightPaperThemeDefault> var lightPaperTheme: LightPaperTheme
-    /// 正文字号（pt）。灵感页正文与气泡渲染时读它；设置页负责写入和预览。
+    /// 正文字号（pt），供灵感页正文与气泡渲染使用，由设置页写入和预览。
     @Default<BodyFontSizeDefault> var bodyFontSize: Double
 
     // MARK: 长上下文预算
@@ -50,7 +50,7 @@ struct AppSettings: Codable {
     static let defaultReservedOutputTokens = 30_000
 
     /// 上下文窗口大小（token）。默认按 `TokenEstimator.contextWindow(for:)` 的
-    /// 估计值；用户改过就以这里的值为准。
+    /// 估计值；用户修改后以此处为准。
     @DefaultZero var contextWindowTokens: Int
     /// 输入预算（token），出厂 32768。
     @Default<InputBudgetDefault> var inputBudgetTokens: Int
@@ -59,7 +59,7 @@ struct AppSettings: Codable {
 
     // MARK: 界面
 
-    /// 把界面动画限制到 60 帧（省电、降发热）。
+    /// 将界面动画限制为 60 帧以降低功耗与发热。
     @DefaultFalse var limitAnimationFrameRate: Bool
     @DefaultTrue var hapticsEnabled: Bool
 

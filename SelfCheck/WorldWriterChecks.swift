@@ -21,7 +21,7 @@ extension SelfCheck {
             return "规则草稿同步判定 ok"
         }
 
-        // 正文尾部窗口保存：窗口之前的页不动，窗口页替换后能拼回全文
+        // 正文尾部窗口保存：保留窗口前各页，替换窗口页后可拼回全文。
         check("store.windowSave") {
             let files = FileStore()
             let projectID = "selfcheck-window-\(UUID().uuidString)"

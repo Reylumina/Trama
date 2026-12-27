@@ -61,7 +61,7 @@ struct RootView: View {
             await handleActiveProjectChange()
         }
         .onChange(of: activeProject?.id) { _, newValue in
-            // 当前书被移进回收站/彻底删除时，task(id:) 不会因为同一 id 重跑。
+            // 当前书移入回收站或被永久删除时，task(id:) 不会因同一 id 重跑。
             guard newValue == nil, activeProjectID != nil else { return }
             session = nil
             selectActiveProject(store.activeProjects.first?.id)

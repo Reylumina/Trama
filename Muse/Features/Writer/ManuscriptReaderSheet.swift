@@ -31,7 +31,7 @@ struct ManuscriptReaderSheet: View {
     @State private var showChapters = false
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var rewritePayload: RewritePayload?
-    /// 正文编辑器的撤销栈状态：编辑时 ⋯ 菜单里的「撤销 / 重做」跟着它变。
+    /// 正文编辑器的撤销栈状态，用于同步编辑菜单中的「撤销 / 重做」。
     @State private var undoState: WriterUndoState?
     @State private var editorFlusher = ManuscriptTextEditorFlusher()
     @State private var isExportingBody = false
@@ -238,8 +238,7 @@ struct ManuscriptReaderSheet: View {
 
     // MARK: - 底栏
 
-    /// 底栏只放章节与字数：撤销/重做不再占常驻按钮，
-    /// 走系统 `UndoManager`（⌘Z / ⇧⌘Z、摇一摇、编辑菜单）。
+    /// 底栏仅显示章节与字数；撤销/重做由系统 `UndoManager` 承载（⌘Z / ⇧⌘Z、摇一摇、编辑菜单）。
     private var bottomBar: some View {
         HStack(spacing: Theme.Spacing.s) {
             chapterButton

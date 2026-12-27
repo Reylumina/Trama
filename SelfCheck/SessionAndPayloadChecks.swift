@@ -188,7 +188,7 @@ extension SelfCheck {
             return "页起点二分定位 ok"
         }
 
-        // 导入失败必须回滚：旧稿还在，暂存目录不留垃圾
+        // 导入失败须回滚：保留旧稿，清理暂存目录。
         check("archive.importFailureRollsBack") {
             struct InjectedFailure: Error {}
             let root = FileManager.default.temporaryDirectory
@@ -324,7 +324,7 @@ extension SelfCheck {
                 "当前供应方被换成列表第一个：\(merged.activeProviderID)"
             )
 
-            // 存档带了供应方、但选中的那条不存在：回落到本机当前项（它还在列表里）。
+            // 存档含供应方但选中项不存在时，回落至本机当前项（若仍在列表中）。
             var foreign = AppSettings(providers: [deepseek, openRouter])
             foreign.activeProviderID = "not-in-any-list"
             let kept = Archive.mergeSettings(foreign, into: local)
@@ -352,7 +352,7 @@ extension SelfCheck {
                   var providers = object["providers"] as? [[String: Any]]
             else { throw Failure(message: "设置 JSON 结构不对") }
 
-            // 一条坏（类型不对）即整份设置解码失败，回落默认设置。
+            // 单条类型错误即整份设置解码失败，回落默认设置。
             providers[0]["temperature"] = "hot"
             object["providers"] = providers
             try JSONSerialization.data(withJSONObject: object)
@@ -367,7 +367,7 @@ extension SelfCheck {
                 "回退后当前供应方应指向首个默认供应方"
             )
 
-            // 全坏：同样回退出厂默认值。
+            // 全部损坏时同样回退出厂默认值。
             providers[1]["temperature"] = "hot"
             object["providers"] = providers
             try JSONSerialization.data(withJSONObject: object)
@@ -454,7 +454,7 @@ extension SelfCheck {
             try files.savePayload(ProjectPayload(manuscript: "旧稿"), projectID: project.id)
             try files.saveBody("旧稿", chapters: [], projectID: project.id)
 
-            // 模拟「损坏 payload 只读打开」：内存态为空且所有保存入口被拦住。
+            // 模拟「损坏 payload 只读打开」：内存态为空，且所有保存入口均被拦截。
             let session = ProjectSession(
                 project: project,
                 payload: ProjectPayload(),

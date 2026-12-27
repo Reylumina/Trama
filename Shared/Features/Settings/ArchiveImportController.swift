@@ -217,12 +217,12 @@ final class ArchiveImportController {
         reset()
     }
 
-    // MARK: - 重活
+    // MARK: - 后台读写
 
-    /// 读文件与解码。两段之间切一次进度文案。
+    /// 读文件与解码，两段之间更新一次进度文案。
     ///
-    /// 针对 iCloud 未下载文件，先确保本地可用再通过 `NSFileCoordinator` 读取，
-    /// 防止直接读取导致界面挂起或与同步进程冲突。
+    /// 对尚未下载到本地的 iCloud 文件，先等待下载完成再经 `NSFileCoordinator` 读取，
+    /// 避免阻塞界面或与同步进程冲突。
     private func load(url: URL) async throws -> Archive.AnyArchive {
         stage = .reading(size: 0)
         let accessed = url.startAccessingSecurityScopedResource()

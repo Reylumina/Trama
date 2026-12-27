@@ -84,7 +84,7 @@ extension SelfCheck {
                 )
             }
 
-            // 单实体孤立写盘后，确认兄弟实体密文完全未被重写。
+            // 单实体孤立写盘后，确认兄弟实体密文未被重写。
             let towerRawBefore = try Data(contentsOf: entityFiles[1])
             var updatedE1 = e1
             updatedE1.summary = "修订后摘要"

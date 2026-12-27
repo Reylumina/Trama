@@ -589,7 +589,7 @@ enum MusePromptBuilder {
 
 }
 
-/// 把正文裁到 token 预算内，保留末尾。
+/// 将正文裁剪至 token 预算内，保留末尾。
 enum MuseBudgeting {
     static func trimTail(_ text: String, toTokens budget: Int) throws -> String {
         guard budget > 0 else { return "" }

@@ -510,7 +510,7 @@ extension SelfCheck {
                 updatedAt: t0
             )
 
-            // 1. Short-ID + NEW: 同响应不分裂与反向别名回填与泛称过滤与标点容错锚点
+            // 1. Short-ID + NEW：同响应去重、反向别名回填、泛称过滤与标点容错锚点
             let excerpt1 = "雨棚下，林昭把铜牌递给沈清秋，陈远山（老陈）在旁望风；旁边一个黑衣人冷眼看着。"
             let payload = DeltaExtractor.buildExtractionPayload(
                 excerpt: excerpt1,

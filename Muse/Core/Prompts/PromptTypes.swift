@@ -27,8 +27,7 @@ struct PromptBlock {
 
     /// 块的渲染形态：`# <标题>` 与换行与正文。
     ///
-    /// 标题行用 `# ` 前缀，使技能等块的正文本身保持
-    /// `# <名称>\n<内容>`，块标题沿用的是同一套 Markdown 写法。
+    /// 标题行使用 `# ` 前缀，与技能等块正文的 `# <名称>\n<内容>` 保持同一套 Markdown 写法。
     var rendered: String {
         if body.isEmpty { return "" }
         if hasOwnHeading || title.isEmpty { return body }
