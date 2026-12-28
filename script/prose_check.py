@@ -1,19 +1,22 @@
-"""代码注释与项目文档的表述规范与文档漂移检查（Trama 与 Muse 共用）。
+"""代码注释与项目文档的漂移与表述检查（Trama 与 Muse 共用）。
 
-检查范围：
-1. Markdown 文档漂移（error）：断链、无效标题锚点、已失效的仓库路径引用、未定义的 task 命令。
-2. 结构化表述规范（warn）：空洞动宾搭配、单分句三重及以上“的”字堆叠、过长无停顿句子。
-3. 语料库规则（error/warn）：基于 script/prose_corpus.json 检查辩护说辞、口语禁令、空泛修辞与过时注释。
+检查分为三层：
+1. 文档漂移（error）：断链、失效标题锚点、失效仓库路径引用、未定义 task 命令。
+2. 结构化表述（warn）：空洞动宾搭配、单分句三重及以上“的”字链、过长无停顿句子。
+3. 语料规则（error/warn）：按 script/prose_corpus.json 拦截辩护措辞、情绪禁令、营销套话与过时注释。
 """
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import re
 import tempfile
 import urllib.parse
 from collections import defaultdict
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 
 from check_common import SWIFT_TOKEN_RE, iter_project_files
@@ -23,6 +26,10 @@ IGNORE_MARKER = "prose-lint: ignore"
 FENCE_RE = re.compile(r"^([`~]{3,})(.*)$")
 INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 MD_LINK_RE = re.compile(r"(!?)\[([^\]]*)\]\(([^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)")
+LINK_FILENAME_LABEL_RE = re.compile(
+    r"\[[^\]]+\.(?:swift|py|md|yml|yaml|json|sh|plist)\]\([^)]+\)",
+    re.IGNORECASE,
+)
 URL_RE = re.compile(r"https?://\S+")
 TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$")
 PURE_IMAGE_LINE_RE = re.compile(r"^\s*!\[[^\]]*\]\([^)]+\)\s*$")
@@ -30,87 +37,147 @@ ATX_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")
 TASK_CMD_RE = re.compile(r"(?:^|[\s;&|(`\"'])task\s+([A-Za-z][A-Za-z0-9_:-]*)")
 CLAUSE_SPLIT_RE = re.compile(r"[，。；！？：]")
 SENTENCE_SPLIT_RE = re.compile(r"[。！？]")
+PATH_LOC_SUFFIX_RE = re.compile(r"(?:#L\d+(?:-L?\d+)?|:\d+(?:-\d+)?)$")
+YAML_KEY_RE = re.compile(r"^([A-Za-z0-9_:-]+):\s*(.*)$")
+YAML_COMMENT_RE = re.compile(r"(?:^|\s)#.*$")
 
-KNOWN_REPO_ROOT_PREFIXES = (
-    "App/",
-    "Core/",
-    "Features/",
-    "Muse/",
-    "Packages/",
-    "SelfCheck/",
-    "Shared/",
-    "assets/",
-    "script/",
-    "docs/",
-    ".github/",
-    "Trama.xcodeproj/",
-)
-KNOWN_REPO_ROOT_FILES = frozenset({"Taskfile.yml", "Info.plist"})
-PATH_PLACEHOLDER_CHARS = set("*<>{}+$|,;()[] \t")
+PATH_PLACEHOLDER_CHARS = frozenset("*<>{}+$|,;()[] \t")
 IGNORED_PATH_SEGMENTS = ("/.build/", "/DerivedData/")
 IGNORED_LINK_SCHEMES = ("http://", "https://", "mailto:", "file://", "tel:", "data:", "javascript:")
 SHELL_FENCE_LANGS = frozenset({"bash", "sh", "shell", "zsh", "console"})
 SHARED_OR_PACKAGE_PREFIXES = ("Shared/", "../Shared/", "Packages/", "../Packages/")
 OVERLOADED_SENTENCE_MAX_CHARS = 120
 OVERLOADED_SEMICOLON_LIMIT = 5
-LINK_FILENAME_LABEL_RE = re.compile(r"\[[^\]]+\.(?:swift|py|md|yml|yaml|json|sh|plist)\]\([^)]+\)", re.IGNORECASE)
 
 
-@dataclass(frozen=True)
+class Severity(StrEnum):
+    ERROR = "error"
+    WARN = "warn"
+
+
+@dataclass(frozen=True, slots=True)
 class Rule:
     id: str
     category: str
-    severity: str
+    severity: Severity
     scopes: frozenset[str]
     suggestion: str
     regex: re.Pattern[str]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
+class AllowEntry:
+    path_prefix: str
+    contains: str
+
+    def matches(self, rel_path: str, line: str) -> bool:
+        if self.path_prefix and not rel_path.startswith(self.path_prefix):
+            return False
+        return bool(self.contains) and self.contains in line
+
+
+@dataclass(frozen=True, slots=True)
 class Finding:
     path: str
     lineno: int
     rule_id: str
     category: str
-    severity: str
+    severity: Severity
     matched: str
     line: str
     suggestion: str
 
 
+@dataclass(frozen=True, slots=True)
+class CodeBlock:
+    lang: str
+    lines: tuple[tuple[int, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class MarkdownDoc:
+    rel_path: str
+    file_path: Path
+    prose_lines: tuple[tuple[int, str], ...]
+    code_blocks: tuple[CodeBlock, ...]
+    heading_slugs: frozenset[str]
+
+
+@dataclass(slots=True)
+class RepoContext:
+    scan_root: Path
+    repo_root: Path
+    top_dirs: frozenset[str]
+    top_files: frozenset[str]
+    known_tasks: frozenset[str]
+    rules: tuple[Rule, ...]
+    allowlist: tuple[AllowEntry, ...]
+    slug_cache: dict[Path, frozenset[str]] = field(default_factory=dict)
+
+    def slugs_for(self, target: Path) -> frozenset[str]:
+        resolved = target.resolve()
+        cached = self.slug_cache.get(resolved)
+        if cached is not None:
+            return cached
+        doc = parse_markdown(resolved.name, resolved, resolved.read_text(encoding="utf-8", errors="replace"))
+        self.slug_cache[resolved] = doc.heading_slugs
+        return doc.heading_slugs
+
+    def is_allowlisted(self, rel_path: str, line: str) -> bool:
+        return IGNORE_MARKER in line or any(e.matches(rel_path, line) for e in self.allowlist)
+
+
 def is_shared_or_package(rel_path: str) -> bool:
-    normalized = rel_path.replace("\\", "/")
-    return normalized.startswith(SHARED_OR_PACKAGE_PREFIXES)
+    return rel_path.replace("\\", "/").startswith(SHARED_OR_PACKAGE_PREFIXES)
 
 
 def find_repo_root(root: Path) -> Path:
     resolved = root.resolve()
-    if (resolved / "Muse").is_dir():
-        return resolved
     for candidate in (resolved, *resolved.parents):
         if (candidate / ".git").exists() or (candidate / "Muse").is_dir():
             return candidate
     return resolved
 
 
-def load_corpus(corpus_path: Path) -> tuple[dict, list[Rule]]:
+def discover_repo_entries(roots: Iterable[Path]) -> tuple[frozenset[str], frozenset[str]]:
+    """从工作树动态收集顶层目录名与文件名，避免手写白名单漂移。"""
+    dirs: set[str] = set()
+    files: set[str] = set()
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for entry in root.iterdir():
+            if entry.name == ".git":
+                continue
+            if entry.is_dir():
+                dirs.add(entry.name)
+            else:
+                files.add(entry.name)
+    return frozenset(dirs), frozenset(files)
+
+
+def load_corpus(corpus_path: Path) -> tuple[dict, tuple[Rule, ...], tuple[AllowEntry, ...]]:
     raw = json.loads(corpus_path.read_text(encoding="utf-8"))
-    rules = [
+    rules = tuple(
         Rule(
             id=item["id"],
             category=item["category"],
-            severity=item["severity"],
+            severity=Severity(item["severity"]),
             scopes=frozenset(item["scopes"]),
             suggestion=item.get("suggestion", ""),
             regex=re.compile("|".join(f"(?:{p})" for p in item["patterns"]), re.IGNORECASE),
         )
         for item in raw.get("rules", [])
-    ]
-    return raw, rules
+    )
+    allowlist = tuple(
+        AllowEntry(path_prefix=e.get("path", ""), contains=e.get("contains", ""))
+        for e in raw.get("allowlist", [])
+    )
+    return raw, rules, allowlist
 
 
 def extract_swift_comment_lines(text: str) -> list[tuple[int, str]]:
-    """通过单遍正则词法扫描提取 Swift 注释行，自动跳过字符串字面量内的 `//` 与 `/*`。"""
+    """单遍词法扫描提取 Swift 注释行，跳过字符串字面量内的 `//` 与 `/*`。"""
     by_line: dict[int, list[str]] = defaultdict(list)
     for match in SWIFT_TOKEN_RE.finditer(text):
         kind = match.lastgroup
@@ -120,502 +187,342 @@ def extract_swift_comment_lines(text: str) -> list[tuple[int, str]]:
         token = match.group(0)
         if kind == "line_comment":
             by_line[start_line].append(token.strip())
-        else:
-            inner = token[2:-2]
-            for offset, part in enumerate(inner.splitlines()):
-                stripped = part.strip()
-                if stripped:
-                    by_line[start_line + offset].append(stripped)
+            continue
+        for offset, part in enumerate(token[2:-2].splitlines()):
+            if stripped := part.strip():
+                by_line[start_line + offset].append(stripped)
     return [(lineno, " ".join(parts)) for lineno, parts in sorted(by_line.items())]
 
 
-def parse_markdown(text: str) -> tuple[list[tuple[int, str]], list[tuple[str, list[tuple[int, str]]]]]:
-    """拆分 Markdown 为非代码块文本行与围栏代码块列表。"""
-    prose_lines: list[tuple[int, str]] = []
-    code_blocks: list[tuple[str, list[tuple[int, str]]]] = []
+def github_heading_slug(raw_heading: str) -> str:
+    """按 GitHub 锚点规则生成标题 slug（保留中文与连字符，ASCII 小写，去标点）。"""
+    text = MD_LINK_RE.sub(lambda m: m.group(2), raw_heading)
+    text = INLINE_CODE_RE.sub(lambda m: m.group(2), text)
+    text = re.sub(r"[*_~`]", "", text).strip().lower()
+    text = re.sub(r"[^\w\s-]", "", text)
+    return re.sub(r"\s", "-", text)
+
+
+def parse_markdown(rel_path: str, file_path: Path, text: str) -> MarkdownDoc:
+    """单遍解析 Markdown，同时产出正文行、围栏代码块与标题锚点集合。"""
+    prose: list[tuple[int, str]] = []
+    blocks: list[CodeBlock] = []
+    slug_counts: dict[str, int] = defaultdict(int)
+    slugs: set[str] = set()
+
     fence_char: str | None = None
     fence_len = 0
-    current_lang = ""
-    current_block: list[tuple[int, str]] = []
+    block_lang = ""
+    block_lines: list[tuple[int, str]] = []
 
     for lineno, line in enumerate(text.splitlines(), start=1):
         stripped = line.lstrip()
-        fence_match = FENCE_RE.match(stripped)
-        if fence_match:
-            marker, info = fence_match.group(1), fence_match.group(2).strip()
+        if m := FENCE_RE.match(stripped):
+            marker, info = m.group(1), m.group(2).strip()
             if fence_char is None:
-                fence_char = marker[0]
-                fence_len = len(marker)
-                current_lang = info.split()[0].lower() if info else ""
-                current_block = []
+                fence_char, fence_len = marker[0], len(marker)
+                block_lang = info.split()[0].lower() if info else ""
+                block_lines = []
                 continue
             if marker[0] == fence_char and len(marker) >= fence_len and not info:
-                code_blocks.append((current_lang, current_block))
-                fence_char = None
-                fence_len = 0
-                current_lang = ""
-                current_block = []
+                blocks.append(CodeBlock(lang=block_lang, lines=tuple(block_lines)))
+                fence_char, fence_len, block_lang, block_lines = None, 0, "", []
                 continue
+
         if fence_char is not None:
-            current_block.append((lineno, line))
-        elif stripped:
-            prose_lines.append((lineno, stripped))
+            block_lines.append((lineno, line))
+            continue
+        if not stripped:
+            continue
 
-    if fence_char is not None and current_block:
-        code_blocks.append((current_lang, current_block))
+        prose.append((lineno, stripped))
+        if hm := ATX_HEADING_RE.match(stripped):
+            if base := github_heading_slug(hm.group(2)):
+                idx = slug_counts[base]
+                slug_counts[base] += 1
+                slugs.add(base if idx == 0 else f"{base}-{idx}")
 
-    return prose_lines, code_blocks
+    if fence_char is not None and block_lines:
+        blocks.append(CodeBlock(lang=block_lang, lines=tuple(block_lines)))
 
-
-def extract_markdown_prose_lines(text: str) -> list[tuple[int, str]]:
-    """提取 Markdown 非代码块文本行。"""
-    prose_lines, _ = parse_markdown(text)
-    return prose_lines
+    return MarkdownDoc(
+        rel_path=rel_path,
+        file_path=file_path,
+        prose_lines=tuple(prose),
+        code_blocks=tuple(blocks),
+        heading_slugs=frozenset(slugs),
+    )
 
 
 def strip_prose_noise(text: str, *, is_markdown: bool) -> str:
-    """在执行表述规则前剥离行内代码、链接 URL 与纯 URL。"""
+    """剥离行内代码、链接目标与纯 URL。"""
     cleaned = INLINE_CODE_RE.sub(" ", text)
     if is_markdown:
         cleaned = MD_LINK_RE.sub(lambda m: "" if m.group(1) == "!" else m.group(2), cleaned)
-    cleaned = URL_RE.sub(" ", cleaned)
-    return cleaned
+    return URL_RE.sub(" ", cleaned)
 
 
-def github_heading_slug(raw_heading: str) -> str:
-    """按 GitHub 标题锚点规则生成 slug（保留中文与连字符，ASCII 小写，去除标点）。"""
-    text = MD_LINK_RE.sub(lambda m: m.group(2), raw_heading)
-    text = INLINE_CODE_RE.sub(lambda m: m.group(2), text)
-    text = re.sub(r"[*_~`]", "", text)
-    text = text.strip().lower()
-    text = re.sub(r"[^\w\s-]", "", text)
-    text = re.sub(r"\s", "-", text)
-    return text
-
-
-def extract_heading_slugs(text: str) -> set[str]:
-    """提取 Markdown 文件内全部标题的 GitHub slug（含重复标题 `-1` / `-2` 后缀）。"""
-    prose_lines, _ = parse_markdown(text)
-    counts: dict[str, int] = defaultdict(int)
-    slugs: set[str] = set()
-    for _, line in prose_lines:
-        match = ATX_HEADING_RE.match(line)
-        if not match:
-            continue
-        base = github_heading_slug(match.group(2))
-        if not base:
-            continue
-        idx = counts[base]
-        counts[base] += 1
-        slug = base if idx == 0 else f"{base}-{idx}"
-        slugs.add(slug)
-    return slugs
-
-
-def parse_taskfile_names(taskfile_path: Path, _seen: set[Path] | None = None) -> set[str]:
-    """从 Taskfile.yml 提取已定义任务名（含 includes 引入的命名空间任务）。"""
+def parse_taskfile_names(taskfile_path: Path, _seen: set[Path] | None = None) -> frozenset[str]:
+    """提取 Taskfile.yml 任务名（动态识别缩进、忽略行尾注释、展开 includes 命名空间）。"""
     resolved = taskfile_path.resolve()
-    if not resolved.exists():
-        return set()
     seen = set() if _seen is None else _seen
-    if resolved in seen:
-        return set()
+    if not resolved.exists() or resolved in seen:
+        return frozenset()
     seen.add(resolved)
 
     tasks: set[str] = set()
     includes: dict[str, Path] = {}
     section: str | None = None
+    item_indent: int | None = None
     include_alias: str | None = None
 
     for raw_line in resolved.read_text(encoding="utf-8", errors="replace").splitlines():
-        if not raw_line.strip() or raw_line.lstrip().startswith("#"):
+        line = YAML_COMMENT_RE.sub("", raw_line).rstrip()
+        if not line.strip():
             continue
-        indent = len(raw_line) - len(raw_line.lstrip(" "))
-        stripped = raw_line.strip()
+        indent = len(line) - len(line.lstrip(" "))
+        stripped = line.strip()
 
         if indent == 0:
+            section = stripped[:-1] if stripped in {"tasks:", "includes:"} else None
+            item_indent = None
             include_alias = None
-            if stripped == "tasks:":
-                section = "tasks"
-            elif stripped == "includes:":
-                section = "includes"
-            else:
-                section = None
             continue
 
-        if section == "tasks" and indent == 2:
-            m = re.match(r"^([A-Za-z0-9_:-]+):\s*$", stripped)
-            if m:
+        if section is None:
+            continue
+        if item_indent is None:
+            item_indent = indent
+
+        if section == "tasks" and indent == item_indent:
+            if m := YAML_KEY_RE.match(stripped):
                 tasks.add(m.group(1))
         elif section == "includes":
-            if indent == 2:
-                m = re.match(r"^([A-Za-z0-9_:-]+):\s*(.*)$", stripped)
-                if m:
-                    include_alias = m.group(1)
-                    if m.group(2):
-                        includes[include_alias] = (resolved.parent / m.group(2).strip("'\"")).resolve()
-            elif indent == 4 and include_alias:
-                m = re.match(r"^taskfile:\s*(.+)$", stripped)
-                if m:
-                    includes[include_alias] = (resolved.parent / m.group(1).strip("'\"")).resolve()
+            if indent == item_indent and (m := YAML_KEY_RE.match(stripped)):
+                include_alias = m.group(1)
+                if val := m.group(2).strip().strip("'\""):
+                    includes[include_alias] = (resolved.parent / val).resolve()
+            elif indent > item_indent and include_alias and (m := YAML_KEY_RE.match(stripped)):
+                if m.group(1) == "taskfile" and (val := m.group(2).strip().strip("'\"")):
+                    includes[include_alias] = (resolved.parent / val).resolve()
 
     for alias, inc_path in includes.items():
-        if inc_path.is_dir():
-            inc_path = inc_path / "Taskfile.yml"
-        for sub_task in parse_taskfile_names(inc_path, seen):
-            tasks.add(f"{alias}:{sub_task}")
+        target = inc_path / "Taskfile.yml" if inc_path.is_dir() else inc_path
+        tasks.update(f"{alias}:{name}" for name in parse_taskfile_names(target, seen))
 
-    return tasks
+    return frozenset(tasks)
 
 
 def _is_within(path: Path, parent: Path) -> bool:
-    try:
-        path.resolve().relative_to(parent.resolve())
-        return True
-    except ValueError:
-        return False
+    return path.resolve().is_relative_to(parent.resolve())
 
 
-def _looks_like_repo_path(span: str) -> bool:
-    if not span or ".." in span and span.startswith("../Frthink-Desktop/"):
-        return False
-    if any(ch in span for ch in PATH_PLACEHOLDER_CHARS):
-        return False
-    if any(seg in span for seg in IGNORED_PATH_SEGMENTS) or span.endswith(("/.build", "/DerivedData")):
+def _is_candidate_repo_path(span: str, ctx: RepoContext) -> bool:
+    if not span or any(ch in span for ch in PATH_PLACEHOLDER_CHARS):
         return False
     if "..." in span or "…" in span:
         return False
-    candidate = span
-    if candidate.startswith("../"):
-        candidate = candidate[3:]
-    if candidate in KNOWN_REPO_ROOT_FILES:
-        return True
-    return candidate.startswith(KNOWN_REPO_ROOT_PREFIXES)
+    if any(seg in span for seg in IGNORED_PATH_SEGMENTS) or span.endswith(("/.build", "/DerivedData")):
+        return False
+    head = span.removeprefix("../")
+    first, sep, _ = head.partition("/")
+    if not sep:
+        return head in ctx.top_files
+    return first in ctx.top_dirs
 
 
-def _strip_path_location_suffix(path_str: str) -> str:
-    stripped = re.sub(r"#L\d+(?:-L?\d+)?$", "", path_str)
-    stripped = re.sub(r":\d+(?:-\d+)?$", "", stripped)
-    return stripped
-
-
-def check_markdown_doc_drift(
-    rel_path: str,
-    file_path: Path,
-    text: str,
-    *,
-    scan_root: Path,
-    repo_root: Path,
-    known_tasks: set[str],
-    allowlist: list[dict],
-    slug_cache: dict[Path, set[str]],
-) -> list[Finding]:
-    """检查单个 Markdown 文件的断链、无效锚点、死路径引用与未知 task 命令。"""
-    findings: list[Finding] = []
-    prose_lines, code_blocks = parse_markdown(text)
-
-    def get_slugs(target: Path) -> set[str]:
-        resolved = target.resolve()
-        if resolved not in slug_cache:
-            content = resolved.read_text(encoding="utf-8", errors="replace")
-            slug_cache[resolved] = extract_heading_slugs(content)
-        return slug_cache[resolved]
-
-    for lineno, line in prose_lines:
-        if is_allowlisted(rel_path, line, allowlist):
+def check_links(doc: MarkdownDoc, ctx: RepoContext) -> Iterator[Finding]:
+    """检查 Markdown 相对文件链接与标题锚点。"""
+    for lineno, line in doc.prose_lines:
+        if ctx.is_allowlisted(doc.rel_path, line):
             continue
-
-        # 1) 断链与无效标题锚点（跳过行内代码内的示例链接）
-        line_no_code = INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), line)
-        for match in MD_LINK_RE.finditer(line_no_code):
-            is_image = match.group(1) == "!"
+        masked = INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), line)
+        for match in MD_LINK_RE.finditer(masked):
             raw_target = match.group(3).strip("<>")
-            lower_target = raw_target.lower()
-            if lower_target.startswith(IGNORED_LINK_SCHEMES):
-                continue
-            if any(ch in raw_target for ch in "<>{}"):
+            if raw_target.lower().startswith(IGNORED_LINK_SCHEMES) or any(c in raw_target for c in "<>{}"):
                 continue
 
-            if "#" in raw_target:
-                path_part, anchor_part = raw_target.split("#", 1)
-                has_anchor = True
-            else:
-                path_part, anchor_part = raw_target, ""
-                has_anchor = False
-
+            path_part, sep, anchor_part = raw_target.partition("#")
             path_part = urllib.parse.unquote(path_part)
             anchor_part = urllib.parse.unquote(anchor_part)
 
-            if not path_part:
-                target_path = file_path.resolve()
-            else:
-                target_path = (file_path.parent / path_part).resolve()
-                if not _is_within(target_path, repo_root):
-                    continue
-                if not target_path.exists():
-                    if is_image and lower_target.startswith(("http://", "https://")):
-                        continue
-                    findings.append(
-                        Finding(
-                            path=rel_path,
-                            lineno=lineno,
-                            rule_id="doc.broken_link",
-                            category="文档链接失效",
-                            severity="error",
-                            matched=raw_target,
-                            line=line,
-                            suggestion="确认目标文件或目录存在，或修正相对路径",
-                        )
-                    )
-                    continue
-
-            if has_anchor and anchor_part and target_path.is_file() and target_path.suffix.lower() == ".md":
-                slugs = get_slugs(target_path)
-                if anchor_part.lower() not in slugs:
-                    findings.append(
-                        Finding(
-                            path=rel_path,
-                            lineno=lineno,
-                            rule_id="doc.broken_anchor",
-                            category="文档锚点失效",
-                            severity="error",
-                            matched=f"#{anchor_part}",
-                            line=line,
-                            suggestion="确认目标文档存在对应标题且锚点 slug 匹配 GitHub 规则",
-                        )
-                    )
-
-        # 2) 行内代码中的死仓库路径引用 & task 命令
-        for code_match in INLINE_CODE_RE.finditer(line):
-            span = code_match.group(2).strip()
-            if _looks_like_repo_path(span):
-                clean_span = _strip_path_location_suffix(span)
-                candidates = [(scan_root / clean_span).resolve()]
-                if scan_root.resolve() != repo_root.resolve():
-                    candidates.append((repo_root / clean_span).resolve())
-                if any(not _is_within(c, repo_root) for c in candidates if clean_span.startswith("../")):
-                    # 如果显式写出 ../ 且全部跳出仓库根（如 ../Frthink-Desktop/...），跳过
-                    if all(not _is_within(c, repo_root) for c in candidates):
-                        continue
-                valid_candidates = [c for c in candidates if _is_within(c, repo_root)]
-                if valid_candidates and not any(c.exists() for c in valid_candidates):
-                    findings.append(
-                        Finding(
-                            path=rel_path,
-                            lineno=lineno,
-                            rule_id="doc.dead_path",
-                            category="仓库路径失效",
-                            severity="error",
-                            matched=span,
-                            line=line,
-                            suggestion="确认引用的文件或目录未被删除、重命名或移动",
-                        )
-                    )
-
-            if known_tasks:
-                for tm in TASK_CMD_RE.finditer(span):
-                    task_name = tm.group(1)
-                    if task_name not in known_tasks:
-                        findings.append(
-                            Finding(
-                                path=rel_path,
-                                lineno=lineno,
-                                rule_id="doc.unknown_task",
-                                category="未知 task 命令",
-                                severity="error",
-                                matched=f"task {task_name}",
-                                line=line,
-                                suggestion="确认 Taskfile.yml 中存在该任务，或同步更新文档命令",
-                            )
-                        )
-
-    # 3) fenced bash/sh 代码块中的 task 命令
-    if known_tasks:
-        for lang, block_lines in code_blocks:
-            if lang not in SHELL_FENCE_LANGS:
+            target_path = (doc.file_path.parent / path_part).resolve() if path_part else doc.file_path.resolve()
+            if not _is_within(target_path, ctx.repo_root):
                 continue
-            for lineno, line in block_lines:
-                if line.lstrip().startswith("#") or is_allowlisted(rel_path, line, allowlist):
-                    continue
-                for tm in TASK_CMD_RE.finditer(line):
-                    task_name = tm.group(1)
-                    if task_name not in known_tasks:
-                        findings.append(
-                            Finding(
-                                path=rel_path,
-                                lineno=lineno,
-                                rule_id="doc.unknown_task",
-                                category="未知 task 命令",
-                                severity="error",
-                                matched=f"task {task_name}",
-                                line=line.strip(),
-                                suggestion="确认 Taskfile.yml 中存在该任务，或同步更新文档命令",
-                            )
-                        )
 
-    return findings
+            if not target_path.exists():
+                yield Finding(
+                    doc.rel_path, lineno, "doc.broken_link", "文档链接失效", Severity.ERROR,
+                    raw_target, line, "确认目标文件或目录存在，或修正相对路径",
+                )
+                continue
 
-
-def check_markdown_structure(
-    rel_path: str,
-    lines: list[tuple[int, str]],
-    allowlist: list[dict],
-) -> list[Finding]:
-    """检查 Markdown 结构化表述坏味道（三重及以上“的”字链、过长无停顿句子）。"""
-    findings: list[Finding] = []
-    for lineno, raw_line in lines:
-        if is_allowlisted(rel_path, raw_line, allowlist):
-            continue
-        if TABLE_SEP_RE.match(raw_line) or PURE_IMAGE_LINE_RE.match(raw_line):
-            continue
-
-        cleaned = strip_prose_noise(raw_line, is_markdown=True)
-        is_table_row = raw_line.startswith("|")
-
-        # 单个分句内出现 3 个及以上“的”
-        for clause in CLAUSE_SPLIT_RE.split(cleaned):
-            if clause.count("的") >= 3:
-                findings.append(
-                    Finding(
-                        path=rel_path,
-                        lineno=lineno,
-                        rule_id="prose.long_de_chain",
-                        category="修饰链过长",
-                        severity="warn",
-                        matched=clause.strip()[:40],
-                        line=raw_line,
-                        suggestion="拆分嵌套定语或改为动宾短句，减少单分句内连续“的”字",
+            if sep and anchor_part and target_path.is_file() and target_path.suffix.lower() == ".md":
+                if anchor_part.lower() not in ctx.slugs_for(target_path):
+                    yield Finding(
+                        doc.rel_path, lineno, "doc.broken_anchor", "文档锚点失效", Severity.ERROR,
+                        f"#{anchor_part}", line, "确认目标文档存在对应标题且锚点与 GitHub 规则一致",
                     )
-                )
-                break
 
-        if is_table_row:
+
+def check_dead_paths(doc: MarkdownDoc, ctx: RepoContext) -> Iterator[Finding]:
+    """检查行内代码引用的仓库文件或目录路径是否仍然存在。"""
+    search_roots = (ctx.scan_root,) if ctx.scan_root == ctx.repo_root else (ctx.scan_root, ctx.repo_root)
+    for lineno, line in doc.prose_lines:
+        if ctx.is_allowlisted(doc.rel_path, line):
             continue
-
-        # 单条 bullet/行包含 >= 5 个中文分号
-        if cleaned.count("；") >= OVERLOADED_SEMICOLON_LIMIT:
-            findings.append(
-                Finding(
-                    path=rel_path,
-                    lineno=lineno,
-                    rule_id="prose.overloaded_sentence",
-                    category="长句过载",
-                    severity="warn",
-                    matched=f"分号 {cleaned.count('；')} 个",
-                    line=raw_line,
-                    suggestion="拆分为多条短句或列表项，避免在单行塞入过多并列信息",
+        for match in INLINE_CODE_RE.finditer(line):
+            span = match.group(2).strip()
+            if not _is_candidate_repo_path(span, ctx):
+                continue
+            clean = PATH_LOC_SUFFIX_RE.sub("", span)
+            in_repo = [(root / clean).resolve() for root in search_roots if _is_within(root / clean, ctx.repo_root)]
+            if in_repo and not any(p.exists() for p in in_repo):
+                yield Finding(
+                    doc.rel_path, lineno, "doc.dead_path", "仓库路径失效", Severity.ERROR,
+                    span, line, "确认引用路径未被删除、重命名或迁移",
                 )
+
+
+def _iter_task_refs(doc: MarkdownDoc, ctx: RepoContext) -> Iterator[tuple[int, str, str]]:
+    for lineno, line in doc.prose_lines:
+        if ctx.is_allowlisted(doc.rel_path, line):
+            continue
+        for code_match in INLINE_CODE_RE.finditer(line):
+            for tm in TASK_CMD_RE.finditer(code_match.group(2)):
+                yield lineno, tm.group(1), line
+
+    for block in doc.code_blocks:
+        if block.lang not in SHELL_FENCE_LANGS:
+            continue
+        for lineno, line in block.lines:
+            if line.lstrip().startswith("#") or ctx.is_allowlisted(doc.rel_path, line):
+                continue
+            for tm in TASK_CMD_RE.finditer(line):
+                yield lineno, tm.group(1), line.strip()
+
+
+def check_task_refs(doc: MarkdownDoc, ctx: RepoContext) -> Iterator[Finding]:
+    """统一校验行内代码与 Shell 代码块中的 `task <name>` 命令。"""
+    if not ctx.known_tasks:
+        return
+    for lineno, task_name, line in _iter_task_refs(doc, ctx):
+        if task_name not in ctx.known_tasks:
+            yield Finding(
+                doc.rel_path, lineno, "doc.unknown_task", "未知 task 命令", Severity.ERROR,
+                f"task {task_name}", line, "确认 Taskfile.yml 中存在该任务，或同步更新文档命令",
             )
+
+
+def iter_cleaned_prose(
+    rel_path: str,
+    lines: Iterable[tuple[int, str]],
+    ctx: RepoContext,
+    *,
+    is_markdown: bool,
+) -> Iterator[tuple[int, str, str]]:
+    """统一执行 allowlist 过滤、表格/图片跳过与行内代码/URL 剥离。"""
+    for lineno, raw in lines:
+        if ctx.is_allowlisted(rel_path, raw):
             continue
-
-        # 单句剥离代码、文件引用链接与链接 URL 后长度 > 120 字符
-        prose_for_len = strip_prose_noise(LINK_FILENAME_LABEL_RE.sub("", raw_line), is_markdown=True)
-        for sentence in SENTENCE_SPLIT_RE.split(prose_for_len):
-            compact = re.sub(r"[*_~`]+|\s+", "", sentence)
-            if len(compact) > OVERLOADED_SENTENCE_MAX_CHARS:
-                findings.append(
-                    Finding(
-                        path=rel_path,
-                        lineno=lineno,
-                        rule_id="prose.overloaded_sentence",
-                        category="长句过载",
-                        severity="warn",
-                        matched=f"句长 {len(compact)} 字",
-                        line=raw_line,
-                        suggestion="用句号或分点拆短，确保每句只表达一个核心事实",
-                    )
-                )
-                break
-
-    return findings
-
-
-def is_allowlisted(rel_path: str, line: str, allowlist: list[dict]) -> bool:
-    if IGNORE_MARKER in line:
-        return True
-    for entry in allowlist:
-        path_prefix = entry.get("path", "")
-        contains = entry.get("contains", "")
-        if path_prefix and not rel_path.startswith(path_prefix):
+        if is_markdown and (TABLE_SEP_RE.match(raw) or PURE_IMAGE_LINE_RE.match(raw)):
             continue
-        if contains and contains in line:
-            return True
-    return False
+        yield lineno, raw, strip_prose_noise(raw, is_markdown=is_markdown)
 
 
-def scan_lines(
+def check_corpus_rules(
     rel_path: str,
     scope: str,
-    lines: list[tuple[int, str]],
-    rules: list[Rule],
-    allowlist: list[dict],
-) -> list[Finding]:
-    findings: list[Finding] = []
-    active_rules = [r for r in rules if scope in r.scopes]
-    is_markdown = scope == "markdown"
-    for lineno, raw_text in lines:
-        if is_allowlisted(rel_path, raw_text, allowlist):
-            continue
-        if is_markdown and (TABLE_SEP_RE.match(raw_text) or PURE_IMAGE_LINE_RE.match(raw_text)):
-            continue
-        text = strip_prose_noise(raw_text, is_markdown=is_markdown)
+    cleaned_lines: Iterable[tuple[int, str, str]],
+    rules: tuple[Rule, ...],
+) -> Iterator[Finding]:
+    active = tuple(r for r in rules if scope in r.scopes)
+    for lineno, raw, cleaned in cleaned_lines:
         matched_spans: list[tuple[int, int]] = []
-        for rule in active_rules:
-            for match in rule.regex.finditer(text):
+        for rule in active:
+            for match in rule.regex.finditer(cleaned):
                 span = match.span()
                 if any(s <= span[0] and span[1] <= e for s, e in matched_spans):
                     continue
                 matched_spans.append(span)
-                findings.append(
-                    Finding(
-                        path=rel_path,
-                        lineno=lineno,
-                        rule_id=rule.id,
-                        category=rule.category,
-                        severity=rule.severity,
-                        matched=match.group(0),
-                        line=raw_text,
-                        suggestion=rule.suggestion,
-                    )
+                yield Finding(
+                    rel_path, lineno, rule.id, rule.category, rule.severity,
+                    match.group(0), raw, rule.suggestion,
                 )
                 break
-    return findings
+
+
+def check_markdown_structure(
+    rel_path: str,
+    cleaned_lines: Iterable[tuple[int, str, str]],
+) -> Iterator[Finding]:
+    """检查单分句三重“的”字嵌套与过长无停顿句子。"""
+    for lineno, raw, cleaned in cleaned_lines:
+        if bad_clause := next((c for c in CLAUSE_SPLIT_RE.split(cleaned) if c.count("的") >= 3), None):
+            yield Finding(
+                rel_path, lineno, "prose.long_de_chain", "修饰链过长", Severity.WARN,
+                bad_clause.strip()[:40], raw, "拆分嵌套定语或改为动宾短句，减少单分句内连续“的”字",
+            )
+
+        if raw.startswith("|"):
+            continue
+
+        if (semi := cleaned.count("；")) >= OVERLOADED_SEMICOLON_LIMIT:
+            yield Finding(
+                rel_path, lineno, "prose.overloaded_sentence", "长句过载", Severity.WARN,
+                f"分号 {semi} 个", raw, "拆分为多条短句或列表项，减少单行并列密度",
+            )
+            continue
+
+        prose_for_len = strip_prose_noise(LINK_FILENAME_LABEL_RE.sub("", raw), is_markdown=True)
+        for sentence in SENTENCE_SPLIT_RE.split(prose_for_len):
+            compact = re.sub(r"[*_~`]+|\s+", "", sentence)
+            if len(compact) > OVERLOADED_SENTENCE_MAX_CHARS:
+                yield Finding(
+                    rel_path, lineno, "prose.overloaded_sentence", "长句过载", Severity.WARN,
+                    f"句长 {len(compact)} 字", raw, "用句号或分点拆短，使每句聚焦单一事实",
+                )
+                break
+
+
+def check_markdown_file(doc: MarkdownDoc, ctx: RepoContext) -> Iterator[Finding]:
+    ctx.slug_cache[doc.file_path.resolve()] = doc.heading_slugs
+    cleaned = tuple(iter_cleaned_prose(doc.rel_path, doc.prose_lines, ctx, is_markdown=True))
+    yield from itertools.chain(
+        check_links(doc, ctx),
+        check_dead_paths(doc, ctx),
+        check_task_refs(doc, ctx),
+        check_corpus_rules(doc.rel_path, "markdown", cleaned, ctx.rules),
+        check_markdown_structure(doc.rel_path, cleaned),
+    )
 
 
 def run_selftest() -> int:
-    corpus_path = Path(__file__).with_name("prose_corpus.json")
-    _, rules = load_corpus(corpus_path)
-
+    _, rules, _ = load_corpus(Path(__file__).with_name("prose_corpus.json"))
     with tempfile.TemporaryDirectory() as tmp:
         repo = Path(tmp)
-        (repo / ".git").mkdir()
-        (repo / "Muse").mkdir()
-        (repo / "Shared" / "Core").mkdir(parents=True)
-        (repo / "docs").mkdir()
-        (repo / "script").mkdir()
-
-        (repo / "Shared" / "Core" / "Live.swift").write_text("// ok\n", encoding="utf-8")
-        (repo / "script" / "real.py").write_text("# ok\n", encoding="utf-8")
+        for sub in (".git", "Muse", "Shared/Core", "docs", "script"):
+            (repo / sub).mkdir(parents=True)
+        (repo / "Shared/Core/Live.swift").write_text("// ok\n", encoding="utf-8")
+        (repo / "script/real.py").write_text("# ok\n", encoding="utf-8")
         (repo / "Taskfile.yml").write_text(
-            "version: '3'\n\ntasks:\n  lint:\n    desc: lint\n  check:all:\n    desc: all\n",
+            "version: '3'\ntasks:\n    lint: # inline comment\n        desc: lint\n    check:all:\n        desc: all\n",
             encoding="utf-8",
         )
-        (repo / "Muse" / "Taskfile.yml").write_text(
-            "version: '3'\n\nincludes:\n  root:\n    taskfile: ../Taskfile.yml\n    dir: ..\n\ntasks:\n  default:\n    desc: d\n",
+        (repo / "Muse/Taskfile.yml").write_text(
+            "version: '3'\nincludes:\n  root:\n    taskfile: ../Taskfile.yml\ntasks:\n  default:\n    desc: d\n",
             encoding="utf-8",
         )
-        guide = repo / "docs" / "guide.md"
-        guide.write_text("# 第一节 架构概览\n\n内容。\n\n## Alpha Beta\n", encoding="utf-8")
+        (repo / "docs/guide.md").write_text("# 第一节 架构概览\n\n## Alpha Beta\n", encoding="utf-8")
 
-        doc = repo / "README.md"
         doc_text = "\n".join(
             [
                 "有效链接：[ok](docs/guide.md#第一节-架构概览) [ab](docs/guide.md#alpha-beta)",
                 "断链：[bad](docs/missing.md)",
                 "坏锚点：[bad-anchor](docs/guide.md#不存在的标题)",
-                "外部归档：[ext](../Frthink-Desktop/archive.md)",
+                "外部归档：[ext](../OtherRepo/archive.md)",
                 "有效路径：`Shared/Core/Live.swift`、`script/real.py`",
-                "通配忽略：`Shared/Core/*.swift` `docs/<name>.md` `../Frthink-Desktop/foo.md` `Packages/TramaCore/.build/`",
+                "通配忽略：`Shared/Core/*.swift` `docs/<name>.md` `../OtherRepo/foo.md` `Packages/TramaCore/.build/`",
                 "死路径：`Shared/Core/Ghost.swift`",
                 "行内代码不误报：`进行优化`、`无缝衔接`、`优雅地`",
                 "空洞动宾：我们对模块进行全面优化。",
@@ -627,148 +534,104 @@ def run_selftest() -> int:
                 "```",
             ]
         )
-        doc.write_text(doc_text, encoding="utf-8")
+        doc_path = repo / "README.md"
+        doc_path.write_text(doc_text, encoding="utf-8")
 
-        known_tasks = parse_taskfile_names(repo / "Taskfile.yml")
-        assert known_tasks == {"lint", "check:all"}, f"unexpected tasks: {known_tasks}"
-        muse_tasks = parse_taskfile_names(repo / "Muse" / "Taskfile.yml")
-        assert "default" in muse_tasks and "root:lint" in muse_tasks, f"unexpected muse tasks: {muse_tasks}"
+        root_tasks = parse_taskfile_names(repo / "Taskfile.yml")
+        assert root_tasks == {"lint", "check:all"}, root_tasks
+        muse_tasks = parse_taskfile_names(repo / "Muse/Taskfile.yml")
+        assert {"default", "root:lint", "root:check:all"} <= muse_tasks, muse_tasks
 
-        drift = check_markdown_doc_drift(
-            "README.md",
-            doc,
-            doc_text,
-            scan_root=repo,
-            repo_root=repo,
-            known_tasks=known_tasks,
-            allowlist=[],
-            slug_cache={},
-        )
-        drift_pairs = {(f.rule_id, f.matched) for f in drift}
-        expected_drift = {
+        top_dirs, top_files = discover_repo_entries((repo,))
+        ctx = RepoContext(repo, repo, top_dirs, top_files, root_tasks, rules, ())
+        doc = parse_markdown("README.md", doc_path, doc_text)
+        all_hits = list(check_markdown_file(doc, ctx))
+
+        drift = {(f.rule_id, f.matched) for f in all_hits if f.rule_id.startswith("doc.")}
+        assert drift == {
             ("doc.broken_link", "docs/missing.md"),
             ("doc.broken_anchor", "#不存在的标题"),
             ("doc.dead_path", "Shared/Core/Ghost.swift"),
             ("doc.unknown_task", "task nonexistent"),
             ("doc.unknown_task", "task bogus:cmd"),
-        }
-        assert drift_pairs == expected_drift, f"doc-drift mismatch: got {drift_pairs}, expected {expected_drift}"
-
-        prose_lines = extract_markdown_prose_lines(doc_text)
-        rule_hits = scan_lines("README.md", "markdown", prose_lines, rules, [])
-        # 行内代码中的 `进行优化` / `无缝衔接` / `优雅地` 不得命中
-        assert not any(f.lineno == 8 for f in rule_hits), f"inline code leaked into prose check: {rule_hits}"
-        assert any(
-            f.rule_id == "prose.empty_verb_abstract_noun" and f.lineno == 9 for f in rule_hits
-        ), f"empty verb rule missed line 9: {rule_hits}"
-
-        struct_hits = check_markdown_structure("README.md", prose_lines, [])
-        assert any(
-            f.rule_id == "prose.long_de_chain" and f.lineno == 10 for f in struct_hits
-        ), f"long_de_chain missed line 10: {struct_hits}"
-
-        # --exclude-shared 过滤验证
-        assert is_shared_or_package("Shared/Core/Live.swift")
-        assert is_shared_or_package("../Shared/Core/Live.swift")
-        assert is_shared_or_package("Packages/TramaCore/Sources/A.swift")
-        assert is_shared_or_package("../Packages/TramaCore/Sources/A.swift")
-        assert not is_shared_or_package("Core/Local.swift")
-        assert not is_shared_or_package("docs/guide.md")
+        }, drift
+        assert not any(f.lineno == 8 for f in all_hits), all_hits
+        assert any(f.rule_id == "prose.empty_verb_abstract_noun" and f.lineno == 9 for f in all_hits)
+        assert any(f.rule_id == "prose.long_de_chain" and f.lineno == 10 for f in all_hits)
+        assert is_shared_or_package("../Shared/A.swift") and not is_shared_or_package("Core/A.swift")
 
     print("prose_check selftest passed")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Trama & Muse prose and doc-drift checker")
+    parser = argparse.ArgumentParser(description="Trama & Muse 表述与文档漂移检查")
     parser.add_argument("root", nargs="?", default=".")
-    parser.add_argument("--strict", action="store_true", help="Treat warnings as errors")
-    parser.add_argument(
-        "--exclude-shared",
-        action="store_true",
-        help="Skip files under Shared/ and Packages/ when scanning Muse alongside Trama",
-    )
-    parser.add_argument("--selftest", action="store_true", help="Run built-in rule selftests")
+    parser.add_argument("--strict", action="store_true", help="将提示视为错误")
+    parser.add_argument("--exclude-shared", action="store_true", help="跳过 Shared/ 与 Packages/")
+    parser.add_argument("--selftest", action="store_true", help="运行内置规则自检")
     args = parser.parse_args(argv)
 
     if args.selftest:
         return run_selftest()
 
     root = Path(args.root).resolve()
+    corpus_path = Path(__file__).with_name("prose_corpus.json")
     if not root.exists():
         print(f"找不到目录：{root}")
         return 1
-
-    corpus_path = Path(__file__).with_name("prose_corpus.json")
     if not corpus_path.exists():
         print(f"找不到语料库：{corpus_path}")
         return 1
 
-    corpus, rules = load_corpus(corpus_path)
+    corpus, rules, allowlist = load_corpus(corpus_path)
     exclude_dirs = set(corpus.get("exclude_dirs", []))
     md_exclude_prefixes = tuple(corpus.get("markdown_exclude_paths", []))
-    allowlist = corpus.get("allowlist", [])
     repo_root = find_repo_root(root)
-    known_tasks = parse_taskfile_names(root / "Taskfile.yml")
-    slug_cache: dict[Path, set[str]] = {}
+    top_dirs, top_files = discover_repo_entries((root, repo_root))
+    ctx = RepoContext(
+        scan_root=root,
+        repo_root=repo_root,
+        top_dirs=top_dirs,
+        top_files=top_files,
+        known_tasks=parse_taskfile_names(root / "Taskfile.yml"),
+        rules=rules,
+        allowlist=allowlist,
+    )
 
-    all_files = iter_project_files(root, suffixes={".swift", ".md"}, skip_dirs=exclude_dirs)
+    files = iter_project_files(root, suffixes={".swift", ".md"}, skip_dirs=exclude_dirs)
     if args.exclude_shared:
-        all_files = [(rel, p) for rel, p in all_files if not is_shared_or_package(rel)]
+        files = [(rel, p) for rel, p in files if not is_shared_or_package(rel)]
 
-    swift_files = [(rel, p) for rel, p in all_files if p.suffix == ".swift"]
+    swift_files = [(rel, p) for rel, p in files if p.suffix == ".swift"]
     md_files = [
         (rel, p)
-        for rel, p in all_files
-        if p.suffix.lower() == ".md"
-        and not any(rel.startswith(prefix) for prefix in md_exclude_prefixes)
+        for rel, p in files
+        if p.suffix.lower() == ".md" and not rel.startswith(md_exclude_prefixes)
     ]
 
     findings: list[Finding] = []
     for rel, path in swift_files:
-        lines = extract_swift_comment_lines(path.read_text(encoding="utf-8", errors="replace"))
-        findings.extend(scan_lines(rel, "swift_comment", lines, rules, allowlist))
+        raw_lines = extract_swift_comment_lines(path.read_text(encoding="utf-8", errors="replace"))
+        cleaned = iter_cleaned_prose(rel, raw_lines, ctx, is_markdown=False)
+        findings.extend(check_corpus_rules(rel, "swift_comment", cleaned, ctx.rules))
     for rel, path in md_files:
-        text = path.read_text(encoding="utf-8", errors="replace")
-        lines = extract_markdown_prose_lines(text)
-        findings.extend(
-            check_markdown_doc_drift(
-                rel,
-                path,
-                text,
-                scan_root=root,
-                repo_root=repo_root,
-                known_tasks=known_tasks,
-                allowlist=allowlist,
-                slug_cache=slug_cache,
-            )
-        )
-        findings.extend(scan_lines(rel, "markdown", lines, rules, allowlist))
-        findings.extend(check_markdown_structure(rel, lines, allowlist))
+        doc = parse_markdown(rel, path, path.read_text(encoding="utf-8", errors="replace"))
+        findings.extend(check_markdown_file(doc, ctx))
 
-    errors = [f for f in findings if f.severity == "error"]
-    warns = [f for f in findings if f.severity == "warn"]
+    errors = sorted((f for f in findings if f.severity is Severity.ERROR), key=lambda x: (x.path, x.lineno))
+    warns = sorted((f for f in findings if f.severity is Severity.WARN), key=lambda x: (x.path, x.lineno))
 
-    print(
-        f"表述规范检查：{root.name}（{len(swift_files)} 个 Swift 文件，{len(md_files)} 个 Markdown 文件，"
-        f"{len(rules)} 组规则）"
-    )
-    if errors:
-        print(f"\n[错误] {len(errors)} 处")
-        for f in sorted(errors, key=lambda x: (x.path, x.lineno)):
-            print(f"  {f.path}:{f.lineno}  [{f.rule_id}] 命中「{f.matched}」")
-            print(f"    原文：{f.line}")
-            if f.suggestion:
-                print(f"    建议：{f.suggestion}")
-    else:
-        print("\n[错误] 0 处")
-
+    print(f"表述规范检查：{root.name}（{len(swift_files)} 个 Swift 文件，{len(md_files)} 个 Markdown 文件，{len(rules)} 组规则）")
+    print(f"\n[错误] {len(errors)} 处")
+    for f in errors:
+        print(f"  {f.path}:{f.lineno}  [{f.rule_id}] 命中「{f.matched}」\n    原文：{f.line}")
+        if f.suggestion:
+            print(f"    建议：{f.suggestion}")
     if warns:
         print(f"\n[提示] {len(warns)} 处")
-        for f in sorted(warns, key=lambda x: (x.path, x.lineno)):
-            print(f"  {f.path}:{f.lineno}  [{f.rule_id}] 命中「{f.matched}」")
-            print(f"    原文：{f.line}")
-
+        for f in warns:
+            print(f"  {f.path}:{f.lineno}  [{f.rule_id}] 命中「{f.matched}」\n    原文：{f.line}")
     print(f"\n错误 {len(errors)} 处，提示 {len(warns)} 处。")
     return 1 if (errors or (args.strict and warns)) else 0
 
