@@ -476,7 +476,7 @@ private struct EntityPageRowView: View {
                 .lineLimit(1)
             if page.isLocked {
                 Image(systemName: "lock.fill")
-                    .font(.caption2)
+                    .font(.caption)
                     .foregroundStyle(.tertiary)
                     .accessibilityLabel("已锁定基础设定")
             }

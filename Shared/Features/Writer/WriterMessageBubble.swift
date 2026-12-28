@@ -457,7 +457,7 @@ private struct ReasoningDisclosure<Content: View>: View {
             Button(action: onToggle) {
                 HStack(spacing: Theme.Spacing.xs) {
                     Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.caption2.weight(.semibold))
+                        .font(.caption.weight(.semibold))
                         .contentTransition(.symbolEffect(.replace))
                     Text(expanded ? "收起思考过程" : "思考过程")
                         .font(Font.caption.weight(.semibold))

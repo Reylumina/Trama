@@ -29,7 +29,7 @@ tasks:
       - uv run python script/swift_check.py .
       - uv run python script/swift_check.py Muse --exclude-shared
       - uv run python script/design_check.py .
-      - uv run python script/design_check.py Muse
+      - uv run python script/design_check.py Muse --exclude-shared
       - uv run python script/prose_check.py --strict .
       - uv run python script/prose_check.py --strict Muse --exclude-shared
       - task: _swift-parse

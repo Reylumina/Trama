@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
-from check_common import SWIFT_TOKEN_RE, iter_project_files
+from check_common import SWIFT_TOKEN_RE, is_shared_or_package, iter_project_files
 
 IGNORE_MARKER = "prose-lint: ignore"
 
@@ -45,7 +45,6 @@ PATH_PLACEHOLDER_CHARS = frozenset("*<>{}+$|,;()[] \t")
 IGNORED_PATH_SEGMENTS = ("/.build/", "/DerivedData/")
 IGNORED_LINK_SCHEMES = ("http://", "https://", "mailto:", "file://", "tel:", "data:", "javascript:")
 SHELL_FENCE_LANGS = frozenset({"bash", "sh", "shell", "zsh", "console"})
-SHARED_OR_PACKAGE_PREFIXES = ("Shared/", "../Shared/", "Packages/", "../Packages/")
 OVERLOADED_SENTENCE_MAX_CHARS = 120
 OVERLOADED_SEMICOLON_LIMIT = 5
 
@@ -125,10 +124,6 @@ class RepoContext:
 
     def is_allowlisted(self, rel_path: str, line: str) -> bool:
         return IGNORE_MARKER in line or any(e.matches(rel_path, line) for e in self.allowlist)
-
-
-def is_shared_or_package(rel_path: str) -> bool:
-    return rel_path.replace("\\", "/").startswith(SHARED_OR_PACKAGE_PREFIXES)
 
 
 def find_repo_root(root: Path) -> Path:
@@ -599,9 +594,12 @@ def main(argv: list[str] | None = None) -> int:
         allowlist=allowlist,
     )
 
-    files = iter_project_files(root, suffixes={".swift", ".md"}, skip_dirs=exclude_dirs)
-    if args.exclude_shared:
-        files = [(rel, p) for rel, p in files if not is_shared_or_package(rel)]
+    files = iter_project_files(
+        root,
+        suffixes={".swift", ".md"},
+        skip_dirs=exclude_dirs,
+        exclude_shared=args.exclude_shared,
+    )
 
     swift_files = [(rel, p) for rel, p in files if p.suffix == ".swift"]
     md_files = [
