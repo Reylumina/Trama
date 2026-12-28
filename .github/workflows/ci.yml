@@ -93,6 +93,7 @@ jobs:
           python3 script/swift_check.py --selftest
           python3 script/design_check.py --selftest
           python3 script/prose_check.py --selftest
+          python3 script/wsl_typecheck.py --selftest
           TARGET="${{ steps.plan.outputs.target }}"
           if [ "$TARGET" = "all" ]; then
             python3 script/swift_check.py .

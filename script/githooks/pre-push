@@ -30,6 +30,7 @@ case "$HOOK_MODE" in
     uv run python script/swift_check.py --selftest
     uv run python script/design_check.py --selftest
     uv run python script/prose_check.py --selftest
+    uv run python script/wsl_typecheck.py --selftest
     uv run python script/prose_check.py --strict .
     exec uv run python script/prose_check.py --strict Muse --exclude-shared
     ;;

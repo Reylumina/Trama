@@ -19,7 +19,7 @@ from check_common import (
     normalize_rel_path,
 )
 
-SKIP_DIRS = frozenset({".git", ".build", "DerivedData", "build", "artifacts", ".ryugi"})
+SKIP_DIRS = frozenset({".git", ".build", "DerivedData", "build", "artifacts", ".ryugi", "script"})
 
 DECL_RE = re.compile(
     r"^(?P<head>(?:@\w+(?:\([^)]*\))?\s+|[ \t])*?"
