@@ -27,36 +27,36 @@
 
   <!-- Top Row: 生成流程 (1 -> 2 -> 3 -> 4) -->
   <rect x="20" y="18" width="1080" height="168" class="panel"/>
-  <text x="38" y="45" class="header">生成流程（读时上下文拼装与流式续写）</text>
-  <text x="315" y="45" class="sub">未采纳的候选变体不写入世界设定</text>
+  <text x="38" y="45" class="header">生成流程（上下文装配与流式续写）</text>
+  <text x="292" y="45" class="sub">未采纳的草稿与候选版本不写入叙事账本</text>
 
   <!-- Step 1 -->
   <rect x="38" y="62" width="234" height="106" class="card-blue"/>
   <text x="52" y="86" class="title">1. 指令与视角入口</text>
-  <text x="52" y="108" class="desc">手写指令或选择分支走向</text>
-  <text x="52" y="126" class="desc">POV 视角硬隔离盲区客观事实</text>
-  <text x="52" y="144" class="desc">标定换场边界、锚点或选区改写</text>
+  <text x="52" y="108" class="desc">手写指令或选取推演剧情走向</text>
+  <text x="52" y="126" class="desc">POV 视角滤除角色未知的盲区事实</text>
+  <text x="52" y="144" class="desc">标定换场边界、续写锚点或选区改写</text>
 
   <!-- Step 2 -->
   <rect x="302" y="62" width="246" height="106" class="card-indigo"/>
-  <text x="316" y="86" class="title">2. 三段式上下文拼装</text>
-  <text x="316" y="108" class="desc">冻结前缀：指令、常驻设定与模板</text>
-  <text x="316" y="126" class="desc">对话历史：近期完整，超窗滑窗折叠</text>
-  <text x="316" y="144" class="desc">尾部工作区：目录、规则、状态与尾窗</text>
+  <text x="316" y="86" class="title">2. 三层上下文编排</text>
+  <text x="316" y="108" class="desc">静态前缀：全局预设、技能、模板与世界观</text>
+  <text x="316" y="126" class="desc">历史对话：近期完整，超窗 ReFold 折叠</text>
+  <text x="316" y="144" class="desc">动态工作区：卷纲、检索、档案与场次正文</text>
 
   <!-- Step 3 -->
   <rect x="578" y="62" width="246" height="106" class="card-blue"/>
-  <text x="592" y="86" class="title">3. 流式续写与 BM25F 预检</text>
-  <text x="592" y="108" class="desc">流式输出与缓存命中率观测</text>
+  <text x="592" y="86" class="title">3. 流式续写与端侧预检</text>
+  <text x="592" y="108" class="desc">逐字流式输出，实时统计缓存命中率</text>
   <text x="592" y="126" class="desc">默认单轮直出，经 BM25F 按时间序预检</text>
-  <text x="592" y="144" class="desc">可选实验开关启用只读回查工具</text>
+  <text x="592" y="144" class="desc">可按需开启只读查前文实验工具</text>
 
   <!-- Step 4 -->
   <rect x="854" y="62" width="228" height="106" class="card-emerald"/>
-  <text x="868" y="86" class="title">4. 行文观感与采纳提交</text>
-  <text x="868" y="108" class="desc">本地检测旁白节奏与套话（跳过对白）</text>
-  <text x="868" y="126" class="desc">多变体左右切换对比</text>
-  <text x="868" y="144" class="desc">点击插入或追加正文才触发状态更新</text>
+  <text x="868" y="86" class="title">4. 文风检视与采纳提交</text>
+  <text x="868" y="108" class="desc">本地检视旁白节奏与套话（跳过对白）</text>
+  <text x="868" y="126" class="desc">同轮多版本左右切换对比</text>
+  <text x="868" y="144" class="desc">采纳写入正文后才触发状态更新</text>
 
   <path d="M 272 115 L 298 115" class="arrow"/>
   <path d="M 548 115 L 574 115" class="arrow"/>
@@ -64,35 +64,35 @@
 
   <!-- Bottom Row: 采纳后更新 (8 <- 7 <- 6 <- 5) -->
   <rect x="20" y="214" width="1080" height="168" class="panel"/>
-  <text x="38" y="241" class="header">入库流程（写时状态更新与记忆自审）</text>
-  <text x="300" y="241" class="sub">采纳正文后后台运行，支持随撤销、重做或支线切换同步回滚</text>
+  <text x="38" y="241" class="header">入库流程（后台增量同步与记忆核查）</text>
+  <text x="308" y="241" class="sub">采纳正文后在后台串行落盘，撤销、重做或撤回对话时同步回滚</text>
 
   <!-- Step 8 -->
   <rect x="38" y="258" width="234" height="106" class="card-slate"/>
-  <text x="52" y="282" class="title">8. 推演与世界核查</text>
-  <text x="52" y="304" class="desc">依全局预设与人设进行 6 轴正交推演</text>
-  <text x="52" y="322" class="desc">查已知情过时认知（护盲区）与伏笔</text>
+  <text x="52" y="282" class="title">8. 剧情推演与世界核查</text>
+  <text x="52" y="304" class="desc">结合全局预设与人设做 6 轴剧情推演</text>
+  <text x="52" y="322" class="desc">核查过时认知（保护盲区）与伏笔状态</text>
   <text x="52" y="340" class="desc">逐级归纳场次卡、阶段剧情线与卷纲</text>
 
   <!-- Step 7 -->
   <rect x="302" y="258" width="246" height="106" class="card-emerald"/>
-  <text x="316" y="282" class="title">7. 状态机更新与终态整理</text>
-  <text x="316" y="304" class="desc">按权威等级更新事实、认知与伏笔</text>
-  <text x="316" y="322" class="desc">changed 筛选与快照替换防重复叠加</text>
-  <text x="316" y="340" class="desc">全书同步后条件触发终态档案整理</text>
+  <text x="316" y="282" class="title">7. 账本归约与档案整理</text>
+  <text x="316" y="304" class="desc">按权威等级归约事实、认知与伏笔</text>
+  <text x="316" y="322" class="desc">变更筛选与快照替换避免重复叠加</text>
+  <text x="316" y="340" class="desc">全书同步后按条件整理终态档案</text>
 
   <!-- Step 6 -->
   <rect x="578" y="258" width="246" height="106" class="card-indigo"/>
-  <text x="592" y="282" class="title">6. 单步增量抽取</text>
-  <text x="592" y="304" class="desc">后台抽取本段新增事实与转场信号</text>
-  <text x="592" y="322" class="desc">原文逐字引用校验，未命中拒绝入账</text>
-  <text x="592" y="340" class="desc">规范槽位时间线覆写与旧近况撤回</text>
+  <text x="592" y="282" class="title">6. 两阶段增量抽取</text>
+  <text x="592" y="304" class="desc">后台抽取新增档案、事实与转场信号</text>
+  <text x="592" y="322" class="desc">逐字核对原文引用，无依据拒绝入账</text>
+  <text x="592" y="340" class="desc">规范槽位按时间线覆写并清退旧近况</text>
 
   <!-- Step 5 -->
   <rect x="854" y="258" width="228" height="106" class="card-slate"/>
-  <text x="868" y="282" class="title">5. 增量日志与本地索引</text>
-  <text x="868" y="304" class="desc">追加剧情图谱增量加密日志 (WAL)</text>
-  <text x="868" y="322" class="desc">提取已知实体/章回锚点（改稿同步平移）</text>
+  <text x="868" y="282" class="title">5. 时间线落盘与本地索引</text>
+  <text x="868" y="304" class="desc">单项目串行写入并原子替换加密分片</text>
+  <text x="868" y="322" class="desc">提取实体与章回锚点（改稿同步平移）</text>
   <text x="868" y="340" class="desc">按页增量更新本地 BM25F 多字段索引</text>
 
   <path d="M 968 168 L 968 254" class="arrow-loop"/>

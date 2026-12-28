@@ -90,6 +90,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 script/ci_plan.py selftest
+          python3 script/prose_check.py --selftest
           TARGET="${{ steps.plan.outputs.target }}"
           if [ "$TARGET" = "all" ]; then
             python3 script/swift_check.py .
@@ -97,7 +98,7 @@ jobs:
             python3 script/design_check.py .
             python3 script/design_check.py Muse
             python3 script/prose_check.py --strict .
-            python3 script/prose_check.py --strict Muse
+            python3 script/prose_check.py --strict Muse --exclude-shared
           elif [ "$TARGET" = "trama" ]; then
             python3 script/swift_check.py .
             python3 script/design_check.py .

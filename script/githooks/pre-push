@@ -22,13 +22,14 @@ case "$HOOK_MODE" in
   prose-only)
     echo "[pre-push] 仅非代码变更，执行双端表述严格检查..."
     uv run python script/prose_check.py --strict .
-    exec uv run python script/prose_check.py --strict Muse
+    exec uv run python script/prose_check.py --strict Muse --exclude-shared
     ;;
   ci-config)
     echo "[pre-push] 检测到 CI 工作流变更，执行路由自检与双端表述严格检查..."
     uv run python script/ci_plan.py selftest
+    uv run python script/prose_check.py --selftest
     uv run python script/prose_check.py --strict .
-    exec uv run python script/prose_check.py --strict Muse
+    exec uv run python script/prose_check.py --strict Muse --exclude-shared
     ;;
 esac
 
@@ -45,7 +46,11 @@ if [ "$CHECK_MUSE" = "1" ]; then
     uv run python script/swift_check.py Muse
   fi
   uv run python script/design_check.py Muse
-  uv run python script/prose_check.py --strict Muse
+  if [ "$CHECK_TRAMA" = "1" ]; then
+    uv run python script/prose_check.py --strict Muse --exclude-shared
+  else
+    uv run python script/prose_check.py --strict Muse
+  fi
 fi
 
 case "$HOOK_MODE" in
