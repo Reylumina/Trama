@@ -720,28 +720,6 @@ struct CoreNarrativeKitTests {
         )
         #expect(index.anchors.contains { $0.span.utf16Start == 0 && $0.surfaceText == "林渊" })
         #expect(index.anchors.contains { $0.span.utf16Start == windowBase + 1 && $0.surfaceText == "林渊" })
-
-        // 调用方自定义 ID 的下游锚点平移后应保留原 ID，不覆写为自动偏移 ID。
-        var customIndex = AnchorIndex(
-            version: 1,
-            anchors: [
-                MechanicalAnchor(
-                    id: "custom_after",
-                    kind: .location,
-                    surfaceText: "松鹤楼",
-                    span: TextSpanAnchor.make(utf16Start: 200, utf16Length: 3, quote: "松鹤楼")
-                ),
-            ],
-            indexedUTF16Length: 240
-        )
-        customIndex.adjustForEdit(
-            range: NSRange(location: 50, length: 5),
-            replacementUTF16Length: 12,
-            updatedText: "",
-            knownEntities: []
-        )
-        #expect(customIndex.anchors.first?.id == "custom_after")
-        #expect(customIndex.anchors.first?.span.utf16Start == 207)
     }
 
     @Test("POVBlindSpotFilter 屏蔽跨实体事实与他人秘密认知")

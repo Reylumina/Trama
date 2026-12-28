@@ -549,20 +549,13 @@ public struct AnchorIndex: Codable, Hashable, Sendable {
                 continue
             }
             if anchorStart >= oldWindowEnd {
-                let expectedAutoID = AnchorExtractor.anchorID(
-                    kind: anchor.kind,
-                    utf16Start: anchorStart,
-                    surface: anchor.surfaceText
-                )
                 anchor.span.utf16Start = max(0, anchorStart + delta)
                 anchor.span.pageIndex = anchor.span.utf16Start / safePageSize
-                if anchor.id == expectedAutoID {
-                    anchor.id = AnchorExtractor.anchorID(
-                        kind: anchor.kind,
-                        utf16Start: anchor.span.utf16Start,
-                        surface: anchor.surfaceText
-                    )
-                }
+                anchor.id = AnchorExtractor.anchorID(
+                    kind: anchor.kind,
+                    utf16Start: anchor.span.utf16Start,
+                    surface: anchor.surfaceText
+                )
             }
             preserved.append(anchor)
         }

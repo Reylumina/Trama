@@ -812,10 +812,10 @@ extension SelfCheck {
                     knownEntities: []
                 )
                 let delta = (replacement as NSString).length - editRange.length
-                let shiftedAfter = anchorIndex.anchors.first { $0.id == "anc_after" }
+                let shiftedAfter = anchorIndex.anchors.first { $0.surfaceText == "松鹤楼" }
                 try expect(
-                    anchorIndex.anchors.contains { $0.id == "anc_before" && $0.span.utf16Start == 12 }
-                        && !anchorIndex.anchors.contains { $0.id == "anc_inside" }
+                    anchorIndex.anchors.contains { $0.surfaceText == "铜钥匙" && $0.span.utf16Start == 12 }
+                        && !anchorIndex.anchors.contains { $0.surfaceText == "三更" }
                         && shiftedAfter?.span.utf16Start == 200 + delta
                         && anchorIndex.indexedUTF16Length == (sampleUpdated as NSString).length,
                     "局部改写应移除窗口内旧锚点、平移下游锚点并保持前缀锚点稳定"
