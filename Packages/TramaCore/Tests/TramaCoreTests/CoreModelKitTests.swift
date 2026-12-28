@@ -12,7 +12,8 @@ struct CoreModelKitTests {
         @DelimitedStringList var aliases: [String]
     }
 
-    @Test func codableWrappersDefaultsAndLossyDecoding() throws {
+    @Test("Codable 属性包装器提供默认值并容忍损毁数组项")
+    func codableWrappersDefaultsAndLossyDecoding() throws {
         let json = Data(#"{"tags":["a", 123, "b"], "aliases":"阿渊、林师兄，阿渊"}"#.utf8)
         let decoded = try JSONDecoder().decode(SampleConfig.self, from: json)
         #expect(decoded.enabled)
@@ -21,7 +22,8 @@ struct CoreModelKitTests {
         #expect(decoded.aliases == ["阿渊", "林师兄"])
     }
 
-    @Test func jsonValueDistinguishesBoolFromInt() {
+    @Test("JSONValue 严格区分布尔值与整数")
+    func jsonValueDistinguishesBoolFromInt() {
         let parsed = JSONValue.parse(#"{"flag":true,"count":42,"ratio":1.5,"name":"muse"}"#)
         #expect(parsed?["flag"]?.boolValue == true)
         #expect(parsed?["flag"]?.intValue == nil)
@@ -31,7 +33,8 @@ struct CoreModelKitTests {
         #expect(parsed?["name"]?.stringValue == "muse")
     }
 
-    @Test func tokenUsageLedgerAggregatesAndClampsCachedTokens() {
+    @Test("TokenUsageLedger 汇总用量并钳制 cachedTokens 上限")
+    func tokenUsageLedgerAggregatesAndClampsCachedTokens() {
         var ledger = TokenUsageLedger()
         ledger.record(
             provider: "deepseek",
@@ -46,14 +49,16 @@ struct CoreModelKitTests {
         #expect(ledger.totalRequests == 1)
     }
 
-    @Test func contentHashMatchesSHA256Vector() {
+    @Test("ContentHash 匹配标准 SHA-256 向量")
+    func contentHashMatchesSHA256Vector() {
         #expect(
             ContentHash.of("abc")
                 == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         )
     }
 
-    @Test func lockedStatePreservesAtomicIncrementsAcrossConcurrentTasks() async {
+    @Test("LockedState 在并发任务下保持原子递增")
+    func lockedStatePreservesAtomicIncrementsAcrossConcurrentTasks() async {
         let counter = LockedState(initialState: 0)
         await withTaskGroup(of: Void.self) { group in
             for _ in 0..<8 {
@@ -67,7 +72,8 @@ struct CoreModelKitTests {
         #expect(counter.withLock { $0 } == 2_000)
     }
 
-    @Test func tokenUsageLedgerHandlesDuplicateDayKey() {
+    @Test("TokenUsageLedger 对重复 dayKey 取后值合并")
+    func tokenUsageLedgerHandlesDuplicateDayKey() throws {
         let ledger = TokenUsageLedger(
             daily: [
                 TokenUsageDayBucket(dayKey: "2026-12-27", promptTokens: 10, completionTokens: 5, cachedTokens: 0, requestCount: 1),
@@ -76,7 +82,7 @@ struct CoreModelKitTests {
         )
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
-        let ref = formatter.date(from: "2026-12-27") ?? Date()
+        let ref = try #require(formatter.date(from: "2026-12-27"))
         let days = ledger.recentDays(1, referenceDate: ref)
         #expect(days.count == 1)
         #expect(days[0].promptTokens == 20)

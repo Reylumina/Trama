@@ -35,8 +35,8 @@ struct CoreRecallToolsTests {
         #expect(MuseRecallTools.finalRoundConstraint.contains("不要再调用任何工具"))
     }
 
-    @Test("search_manuscript 精确、正则、扩域降级、抽样限流与锚点截断")
-    func searchTool() {
+    @Test("search_manuscript 字面、已读标记、多词共现与正则错误处理")
+    func searchToolLiteralAndRegex() {
         let fullContext = MuseRecallToolContext(manuscript: RecallTestFixtures.manuscript)
 
         let literal = Self.executeTool(MuseRecallTools.searchManuscriptName, #"{"query":"铜钥匙"}"#, context: fullContext)
@@ -61,6 +61,11 @@ struct CoreRecallToolsTests {
         let invalidRegex = Self.executeTool(MuseRecallTools.searchManuscriptName, #"{"query":"(未闭合","regex":true}"#, context: fullContext)
         #expect(invalidRegex.contains("正则表达式语法错误"))
         #expect(invalidRegex.contains("regex=false"))
+    }
+
+    @Test("search_manuscript 分章限域、自动扩域与 BM25F 词法降级阶梯")
+    func searchToolFallbackLadder() {
+        let fullContext = MuseRecallToolContext(manuscript: RecallTestFixtures.manuscript)
 
         let chapterHit = Self.executeTool(MuseRecallTools.searchManuscriptName, #"{"query":"铜钥匙","chapter":2}"#, context: fullContext)
         #expect(chapterHit.contains("范围：第 2 章 · 归途"))
@@ -84,7 +89,10 @@ struct CoreRecallToolsTests {
         let fullLadder = Self.executeTool(MuseRecallTools.searchManuscriptName, #"{"query":"铜钥匙 候车室","chapter":2}"#, context: fullContext)
         #expect(fullLadder.contains("第 2 章精确未命中，已自动扩大至全书检索"))
         #expect(fullLadder.contains("精确字面未命中，已自动降级为词法检索"))
+    }
 
+    @Test("search_manuscript 抽样限流、续写锚点截断与大小写敏感")
+    func searchToolSamplingAnchorAndCase() {
         let manyContext = MuseRecallToolContext(manuscript: RecallTestFixtures.makeManyHitsManuscript())
         let defaultBounded = Self.executeTool(MuseRecallTools.searchManuscriptName, #"{"query":"信号词"}"#, context: manyContext)
         #expect(defaultBounded.contains("总命中：20 段"))
@@ -112,8 +120,8 @@ struct CoreRecallToolsTests {
         #expect(!sensitive.contains("[P2]"))
     }
 
-    @Test("read_manuscript 跨轮折叠、按章分页、整段限流与锚点保护")
-    func readTool() {
+    @Test("read_manuscript 邻域读取、参数提示与跨轮折叠去重")
+    func readToolAroundAndDeduplication() {
         let fullContext = MuseRecallToolContext(manuscript: RecallTestFixtures.manuscript)
 
         let shown = Self.executeExecution(MuseRecallTools.readManuscriptName, #"{"paragraph":6,"before":2,"after":3}"#, context: fullContext)
@@ -158,7 +166,11 @@ struct CoreRecallToolsTests {
         #expect(secondTurn.output.contains("[P6] 夜风穿过"))
         #expect(secondTurn.output.contains("[P7] 清晨的雾散开"))
         #expect(secondTurn.newlyDeliveredParagraphs == Set([6, 7]))
+    }
 
+    @Test("read_manuscript 按章分页、续写锚点保护与整段限流")
+    func readToolChapterPagingAnchorAndTruncation() {
+        let fullContext = MuseRecallToolContext(manuscript: RecallTestFixtures.manuscript)
         let anchoredContext = MuseRecallToolContext(
             manuscript: RecallTestFixtures.manuscript,
             continuationAnchor: (RecallTestFixtures.manuscript as NSString).range(of: "第二章").location
@@ -200,50 +212,23 @@ struct CoreRecallToolsTests {
         #expect(Self.lastAnnotatedParagraphIsComplete(longChapter))
     }
 
-    @Test("ReFold 64K 封顶、65% 低水位、restore_turn 复原与边界失效清理")
-    func reFoldAndRestore() {
-        let horizon = ReFoldManager.adaptiveHorizonTokens(effectiveInputBudget: 100_000)
-        let lowWater = ReFoldManager.lowWaterTokens(for: horizon)
-        #expect(ReFoldManager.maxHistoryHorizonTokens == 64_000)
-        #expect(horizon == 64_000)
-        #expect(lowWater == 41_600)
-        #expect(ReFoldManager.adaptiveHorizonTokens(effectiveInputBudget: 24_000) == 24_000)
-
+    @Test("restore_turn 复原滑出窗口的原始步骤并校验非法范围")
+    func restoreTurnToolIntegration() {
         let body = String(repeating: "旧事", count: 500)
         var history: [LLMMessage] = []
         for turn in 0..<30 {
             history.append(.user("第\(turn)轮：" + body))
             history.append(.assistant("回复\(turn)：" + body))
         }
-        let stride = ReFoldBoundary().stride
-        let firstFold = ReFoldManager.apply(
+        let withRestore = ReFoldManager.apply(
             history: history,
             boundary: ReFoldBoundary(),
             effectiveInputBudget: 100_000,
             allowRestoreTool: true
         )
-        let activeAfterFold = TokenEstimator.estimate(messages: Array(history[firstFold.updatedBoundary.boundaryTurnIndex...]))
-        let foldedPrompt = firstFold.messages.first?.content ?? ""
-        #expect(stride == 4)
-        #expect(firstFold.foldedTurnCount > 0)
-        #expect(firstFold.updatedBoundary.boundaryTurnIndex == firstFold.foldedTurnCount)
-        #expect(firstFold.updatedBoundary.boundaryTurnIndex % stride == 0)
-        #expect(activeAfterFold <= lowWater)
+        let foldedPrompt = withRestore.messages.first?.content ?? ""
         #expect(foldedPrompt.contains("已滑出窗口步骤 #0-"))
         #expect(foldedPrompt.contains("可调用 restore_turn 复原"))
-        #expect(firstFold.updatedBoundary.foldedStepNotes[0] == foldedPrompt)
-
-        var appended = history
-        appended.append(.user("补问一句"))
-        appended.append(.assistant("补答一句"))
-        let secondFold = ReFoldManager.apply(
-            history: appended,
-            boundary: firstFold.updatedBoundary,
-            effectiveInputBudget: 100_000,
-            allowRestoreTool: true
-        )
-        #expect(secondFold.updatedBoundary.boundaryTurnIndex == firstFold.updatedBoundary.boundaryTurnIndex)
-        #expect(secondFold.foldedTurnCount == firstFold.updatedBoundary.boundaryTurnIndex)
 
         let noRestore = ReFoldManager.apply(
             history: history,
@@ -251,39 +236,24 @@ struct CoreRecallToolsTests {
             effectiveInputBudget: 100_000,
             allowRestoreTool: false
         )
-        #expect(noRestore.foldedTurnCount > 0)
         #expect(!noRestore.messages.map(\.content).joined(separator: "\n").contains("restore_turn"))
 
-        let restored = MuseRecallTools.execute(
-            call: LLMToolCall(id: "restore-1", functionName: MuseRecallTools.restoreTurnName, arguments: #"{"step_range":"0-1"}"#),
+        let restored = Self.executeTool(
+            MuseRecallTools.restoreTurnName,
+            #"{"step_range":"0-1"}"#,
             context: MuseRecallToolContext(manuscript: "", losslessHistory: history)
-        ).output
+        )
         #expect(restored.contains("[步骤 #0 · user]"))
         #expect(restored.contains(history[0].content))
         #expect(restored.contains("[步骤 #1 · assistant]"))
         #expect(restored.contains(history[1].content))
 
-        let invalidRestore = MuseRecallTools.execute(
-            call: LLMToolCall(id: "restore-invalid", functionName: MuseRecallTools.restoreTurnName, arguments: #"{"step_range":"not-a-range"}"#),
+        let invalidRestore = Self.executeTool(
+            MuseRecallTools.restoreTurnName,
+            #"{"step_range":"not-a-range"}"#,
             context: MuseRecallToolContext(manuscript: "", losslessHistory: history)
-        ).output
-        #expect(invalidRestore.contains("无法解析步骤范围"))
-
-        var boundary = ReFoldBoundary(
-            boundaryTurnIndex: 12,
-            stride: 4,
-            foldedStepNotes: [0: "早期", 4: "中段", 8: "近段"],
-            deduplicatedStubs: [1: "step:0", 9: "step:4", 11: "step:6"]
         )
-        boundary.invalidate(fromTurnIndex: 6)
-        #expect(boundary.boundaryTurnIndex == 4)
-        #expect(Set(boundary.foldedStepNotes.keys) == Set([0]))
-        #expect(Set(boundary.deduplicatedStubs.keys) == Set([1]))
-
-        boundary.invalidate(fromTurnIndex: 0)
-        #expect(boundary.boundaryTurnIndex == 0)
-        #expect(boundary.foldedStepNotes.isEmpty)
-        #expect(boundary.deduplicatedStubs.isEmpty)
+        #expect(invalidRestore.contains("无法解析步骤范围"))
     }
 
     private static func executeExecution(

@@ -3,11 +3,52 @@ import Foundation
 
 /// Trama 与 Muse 共用的 Debug 集成自检运行器（`-runSelfCheck`）。
 ///
-/// 支持 `-only=prefix1,prefix2` 多前缀过滤、`-list` 枚举用例、单用例耗时统计与末尾集中失败摘要。
+/// 支持 `-only=prefix1,prefix2` 多前缀过滤、`-list` 枚举用例、并发/串行隔离车道、
+/// 单用例耗时统计与末尾集中失败摘要。
 enum SelfCheckRunner {
 
-    struct Failure: Error {
+    struct Failure: Error, Sendable {
         let message: String
+    }
+
+    enum ExecutionLane: Sendable {
+        case concurrent
+        case mainActor
+        case serialKeychain
+        case serialUserDefaults
+    }
+
+    struct CheckCase: Sendable {
+        enum Body: Sendable {
+            case concurrent(@Sendable () async throws -> String)
+            case mainActor(@MainActor () async throws -> String)
+        }
+
+        let name: String
+        let lane: ExecutionLane
+        let body: Body
+
+        static func concurrent(
+            _ name: String,
+            _ body: @escaping @Sendable () async throws -> String
+        ) -> CheckCase {
+            CheckCase(name: name, lane: .concurrent, body: .concurrent(body))
+        }
+
+        static func mainActor(
+            _ name: String,
+            lane: ExecutionLane = .mainActor,
+            _ body: @escaping @MainActor () async throws -> String
+        ) -> CheckCase {
+            precondition(lane != .concurrent, "mainActor case cannot use .concurrent lane")
+            return CheckCase(name: name, lane: lane, body: .mainActor(body))
+        }
+    }
+
+    private struct CheckOutcome: Sendable {
+        let name: String
+        let line: String
+        let failed: Bool
     }
 
     private static let filterPrefixes: [String] = {
@@ -27,40 +68,15 @@ enum SelfCheckRunner {
         return filterPrefixes.contains { name.hasPrefix($0) }
     }
 
-    private struct RunReport {
-        var lines: [String] = []
-        var failures: [String] = []
-        var passedCount = 0
-        var failureCount = 0
-        var executedCount: Int { passedCount + failureCount }
-
-        mutating func recordPass(_ name: String, detail: String, elapsedMs: Int) {
-            passedCount += 1
-            lines.append("PASS  \(name)  [\(elapsedMs)ms]  \(detail)")
-        }
-
-        mutating func recordFailure(_ name: String, message: String, elapsedMs: Int) {
-            failureCount += 1
-            let entry = "FAIL  \(name)  [\(elapsedMs)ms]  \(message)"
-            lines.append(entry)
-            failures.append(entry)
-        }
-    }
-
-    private final class AsyncOutcomeBox {
-        var result: Result<String, Error>?
-    }
-
-    @MainActor
-    private static var activeReport = RunReport()
-
     static func expect(
         _ condition: Bool,
         _ message: @autoclosure () -> String,
         file: StaticString = #fileID,
         line: UInt = #line
-    ) throws {
-        if !condition { throw Failure(message: "[\(file):\(line)] \(message())") }
+    ) throws(Failure) {
+        if !condition {
+            throw Failure(message: "[\(file):\(line)] \(message())")
+        }
     }
 
     static func expectEqual<T: Equatable>(
@@ -69,13 +85,25 @@ enum SelfCheckRunner {
         _ message: @autoclosure () -> String = "",
         file: StaticString = #fileID,
         line: UInt = #line
-    ) throws {
+    ) throws(Failure) {
         guard actual != expected else { return }
         let label = message()
         let prefix = label.isEmpty ? "" : "\(label) — "
         throw Failure(
             message: "[\(file):\(line)] \(prefix)actual=\(String(describing: actual)) expected=\(String(describing: expected))"
         )
+    }
+
+    static func expectUnwrap<T>(
+        _ value: T?,
+        _ message: @autoclosure () -> String,
+        file: StaticString = #fileID,
+        line: UInt = #line
+    ) throws(Failure) -> T {
+        guard let value else {
+            throw Failure(message: "[\(file):\(line)] \(message())")
+        }
+        return value
     }
 
     static func expectThrows<E: Error>(
@@ -85,11 +113,19 @@ enum SelfCheckRunner {
         validate: ((E) throws -> Void)? = nil,
         file: StaticString = #fileID,
         line: UInt = #line
-    ) throws {
+    ) throws(Failure) {
         do {
             _ = try body()
         } catch let error as E {
-            try validate?(error)
+            if let validate {
+                do {
+                    try validate(error)
+                } catch let failure as Failure {
+                    throw failure
+                } catch {
+                    throw Failure(message: "[\(file):\(line)] \(message()) — validate failed: \(error)")
+                }
+            }
             return
         } catch {
             throw Failure(
@@ -122,96 +158,122 @@ enum SelfCheckRunner {
         return try await body(root)
     }
 
-    @MainActor
-    static func check(_ name: String, _ body: () throws -> String) {
-        guard matchesFilter(name) else { return }
-        if listOnly {
-            activeReport.passedCount += 1
-            activeReport.lines.append("CASE  \(name)")
-            return
-        }
-        let started = Date()
-        do {
-            let detail = try body()
-            let elapsedMs = Int(Date().timeIntervalSince(started) * 1000)
-            activeReport.recordPass(name, detail: detail, elapsedMs: elapsedMs)
-        } catch let failure as Failure {
-            let elapsedMs = Int(Date().timeIntervalSince(started) * 1000)
-            activeReport.recordFailure(name, message: failure.message, elapsedMs: elapsedMs)
-        } catch {
-            let elapsedMs = Int(Date().timeIntervalSince(started) * 1000)
-            activeReport.recordFailure(name, message: error.localizedDescription, elapsedMs: elapsedMs)
-        }
-    }
-
-    /// 在 MainActor 任务中运行异步自检并泵主线程 RunLoop 等待完成（最多 15 秒）。
-    @MainActor
-    static func checkAsync(
-        _ name: String,
-        _ body: @escaping @MainActor () async throws -> String
-    ) {
-        guard matchesFilter(name) else { return }
-        if listOnly {
-            activeReport.passedCount += 1
-            activeReport.lines.append("CASE  \(name)")
-            return
-        }
-        let started = Date()
-        let box = AsyncOutcomeBox()
-        Task { @MainActor in
-            do {
-                box.result = .success(try await body())
-            } catch {
-                box.result = .failure(error)
-            }
-        }
-        let deadline = started.addingTimeInterval(15)
-        while box.result == nil, Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-        }
+    private static func formatOutcome(name: String, started: Date, result: Result<String, any Error>) -> CheckOutcome {
         let elapsedMs = Int(Date().timeIntervalSince(started) * 1000)
-        guard let result = box.result else {
-            activeReport.recordFailure(name, message: "等待主线程回调超时", elapsedMs: elapsedMs)
-            return
-        }
         switch result {
         case .success(let detail):
-            activeReport.recordPass(name, detail: detail, elapsedMs: elapsedMs)
+            return CheckOutcome(
+                name: name,
+                line: "PASS  \(name)  [\(elapsedMs)ms]  \(detail)",
+                failed: false
+            )
         case .failure(let error):
             let message = (error as? Failure)?.message ?? error.localizedDescription
-            activeReport.recordFailure(name, message: message, elapsedMs: elapsedMs)
+            return CheckOutcome(
+                name: name,
+                line: "FAIL  \(name)  [\(elapsedMs)ms]  \(message)",
+                failed: true
+            )
+        }
+    }
+
+    private static func runConcurrent(_ name: String, _ body: @Sendable () async throws -> String) async -> CheckOutcome {
+        let started = Date()
+        do {
+            return formatOutcome(name: name, started: started, result: .success(try await body()))
+        } catch {
+            return formatOutcome(name: name, started: started, result: .failure(error))
         }
     }
 
     @MainActor
-    static func runSuite(_ body: () -> Void) -> Int32 {
+    private static func runMainActor(_ name: String, _ body: @MainActor () async throws -> String) async -> CheckOutcome {
+        let started = Date()
+        do {
+            return formatOutcome(name: name, started: started, result: .success(try await body()))
+        } catch {
+            return formatOutcome(name: name, started: started, result: .failure(error))
+        }
+    }
+
+    @MainActor
+    static func runSuite(_ cases: [CheckCase]) async -> Int32 {
         PayloadCipher.useSelfCheckKey()
-        activeReport = RunReport(lines: ["=== SelfCheck ==="])
-        defer { activeReport = RunReport() }
+        let selected = cases.filter { matchesFilter($0.name) }
+        var lines = ["=== SelfCheck ==="]
+
+        if selected.isEmpty {
+            let filterLabel = filterPrefixes.isEmpty ? "<none>" : filterPrefixes.joined(separator: ",")
+            let entry = "FAIL  runner.selection  [0ms]  未匹配到任何自检用例（-only=\(filterLabel)）"
+            lines.append(entry)
+            lines.append("--- FAILURES (1) ---")
+            lines.append(entry)
+            lines.append("SUMMARY  passed=0  failed=1  elapsed=0ms")
+            lines.append("=== 1 FAILED ===")
+            for line in lines { print(line) }
+            fflush(nil)
+            return 1
+        }
+
+        if listOnly {
+            for checkCase in selected {
+                lines.append("CASE  \(checkCase.name)")
+            }
+            lines.append("LISTED  count=\(selected.count)")
+            for line in lines { print(line) }
+            fflush(nil)
+            return 0
+        }
 
         let started = Date()
-        body()
+        var outcomes = Array<CheckOutcome?>(repeating: nil, count: selected.count)
+
+        let concurrentEntries = selected.enumerated().compactMap { index, checkCase -> (Int, String, @Sendable () async throws -> String)? in
+            guard case .concurrent(let body) = checkCase.body else { return nil }
+            return (index, checkCase.name, body)
+        }
+        let serialEntries = selected.enumerated().compactMap { index, checkCase -> (Int, String, @MainActor () async throws -> String)? in
+            guard case .mainActor(let body) = checkCase.body else { return nil }
+            return (index, checkCase.name, body)
+        }
+
+        if !concurrentEntries.isEmpty {
+            await withTaskGroup(of: (Int, CheckOutcome).self) { group in
+                for (index, name, body) in concurrentEntries {
+                    group.addTask {
+                        (index, await runConcurrent(name, body))
+                    }
+                }
+                for await (index, outcome) in group {
+                    outcomes[index] = outcome
+                }
+            }
+        }
+
+        for (index, name, body) in serialEntries {
+            outcomes[index] = await runMainActor(name, body)
+        }
+
+        var passedCount = 0
+        var failures: [String] = []
+        for outcome in outcomes.compactMap({ $0 }) {
+            lines.append(outcome.line)
+            if outcome.failed {
+                failures.append(outcome.line)
+            } else {
+                passedCount += 1
+            }
+        }
 
         let totalElapsedMs = Int(Date().timeIntervalSince(started) * 1000)
-        if activeReport.executedCount == 0 {
-            let filterLabel = filterPrefixes.isEmpty ? "<none>" : filterPrefixes.joined(separator: ",")
-            activeReport.recordFailure(
-                "runner.selection",
-                message: "未匹配到任何自检用例（-only=\(filterLabel)）",
-                elapsedMs: totalElapsedMs
-            )
+        let failureCount = failures.count
+        if !failures.isEmpty {
+            lines.append("--- FAILURES (\(failureCount)) ---")
+            lines.append(contentsOf: failures)
         }
-
-        let failureCount = activeReport.failureCount
-        if !activeReport.failures.isEmpty {
-            activeReport.lines.append("--- FAILURES (\(failureCount)) ---")
-            activeReport.lines.append(contentsOf: activeReport.failures)
-        }
-        activeReport.lines.append(
-            "SUMMARY  passed=\(activeReport.passedCount)  failed=\(failureCount)  elapsed=\(totalElapsedMs)ms"
-        )
-        activeReport.lines.append("=== \(failureCount == 0 ? "ALL PASS" : "\(failureCount) FAILED") ===")
-        for line in activeReport.lines { print(line) }
+        lines.append("SUMMARY  passed=\(passedCount)  failed=\(failureCount)  elapsed=\(totalElapsedMs)ms")
+        lines.append("=== \(failureCount == 0 ? "ALL PASS" : "\(failureCount) FAILED") ===")
+        for line in lines { print(line) }
         fflush(nil)
         return failureCount == 0 ? 0 : 1
     }

@@ -6,28 +6,69 @@ import CoreTextKit
 import Foundation
 
 enum ArchiveChecks {
-    @MainActor
-    static func registerAll() {
-        SelfCheckRunner.check("archive.roundTrip") {
-            try checkRoundTrip()
-            return "项目与全量存档往返通过"
-        }
-        SelfCheckRunner.check("archive.unsupportedFormatRejected") {
-            try checkUnsupportedFormatRejected()
-            return "不支持格式存档拒绝通过"
-        }
-        SelfCheckRunner.check("archive.restore") {
-            try checkRestore()
-            return "存档恢复与去重落盘通过"
-        }
-        SelfCheckRunner.check("archive.mergeSettings") {
-            try checkMergeSettings()
-            return "设置合并保留本机字段通过"
-        }
-        SelfCheckRunner.check("archive.loadSettingsFallsBackOnCorrupt") {
-            try checkLoadSettingsFallsBackOnCorrupt()
-            return "损坏设置回退与 activeProvider 规范化通过"
-        }
+    static func cases() -> [SelfCheckRunner.CheckCase] {
+        [
+            .concurrent("archive.roundTrip") {
+                try checkRoundTrip()
+                return "项目与全量存档往返通过"
+            },
+            .concurrent("archive.unsupportedFormatRejected") {
+                try checkUnsupportedFormatRejected()
+                return "不支持格式存档拒绝通过"
+            },
+            .concurrent("archive.restore") {
+                try checkRestore()
+                return "存档恢复与去重落盘通过"
+            },
+            .concurrent("archive.mergeSettings") {
+                try SelfCheckArchiveHelpers.verifyMergeSettingsPreservesLocal(
+                    makeSettings: { providers, activeID, theme, paper, fontSize, stream, preset in
+                        var s = AppSettings(providers: providers)
+                        if let activeID { s.activeProviderID = activeID }
+                        s.theme = theme
+                        s.lightPaperTheme = paper
+                        s.bodyFontSize = fontSize
+                        s.streamByDefault = stream
+                        s.globalPreset = preset
+                        return s
+                    },
+                    merge: { Archive.mergeSettings($0, into: $1) },
+                    extract: {
+                        SelfCheckArchiveHelpers.SettingsMergeExpectation(
+                            providerIDs: $0.providers.map(\.id),
+                            activeProviderID: $0.activeProviderID,
+                            theme: $0.theme,
+                            lightPaperTheme: $0.lightPaperTheme,
+                            bodyFontSize: $0.bodyFontSize,
+                            streamByDefault: $0.streamByDefault,
+                            globalPreset: $0.globalPreset
+                        )
+                    }
+                )
+                return "设置合并保留本机字段通过"
+            },
+            .concurrent("archive.loadSettingsFallsBackOnCorrupt") {
+                try SelfCheckArchiveHelpers.verifyLoadSettingsFallsBackOnCorrupt(
+                    prefix: "muse-settings-selfcheck",
+                    defaultPreset: AppSettings().globalPreset,
+                    makeActiveEmptyBaseline: { providers in
+                        var s = AppSettings(providers: providers)
+                        s.activeProviderID = ""
+                        return s
+                    },
+                    loadSettings: { $0.loadSettings() },
+                    extract: {
+                        SelfCheckArchiveHelpers.LoadedSettingsExpectation(
+                            providerIDs: $0.providers.map(\.id),
+                            providerKinds: $0.providers.map(\.kind),
+                            activeProviderID: $0.activeProviderID,
+                            globalPreset: $0.globalPreset
+                        )
+                    }
+                )
+                return "损坏设置回退与 activeProvider 规范化通过"
+            },
+        ]
     }
 
     private static func checkRoundTrip() throws {
@@ -78,7 +119,8 @@ enum ArchiveChecks {
         let full = try Archive.readFullBackup(fullData)
         try SelfCheckRunner.expectEqual(full.settings.globalPreset, "自检预设", "设置往返不一致")
         try SelfCheckRunner.expectEqual(full.settings.enableRecallTools, false, "工具召回开关往返不一致")
-        try SelfCheckRunner.expect(full.projects.count == 1 && full.activeProjectID == project.id, "全量备份项目列表往返不一致")
+        try SelfCheckRunner.expectEqual(full.projects.count, 1, "全量备份项目数量往返不一致")
+        try SelfCheckRunner.expectEqual(full.activeProjectID, project.id, "全量备份 activeProjectID 往返不一致")
     }
 
     private static func checkUnsupportedFormatRejected() throws {
@@ -107,140 +149,12 @@ enum ArchiveChecks {
             try SelfCheckRunner.expect(files.loadProjects().contains(where: { $0.id == project.id }), "存档恢复后应出现在书架列表")
             let payloadURL = files.projectDirectory(project.id)
                 .appendingPathComponent("payload.json")
-            guard case .loaded(let plain) = files.readEncryptedResult(payloadURL),
-                  let stored = try? Archive.jsonDecoder.decode(ProjectPayload.self, from: plain) else {
+            guard case .loaded(let plain) = files.readEncryptedResult(payloadURL) else {
                 throw SelfCheckRunner.Failure(message: "恢复后的 payload.json 无法解密")
             }
+            let stored = try Archive.jsonDecoder.decode(ProjectPayload.self, from: plain)
             try SelfCheckRunner.expect(stored.manuscript.isEmpty, "恢复后的 payload.json 不应重复保存正文密文")
         }
-    }
-
-    private static func checkMergeSettings() throws {
-        let localProvider = ProviderSetting(kind: .deepseek)
-        var local = AppSettings(providers: [localProvider])
-        local.theme = .dark
-        local.lightPaperTheme = .ochreGazette
-        local.bodyFontSize = 22
-        local.streamByDefault = false
-        local.globalPreset = "LOCAL_PRESET"
-
-        var imported = AppSettings(providers: [])
-        imported.theme = .system
-        imported.lightPaperTheme = .oatPaper
-        imported.bodyFontSize = 18
-        imported.streamByDefault = true
-        imported.globalPreset = "ARCHIVE_PRESET"
-
-        let merged = Archive.mergeSettings(imported, into: local)
-        try SelfCheckRunner.expectEqual(merged.providers.map(\.id), [localProvider.id], "合并后本机 providers 丢失")
-        var importedWithForeign = imported
-        importedWithForeign.providers = [ProviderSetting(id: "foreign-provider", kind: .openRouter)]
-        importedWithForeign.activeProviderID = "foreign-provider"
-        let mergedForeign = Archive.mergeSettings(importedWithForeign, into: local)
-        try SelfCheckRunner.expectEqual(mergedForeign.providers.map(\.id), [localProvider.id], "存档非空 providers 不得覆盖本机供应方")
-        try SelfCheckRunner.expectEqual(mergedForeign.activeProviderID, localProvider.id, "合并后 activeProviderID 应保持有效")
-        try SelfCheckRunner.expectEqual(merged.theme, .dark, "合并后本机 theme 被覆盖")
-        try SelfCheckRunner.expectEqual(merged.lightPaperTheme, .ochreGazette, "合并后本机 lightPaperTheme 被覆盖")
-        try SelfCheckRunner.expectEqual(merged.bodyFontSize, 22, "合并后本机 bodyFontSize 被覆盖")
-        try SelfCheckRunner.expect(merged.streamByDefault, "存档 streamByDefault 应生效")
-        try SelfCheckRunner.expectEqual(merged.globalPreset, "ARCHIVE_PRESET", "存档显式包含的 globalPreset 应生效")
-    }
-
-    private static func checkLoadSettingsFallsBackOnCorrupt() throws {
-        try SelfCheckRunner.withTempDirectory("muse-settings-selfcheck") { root in
-            let files = FileStore(root: root)
-
-            let goodID = "provider-good"
-            let badID = "provider-bad"
-            let goodProvider = ProviderSetting(id: goodID, kind: .deepseek)
-            let badProvider = ProviderSetting(id: badID, kind: .openAICompatible)
-
-            var baseline = AppSettings(providers: [badProvider, goodProvider])
-            baseline.activeProviderID = badID
-            baseline.globalPreset = "自检预设"
-            var baselineJSON = try encodedSettingsJSON(baseline)
-            guard var rawProviders = (baselineJSON["providers"] as? [Any])?
-                .compactMap({ $0 as? [String: Any] }),
-                rawProviders.count == 2
-            else {
-                throw SelfCheckRunner.Failure(message: "自检准备 settings.json 失败")
-            }
-
-            // 单条坏供应方（temperature 类型错误）：整份设置解码失败，回落默认设置。
-            rawProviders[0]["temperature"] = "hot"
-            baselineJSON["providers"] = rawProviders
-            baselineJSON["globalPreset"] = "自检预订单条损坏"
-            try writeSettingsJSON(baselineJSON, root: root)
-            let partial = files.loadSettings()
-            try SelfCheckRunner.expectEqual(
-                partial.providers.map(\.kind),
-                ProviderKind.allCases,
-                "单条坏供应方应回退出厂默认供应方"
-            )
-            try SelfCheckRunner.expectEqual(
-                partial.globalPreset,
-                AppSettings().globalPreset,
-                "畸形设置不应保留存档中的 globalPreset"
-            )
-            try SelfCheckRunner.expectEqual(
-                partial.activeProviderID,
-                partial.providers.first?.id,
-                "回退后 activeProviderID 应指向首个默认供应方"
-            )
-
-            // 全部供应方损坏：同样回退出厂默认设置。
-            var brokenProviders = rawProviders
-            brokenProviders[1]["temperature"] = "hot"
-            baselineJSON["providers"] = brokenProviders
-            baselineJSON["globalPreset"] = "自检预设全部损坏"
-            try writeSettingsJSON(baselineJSON, root: root)
-            let allBroken = files.loadSettings()
-            try SelfCheckRunner.expectEqual(
-                allBroken.providers.map(\.kind),
-                ProviderKind.allCases,
-                "全部供应方损坏应回退出厂默认供应方"
-            )
-            try SelfCheckRunner.expectEqual(
-                allBroken.globalPreset,
-                AppSettings().globalPreset,
-                "畸形设置不应保留存档中的 globalPreset"
-            )
-            try SelfCheckRunner.expectEqual(
-                allBroken.activeProviderID,
-                allBroken.providers.first?.id,
-                "回退后 activeProviderID 应指向首个默认供应方"
-            )
-
-            // providers 非空但 activeProviderID 为空：规范化为首个供应方 ID。
-            var activeBaseline = AppSettings(providers: [
-                goodProvider,
-                ProviderSetting(id: "provider-second", kind: .gemini),
-            ])
-            activeBaseline.activeProviderID = ""
-            var activeJSON = try encodedSettingsJSON(activeBaseline)
-            activeJSON["activeProviderID"] = ""
-            try writeSettingsJSON(activeJSON, root: root)
-            let normalized = files.loadSettings()
-            try SelfCheckRunner.expectEqual(normalized.providers.count, 2, "正常供应方列表应完整保留")
-            try SelfCheckRunner.expectEqual(
-                normalized.activeProviderID,
-                goodID,
-                "providers 非空时 activeProviderID 应规范化为首个供应方"
-            )
-        }
-    }
-
-    private static func encodedSettingsJSON(_ settings: AppSettings) throws -> [String: Any] {
-        let data = try JSONEncoder().encode(settings)
-        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw SelfCheckRunner.Failure(message: "自检编码 settings.json 未得到 JSON 字典")
-        }
-        return object
-    }
-
-    private static func writeSettingsJSON(_ object: [String: Any], root: URL) throws {
-        let data = try JSONSerialization.data(withJSONObject: object)
-        try FileStore(root: root).write(data, to: root.appendingPathComponent("settings.json"))
     }
 }
 #endif

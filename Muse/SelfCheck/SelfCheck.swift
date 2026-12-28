@@ -8,10 +8,8 @@ enum SelfCheck {
     }
 
     @MainActor
-    static func run() -> Int32 {
-        SelfCheckRunner.runSuite {
-            ArchiveChecks.registerAll()
-        }
+    static func run() async -> Int32 {
+        await SelfCheckRunner.runSuite(ArchiveChecks.cases())
     }
 }
 #endif

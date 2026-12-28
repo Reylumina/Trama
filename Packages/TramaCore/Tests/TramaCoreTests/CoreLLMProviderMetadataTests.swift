@@ -6,14 +6,6 @@ import Testing
 @Suite("CoreLLMKit 服务商能力矩阵与元数据缓存", .tags(.llm))
 struct CoreLLMProviderMetadataTests {
 
-    private static func makeIsolatedCache() throws -> (ModelThinkingCache, URL) {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("model-thinking-cache-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent("trama_model_thinking_specs.json")
-        return (ModelThinkingCache(fileURL: url), dir)
-    }
-
     @Test("ProviderSession 默认内存存储可按 providerID 稳定复用")
     func providerSessionInMemory() {
         let store = InMemoryProviderSessionStore()
@@ -114,14 +106,11 @@ struct CoreLLMProviderMetadataTests {
         #expect(minimal.geminiWireLevel == "MINIMAL")
     }
 
-    @Test("各服务商思考档位编码矩阵、显式关闭覆盖与不可关闭归一化")
-    func thinkingCapabilityMatrixAcrossProviders() throws {
+    @Test("DeepSeek / OpenRouter / OpenAI 兼容端点思考档位编码与显式关闭覆盖")
+    func coreProviderThinkingEncoding() throws {
         let base = LLMRequest(model: "m", messages: [.user("hi")], stream: false)
         func body(_ request: LLMRequest, provider: ProviderSetting) throws -> JSONValue {
-            try JSONDecoder().decode(
-                JSONValue.self,
-                from: OpenAICompatibleClient.requestBody(for: request, provider: provider)
-            )
+            try TestHelpers.decodeJSONObject(OpenAICompatibleClient.requestBody(for: request, provider: provider))
         }
 
         let dsOff = try body(base, provider: ProviderSetting(kind: .deepseek, model: "m", thinkingLevel: .off))
@@ -133,13 +122,7 @@ struct CoreLLMProviderMetadataTests {
         #expect(dsMax["thinking"]?["type"]?.stringValue == "enabled")
         #expect(dsMax["reasoning_effort"]?.stringValue == "max")
 
-        let forcedOff = LLMRequest(
-            model: "m",
-            messages: [.user("hi")],
-            stream: false,
-            thinkingIntent: .disabled,
-            failOnLength: true
-        )
+        let forcedOff = LLMRequest(model: "m", messages: [.user("hi")], stream: false, thinkingIntent: .disabled, failOnLength: true)
         let structured = try body(forcedOff, provider: dsMaxProvider)
         #expect(structured["thinking"]?["type"]?.stringValue == "disabled")
         #expect(structured["reasoning_effort"] == nil)
@@ -155,6 +138,14 @@ struct CoreLLMProviderMetadataTests {
         #expect(quiet["reasoning"] == nil)
         #expect(quiet["enable_thinking"] == nil)
         #expect(quiet["reasoning_effort"] == nil)
+    }
+
+    @Test("Qwen / Z.AI / MiniMax / Hunyuan / Kimi 思考编码与不可关闭归一化")
+    func presetThinkingNormalization() throws {
+        let base = LLMRequest(model: "m", messages: [.user("hi")], stream: false)
+        func body(_ request: LLMRequest, provider: ProviderSetting) throws -> JSONValue {
+            try TestHelpers.decodeJSONObject(OpenAICompatibleClient.requestBody(for: request, provider: provider))
+        }
 
         let qwenOff = try body(base, provider: ProviderSetting(kind: .openAICompatible, model: "qwen4-max", thinkingLevel: .off, preset: .qwen))
         #expect(qwenOff["enable_thinking"]?.boolValue == false)
@@ -162,7 +153,7 @@ struct CoreLLMProviderMetadataTests {
         #expect(qwenXHigh["enable_thinking"]?.boolValue == true)
         #expect(qwenXHigh["reasoning_effort"]?.stringValue == "xhigh")
 
-        let (cache, dir) = try Self.makeIsolatedCache()
+        let (cache, dir, _) = try TestHelpers.makeIsolatedThinkingCache()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let zaiProvider = ProviderSetting(kind: .openAICompatible, thinkingLevel: .off, preset: .zai)
@@ -178,21 +169,16 @@ struct CoreLLMProviderMetadataTests {
         let hunyuanMed = try body(base, provider: ProviderSetting(kind: .openAICompatible, thinkingLevel: .medium, preset: .hunyuan))
         #expect(hunyuanMed["reasoning_effort"]?.stringValue == "medium")
 
-        let kimiAnthropic = ProviderSetting(
-            kind: .openAICompatible,
-            thinkingLevel: .high,
-            preset: .kimi,
-            wireProtocol: .anthropicMessages
-        )
+        let kimiAnthropic = ProviderSetting(kind: .openAICompatible, thinkingLevel: .high, preset: .kimi, wireProtocol: .anthropicMessages)
         #expect(!kimiAnthropic.thinkingCapability(cache: cache).isSupported)
     }
 
     @Test("上游 /models 思考元数据（OpenRouter / Anthropic / 动态端点）覆盖本地回退")
     func upstreamMetadataOverridesFallback() throws {
-        let (cache, dir) = try Self.makeIsolatedCache()
+        let (cache, dir, _) = try TestHelpers.makeIsolatedThinkingCache()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let dynamicJSON = """
+        let dynamicJSON = Data("""
         {
           "data": [
             { "id": "dyn-reasoning", "thinking_levels": ["low", "high"] },
@@ -200,7 +186,7 @@ struct CoreLLMProviderMetadataTests {
             { "id": "gpt-4o-mini", "enabled": true, "supported": true }
           ]
         }
-        """.data(using: .utf8)!
+        """.utf8)
         let parsed = try RemoteModelMetadataExtractor.parseOpenAIStyleModels(from: dynamicJSON)
         #expect(parsed.ids == ["dyn-plain", "dyn-reasoning", "gpt-4o-mini"])
         #expect(parsed.specs["gpt-4o-mini"] == nil)
@@ -211,30 +197,28 @@ struct CoreLLMProviderMetadataTests {
         let dynPlain = ProviderSetting(id: "dyn-p", kind: .openAICompatible, model: "dyn-plain", thinkingLevel: .high)
         #expect(!dynPlain.thinkingCapability(for: "dyn-plain", cache: cache).isSupported)
 
-        let routerJSON = #"{"data":[{"id":"or-mandatory","reasoning":{"mandatory":true,"supported_efforts":["max","high","low"]}},{"id":"or-minimal","reasoning":{"supported_efforts":["minimal","high"]}},{"id":"or-bare-mandatory","mandatory":true}]}"#.data(using: .utf8)!
+        let routerJSON = Data(#"{"data":[{"id":"or-mandatory","reasoning":{"mandatory":true,"supported_efforts":["max","high","low"]}},{"id":"or-minimal","reasoning":{"supported_efforts":["minimal","high"]}},{"id":"or-bare-mandatory","mandatory":true}]}"#.utf8)
         let routerParsed = try RemoteModelMetadataExtractor.parseOpenAIStyleModels(from: routerJSON)
         cache.recordBatch(providerID: "or-p", specs: routerParsed.specs, contextWindows: routerParsed.contextWindows)
         #expect(routerParsed.ids == ["or-bare-mandatory", "or-mandatory", "or-minimal"])
         #expect(cache.hasCachedSpecs(providerID: "or-p"))
         #expect(!cache.hasCachedSpecs(providerID: "missing-p"))
 
-        let mandatory = cache.spec(providerID: "or-p", model: "or-mandatory")
-        #expect(mandatory == RemoteThinkingSpec(supportsReasoning: true, levels: [.low, .high, .max], canDisable: false))
-        let minimal = cache.spec(providerID: "or-p", model: "or-minimal")
-        #expect(minimal == RemoteThinkingSpec(supportsReasoning: true, levels: [.minimal, .high], canDisable: nil))
+        #expect(cache.spec(providerID: "or-p", model: "or-mandatory") == RemoteThinkingSpec(supportsReasoning: true, levels: [.low, .high, .max], canDisable: false))
+        #expect(cache.spec(providerID: "or-p", model: "or-minimal") == RemoteThinkingSpec(supportsReasoning: true, levels: [.minimal, .high], canDisable: nil))
         let bare = ProviderSetting(id: "or-p", kind: .openRouter, model: "or-bare-mandatory", thinkingLevel: .off)
         #expect(bare.thinkingCapability(for: "or-bare-mandatory", cache: cache).selectableLevels == ThinkingLevel.fullOnLadder)
 
-        let anthropicJSON = #"{"data":[{"id":"claude-opus-5-6","capabilities":{"thinking":{"supported":true,"types":{"disabled":{"supported":false}}},"effort":{"low":{"supported":true},"high":{"supported":true},"xhigh":{"supported":false}}}}]}"#.data(using: .utf8)!
+        let anthropicJSON = Data(#"{"data":[{"id":"claude-opus-5-6","capabilities":{"thinking":{"supported":true,"types":{"disabled":{"supported":false}}},"effort":{"low":{"supported":true},"high":{"supported":true},"xhigh":{"supported":false}}}}]}"#.utf8)
         let anthropicParsed = try RemoteModelMetadataExtractor.parseOpenAIStyleModels(from: anthropicJSON)
         cache.recordBatch(providerID: "anth-p", specs: anthropicParsed.specs, contextWindows: anthropicParsed.contextWindows)
         let claude = ProviderSetting(id: "anth-p", kind: .anthropic, model: "claude-opus-5-6", thinkingLevel: .off)
         #expect(claude.thinkingCapability(for: "claude-opus-5-6", cache: cache).selectableLevels == [.low, .high])
     }
 
-    @Test("活跃旗舰模型思考档位回退（Gemini 4 / GPT-6 / DeepSeek / OpenRouter）")
-    func activeModelThinkingFallback() throws {
-        let (cache, dir) = try Self.makeIsolatedCache()
+    @Test("Gemini 4 思考档位回退与强制工具调用不写入 MINIMAL")
+    func geminiFallbackThinking() throws {
+        let (cache, dir, _) = try TestHelpers.makeIsolatedThinkingCache()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let carbon = ProviderSetting(kind: .gemini, model: "gemini-4-carbon", thinkingLevel: .off)
@@ -255,9 +239,15 @@ struct CoreLLMProviderMetadataTests {
             toolChoiceName: "read"
         )
         let geminiData = GeminiClient.requestBody(for: forcedTool, provider: carbon)
-        let geminiBody = try JSONDecoder().decode(JSONValue.self, from: geminiData)
+        let geminiBody = try TestHelpers.decodeJSONObject(geminiData)
         #expect(geminiBody["generationConfig"]?["thinkingConfig"]?["thinkingLevel"] == nil)
         #expect(!(String(data: geminiData, encoding: .utf8) ?? "").contains("MINIMAL"))
+    }
+
+    @Test("GPT-6 / DeepSeek / OpenRouter 思考档位回退")
+    func openAIDeepSeekOpenRouterFallbackThinking() throws {
+        let (cache, dir, _) = try TestHelpers.makeIsolatedThinkingCache()
+        defer { try? FileManager.default.removeItem(at: dir) }
 
         let astraResponses = ProviderSetting(kind: .openAICompatible, model: "gpt-6.3-astra", preset: .openAI, wireProtocol: .responses)
         let astraChat = ProviderSetting(kind: .openAICompatible, model: "openai/gpt-6.3-astra", preset: .openAI, wireProtocol: .chatCompletions)
@@ -279,9 +269,8 @@ struct CoreLLMProviderMetadataTests {
 
         let routerOff = ProviderSetting(kind: .openRouter, model: "openrouter-model", thinkingLevel: .off)
         #expect(routerOff.thinkingCapability(cache: cache).selectableLevels == [.off] + ThinkingLevel.fullOnLadder)
-        let routerBody = try JSONDecoder().decode(
-            JSONValue.self,
-            from: OpenAICompatibleClient.requestBody(
+        let routerBody = try TestHelpers.decodeJSONObject(
+            OpenAICompatibleClient.requestBody(
                 for: LLMRequest(model: "openrouter-model", messages: [.user("hi")], stream: false),
                 provider: routerOff
             )
@@ -292,8 +281,7 @@ struct CoreLLMProviderMetadataTests {
 
     @Test("ModelThinkingCache 按服务商整包替换、跨服务商隔离并原子落盘重载")
     func modelThinkingCachePersistence() async throws {
-        let (cache, dir) = try Self.makeIsolatedCache()
-        let cacheURL = dir.appendingPathComponent("trama_model_thinking_specs.json")
+        let (cache, dir, cacheURL) = try TestHelpers.makeIsolatedThinkingCache()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let current = RemoteThinkingSpec(supportsReasoning: true, levels: [.low, .high], canDisable: true)
@@ -326,9 +314,9 @@ struct CoreLLMProviderMetadataTests {
         #expect(reloaded.spec(providerID: "provider-a", model: "old-model") == nil)
         #expect(reloaded.spec(providerID: "provider-b", model: "other-model") == other)
 
-        // 相同内容重复 replaceProvider: true 不应触发磁盘重写。
-        let beforeMTime = try FileManager.default.attributesOfItem(atPath: cacheURL.path)[.modificationDate] as? Date
-        try? await Task.sleep(for: .milliseconds(50))
+        // 预设过去修改时间后做等值 replaceProvider，无 sleep 确定性校验未触发重写。
+        let sentinelMTime = Date(timeIntervalSince1970: 1_000_000)
+        try FileManager.default.setAttributes([.modificationDate: sentinelMTime], ofItemAtPath: cacheURL.path)
         cache.recordBatch(
             providerID: "provider-a",
             specs: ["new-model": current],
@@ -337,56 +325,43 @@ struct CoreLLMProviderMetadataTests {
         )
         await cache.flush()
         let afterMTime = try FileManager.default.attributesOfItem(atPath: cacheURL.path)[.modificationDate] as? Date
-        #expect(beforeMTime == afterMTime)
+        #expect(afterMTime == sentinelMTime)
     }
 
     @Test("上游 /models 下发的上下文窗口优先于本地兜底表")
     func remoteModelContextWindowOverridesFallback() throws {
-        let (cache, dir) = try Self.makeIsolatedCache()
+        let (cache, dir, _) = try TestHelpers.makeIsolatedThinkingCache()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let openAIJSON = """
+        let openAIJSON = Data("""
         {
           "data": [
             { "id": "custom/long-model", "context_length": 524288 },
             { "id": "anthropic/claude-custom", "max_input_tokens": 200000 }
           ]
         }
-        """.data(using: .utf8)!
+        """.utf8)
         let openAIParsed = try RemoteModelMetadataExtractor.parseOpenAIStyleModels(from: openAIJSON)
-        cache.recordBatch(
-            providerID: "ctx-openai",
-            specs: openAIParsed.specs,
-            contextWindows: openAIParsed.contextWindows
-        )
-        let customProvider = ProviderSetting(id: "ctx-openai", kind: .openRouter, model: "custom/long-model")
-        #expect(customProvider.resolvedContextWindow(cache: cache) == 524_288)
-        let anthropicCustom = ProviderSetting(id: "ctx-openai", kind: .openRouter, model: "anthropic/claude-custom")
-        #expect(anthropicCustom.resolvedContextWindow(cache: cache) == 200_000)
+        cache.recordBatch(providerID: "ctx-openai", specs: openAIParsed.specs, contextWindows: openAIParsed.contextWindows)
+        #expect(ProviderSetting(id: "ctx-openai", kind: .openRouter, model: "custom/long-model").resolvedContextWindow(cache: cache) == 524_288)
+        #expect(ProviderSetting(id: "ctx-openai", kind: .openRouter, model: "anthropic/claude-custom").resolvedContextWindow(cache: cache) == 200_000)
 
-        let geminiJSON = """
+        let geminiJSON = Data("""
         {
           "models": [
             { "name": "models/gemini-custom", "inputTokenLimit": 2097152 }
           ]
         }
-        """.data(using: .utf8)!
+        """.utf8)
         let geminiParsed = try RemoteModelMetadataExtractor.parseGeminiModels(from: geminiJSON)
-        cache.recordBatch(
-            providerID: "ctx-gemini",
-            specs: geminiParsed.specs,
-            contextWindows: geminiParsed.contextWindows
-        )
-        let geminiProvider = ProviderSetting(id: "ctx-gemini", kind: .gemini, model: "gemini-custom")
-        #expect(geminiProvider.resolvedContextWindow(cache: cache) == 2_097_152)
-
-        let uncached = ProviderSetting(id: "ctx-missing", kind: .openAICompatible, model: "brand-new-unknown-model")
-        #expect(uncached.resolvedContextWindow(cache: cache) == 128_000)
+        cache.recordBatch(providerID: "ctx-gemini", specs: geminiParsed.specs, contextWindows: geminiParsed.contextWindows)
+        #expect(ProviderSetting(id: "ctx-gemini", kind: .gemini, model: "gemini-custom").resolvedContextWindow(cache: cache) == 2_097_152)
+        #expect(ProviderSetting(id: "ctx-missing", kind: .openAICompatible, model: "brand-new-unknown-model").resolvedContextWindow(cache: cache) == 128_000)
     }
 
     @Test("ThinkingResolver.resolve 透传注入的 thinkingCache，不回落全局缓存")
     func thinkingResolverUsesInjectedCache() throws {
-        let (cache, dir) = try Self.makeIsolatedCache()
+        let (cache, dir, _) = try TestHelpers.makeIsolatedThinkingCache()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         cache.record(
@@ -394,18 +369,8 @@ struct CoreLLMProviderMetadataTests {
             model: "custom-think",
             spec: RemoteThinkingSpec(supportsReasoning: true, levels: [.low, .high], canDisable: false)
         )
-        let provider = ProviderSetting(
-            id: "iso-p",
-            kind: .openAICompatible,
-            model: "custom-think",
-            thinkingLevel: .off
-        )
-        let resolved = ThinkingResolver.resolve(
-            intent: .inherit,
-            provider: provider,
-            model: "custom-think",
-            thinkingCache: cache
-        )
+        let provider = ProviderSetting(id: "iso-p", kind: .openAICompatible, model: "custom-think", thinkingLevel: .off)
+        let resolved = ThinkingResolver.resolve(intent: .inherit, provider: provider, model: "custom-think", thinkingCache: cache)
         #expect(resolved.level == .low)
     }
 
@@ -435,18 +400,10 @@ struct CoreLLMProviderMetadataTests {
 
     @Test("DeepSeek 自定义代理保留 wireBaseURL 且 ProviderBrand 严格匹配预设")
     func deepSeekCustomProxyAndPresetMatching() {
-        let customProxy = ProviderSetting(
-            kind: .deepseek,
-            baseURL: "https://proxy.example.com/deepseek/v1",
-            wireProtocol: .anthropicMessages
-        )
+        let customProxy = ProviderSetting(kind: .deepseek, baseURL: "https://proxy.example.com/deepseek/v1", wireProtocol: .anthropicMessages)
         #expect(customProxy.wireBaseURL == "https://proxy.example.com/deepseek/v1")
 
-        let defaultDeepSeek = ProviderSetting(
-            kind: .deepseek,
-            baseURL: "https://api.deepseek.com",
-            wireProtocol: .anthropicMessages
-        )
+        let defaultDeepSeek = ProviderSetting(kind: .deepseek, baseURL: "https://api.deepseek.com", wireProtocol: .anthropicMessages)
         #expect(defaultDeepSeek.wireBaseURL == "https://api.deepseek.com/anthropic")
 
         #expect(ProviderBrand.matchingPreset(baseURL: "https://api.z.ai/api/paas/v4") == .zai)
@@ -454,15 +411,28 @@ struct CoreLLMProviderMetadataTests {
         #expect(ProviderBrand.matchingPreset(baseURL: "https://opencode.ai/inference/go/openai/v1") == .openCodeGo)
     }
 
-    @Test("ModelFamilyDialect 避免 o1 子串误判并识别 gpt-6 系列")
-    func modelFamilyDialectBoundaries() {
-        #expect(ModelFamilyDialect(model: "mistral-nemo12b") != .openAIReasoning)
-        #expect(ModelFamilyDialect(model: "audio1-transcribe") != .openAIReasoning)
-        #expect(ModelFamilyDialect(model: "zero1-chat") != .openAIReasoning)
-        #expect(ModelFamilyDialect(model: "o1-mini") == .openAIReasoning)
-        #expect(ModelFamilyDialect(model: "openai/o3") == .openAIReasoning)
-        #expect(ModelFamilyDialect(model: "o4-preview") == .openAIReasoning)
-        #expect(ModelFamilyDialect(model: "gpt-6-sol") == .openAIGenerative)
+    @Test(
+        "ModelFamilyDialect 避免 o1 子串误判并识别 gpt-6 系列",
+        arguments: [
+            ("mistral-nemo12b", false, nil as ModelFamilyDialect?),
+            ("audio1-transcribe", false, nil),
+            ("zero1-chat", false, nil),
+            ("o1-mini", true, .openAIReasoning),
+            ("openai/o3", true, .openAIReasoning),
+            ("o4-preview", true, .openAIReasoning),
+            ("gpt-6-sol", false, .openAIGenerative),
+        ]
+    )
+    func modelFamilyDialectBoundaries(model: String, isReasoning: Bool, expectedDialect: ModelFamilyDialect?) {
+        let dialect = ModelFamilyDialect(model: model)
+        #expect((dialect == .openAIReasoning) == isReasoning)
+        if let expectedDialect {
+            #expect(dialect == expectedDialect)
+        }
+    }
+
+    @Test("ModelContextCatalog 识别 gpt-6-astra 已知上下文窗口")
+    func knownContextWindowForGPT6Astra() {
         #expect(ModelContextCatalog.knownContextWindow(for: "gpt-6-astra") == 400_000)
     }
 
@@ -486,9 +456,7 @@ struct CoreLLMProviderMetadataTests {
           ]
         }
         """
-        let extracted = try RemoteModelMetadataExtractor.parseOpenAIStyleModels(
-            from: Data(json.utf8)
-        )
+        let extracted = try RemoteModelMetadataExtractor.parseOpenAIStyleModels(from: Data(json.utf8))
         #expect(extracted.ids == ["good-model", "rich-model"])
         #expect(extracted.specs["good-model"] == nil)
         #expect(extracted.contextWindows["rich-model"] == 200_000)

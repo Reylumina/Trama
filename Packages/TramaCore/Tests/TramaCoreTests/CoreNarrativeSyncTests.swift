@@ -9,41 +9,10 @@ struct CoreNarrativeSyncTests {
     @Test("短编号与 NEW: 映射、反向别名回填、泛称过滤与带引号引用放行")
     func entityResolutionAndShortIDs() throws {
         let t0 = Date(timeIntervalSince1970: 1_796_200_000)
-        let lin = EntityPage(
-            id: "char_lin_real",
-            kind: .character,
-            name: "林昭",
-            aliases: ["阿昭"],
-            identity: "雾港旧书店掌柜",
-            updatedAt: t0
-        )
-        let chenOld = EntityPage(
-            id: "char_chen_real",
-            kind: .character,
-            name: "老陈",
-            identity: "码头船夫",
-            updatedAt: t0.addingTimeInterval(-10)
-        )
-        let loreSect = EntityPage(
-            id: "lore_qingyun",
-            kind: .lore,
-            name: "青云宗",
-            summary: "以剑入道",
-            identity: "修真宗门",
-            updatedAt: t0
-        )
-        let ongoingEvent = EpisodicEvent(
-            id: "evt_dock_meeting",
-            title: "雾港夜谈",
-            arcTitle: "南疆线",
-            scene: "老码头",
-            participantEntityIDs: [lin.id],
-            cause: "接到密信赶赴码头。",
-            development: "两人在雨棚下碰头。",
-            status: .ongoing,
-            nodeID: "root",
-            updatedAt: t0
-        )
+        let lin = EntityPage(id: "char_lin_real", kind: .character, name: "林昭", aliases: ["阿昭"], identity: "雾港旧书店掌柜", updatedAt: t0)
+        let chenOld = EntityPage(id: "char_chen_real", kind: .character, name: "老陈", identity: "码头船夫", updatedAt: t0.addingTimeInterval(-10))
+        let loreSect = EntityPage(id: "lore_qingyun", kind: .lore, name: "青云宗", summary: "以剑入道", identity: "修真宗门", updatedAt: t0)
+        let ongoingEvent = EpisodicEvent(id: "evt_dock_meeting", title: "雾港夜谈", arcTitle: "南疆线", scene: "老码头", participantEntityIDs: [lin.id], cause: "接到密信赶赴码头。", development: "两人在雨棚下碰头。", status: .ongoing, nodeID: "root", updatedAt: t0)
 
         let excerpt1 = "雨棚下，林昭把铜牌递给沈清秋，陈远山（老陈）在旁望风；旁边一个黑衣人冷眼看着。"
         let payload = DeltaExtractor.buildExtractionPayload(
@@ -99,7 +68,6 @@ struct CoreNarrativeSyncTests {
         #expect(parsed1.delta.episodicEvents.first?.id == ongoingEvent.id)
         #expect(parsed1.delta.episodicEvents.first?.participantEntityIDs == [lin.id, shenCreated.id])
 
-        // 归约器应句级追加事件进展而不覆盖既有因果字段。
         var state = NarrativeSnapshot(
             atNodeID: "root",
             pathNodeIDs: ["root"],
@@ -148,12 +116,9 @@ struct CoreNarrativeSyncTests {
 
         let ambA = EntityPage(id: "c_a", kind: .character, name: "张三", aliases: ["铁剑"])
         let ambB = EntityPage(id: "c_b", kind: .character, name: "李四", aliases: ["铁剑"])
-        let lookup = EntityResolver.EntityLookupIndex(pages: [ambA, ambB])
-        if case .ambiguous(let hits) = lookup.resolve(name: "铁剑", expectedKind: .character) {
-            #expect(hits.count == 2)
-        } else {
-            Issue.record("多候选共享别名必须触发歧义保护")
-        }
+        let resolution = EntityResolver.EntityLookupIndex(pages: [ambA, ambB]).resolve(name: "铁剑", expectedKind: .character)
+        let ambiguousHits: [EntityPage]? = if case .ambiguous(let hits) = resolution { hits } else { nil }
+        #expect(try #require(ambiguousHits, "多候选共享别名必须触发歧义保护").count == 2)
     }
 
     @Test("Stage 1/2 候选配额、grounding 门控与事件相关性排序")
@@ -167,12 +132,7 @@ struct CoreNarrativeSyncTests {
 
         let leading = "【前情】幽灵前情角色顾寒舟昨日离开了京城。"
         let excerpt = "今日茶室内，林昭打开青铜匣，取出半张旧契。"
-        let stage1Payload = EntityExtractor.buildExtractionPayload(
-            manuscriptTail: excerpt,
-            leadingContext: leading,
-            existingPages: pages,
-            includeFacts: true
-        )
+        let stage1Payload = EntityExtractor.buildExtractionPayload(manuscriptTail: excerpt, leadingContext: leading, existingPages: pages, includeFacts: true)
         #expect(stage1Payload.mapping.entities.count == NarrativeConfig.EntityPromptQuota.byKind[.character, default: 30])
         #expect(stage1Payload.mapping.entities.shortID(for: lin.id) != nil)
 
@@ -185,20 +145,11 @@ struct CoreNarrativeSyncTests {
           "facts": []
         }
         """
-        let stage1Parsed = try EntityExtractor.parseEntitiesAndFacts(
-            from: stage1Raw,
-            excerpt: excerpt,
-            nodeID: "sync_ground",
-            existingPages: pages,
-            idMapping: stage1Payload.mapping,
-            now: t0
-        )
+        let stage1Parsed = try EntityExtractor.parseEntitiesAndFacts(from: stage1Raw, excerpt: excerpt, nodeID: "sync_ground", existingPages: pages, idMapping: stage1Payload.mapping, now: t0)
         #expect(stage1Parsed.upserts.count == 1)
         #expect(stage1Parsed.upserts.first?.name == "青铜匣")
 
-        var events = [
-            EpisodicEvent(id: "evt_old_lin", title: "旧契失窃案", scene: "茶室", participantEntityIDs: [lin.id], status: .ongoing, nodeID: "root", updatedAt: t0)
-        ]
+        var events = [EpisodicEvent(id: "evt_old_lin", title: "旧契失窃案", scene: "茶室", participantEntityIDs: [lin.id], status: .ongoing, nodeID: "root", updatedAt: t0)]
         for idx in 1...14 {
             events.append(EpisodicEvent(id: "evt_recent_\(idx)", title: "无关支线\(idx)", participantEntityIDs: ["e_\(idx)"], status: .ongoing, nodeID: "root", updatedAt: t0.addingTimeInterval(TimeInterval(idx * 100))))
         }
@@ -214,11 +165,8 @@ struct CoreNarrativeSyncTests {
         let draft = "林昭走上栈桥时，檐角冷雨顺着帽檐滴落。他仿佛某种宿命般不由得停住，面前这个旧木箱不是铁锁，而是青铜暗扣——这一切令他迟疑。"
         var index = AnchorIndex()
         AnchorExtractor.appendPage(draft, pageIndex: 0, baseUTF16Offset: 0, knownEntities: [lin], to: &index)
-        let entities = index.anchors.compactMap(\.canonicalEntityID)
-        #expect(entities == ["c_lin"])
-
-        let lint = ProseStyleLinter.lint(draft)
-        #expect(!lint.flaggedSpans.isEmpty)
+        #expect(index.anchors.compactMap(\.canonicalEntityID) == ["c_lin"])
+        #expect(!ProseStyleLinter.lint(draft).flaggedSpans.isEmpty)
     }
 
     @Test("文风检查器检出旁白连续裸代词、豁免对白并支持分语域阈值")
@@ -248,101 +196,70 @@ struct CoreNarrativeSyncTests {
           {"id":1,"duplicate_candidate_id":-1,"merge_with_new_id":-1,"canonical_name":"","aliases":[]}
         ]}
         """
-        let suggestions = EntityResolver.parseDedupeResponse(
-            from: dedupeRaw,
-            candidateIDs: ["new_0", "new_1"],
-            existingIDs: ["exist_0"]
-        )
-        let invalid = EntityResolver.parseDedupeResponse(
-            from: #"{"resolutions":[{"id":0,"duplicate_candidate_id":99,"merge_with_new_id":-1}]}"#,
-            candidateIDs: ["new_0"],
-            existingIDs: ["exist_0"]
-        )
+        let suggestions = EntityResolver.parseDedupeResponse(from: dedupeRaw, candidateIDs: ["new_0", "new_1"], existingIDs: ["exist_0"])
+        let invalid = EntityResolver.parseDedupeResponse(from: #"{"resolutions":[{"id":0,"duplicate_candidate_id":99,"merge_with_new_id":-1}]}"#, candidateIDs: ["new_0"], existingIDs: ["exist_0"])
         #expect(suggestions?.count == 1)
         #expect(suggestions?.first?.sourceID == "new_0")
         #expect(suggestions?.first?.targetID == "exist_0")
         #expect(invalid == nil)
     }
 
-    @Test("错标短编号拒合并、延续事件不改标题、subjective_insert 隔离与 EntityMergeDirective 重放")
-    func extractionAntiConfusionAndMergeReplay() throws {
+    @Test("错标短编号拒绝合并进同名近似实体")
+    func mislabeledShortIDRejectsMerge() throws {
         let t0 = Date(timeIntervalSince1970: 1_750_000_000)
-        let linYu = EntityPage(
-            id: "char_lin_yu",
-            kind: .character,
-            name: "林清羽",
-            aliases: ["清羽"],
-            identity: "青云门大弟子",
-            isLocked: true,
-            updatedAt: t0
-        )
-        let linHan = EntityPage(
-            id: "char_lin_han",
-            kind: .character,
-            name: "林清寒",
-            aliases: [],
-            identity: "青云门二弟子",
-            updatedAt: t0
-        )
+        let linYu = EntityPage(id: "char_lin_yu", kind: .character, name: "林清羽", aliases: ["清羽"], identity: "青云门大弟子", isLocked: true, updatedAt: t0)
+        let linHan = EntityPage(id: "char_lin_han", kind: .character, name: "林清寒", aliases: [], identity: "青云门二弟子", updatedAt: t0)
         let mapping = EntityResolver.ExtractionIDMapping.build(entities: [linYu, linHan])
         let linYuShort = try #require(mapping.entities.shortID(for: linYu.id))
 
         let mislabeledRaw = """
         {"entities":[{"id":"\(linYuShort)","changed":true,"kind":"character","name":"林清寒","aliases":["师兄"],"identity":"独自守在山门外"}]}
         """
-        let parsedEntities = try EntityExtractor.parseEntities(
+        let parsed = try EntityExtractor.parseEntities(
             from: mislabeledRaw,
             existingPages: [linYu, linHan],
             idMapping: mapping,
             groundingText: "林清寒独自守在山门外。",
             now: t0.addingTimeInterval(10)
         )
-        #expect(!parsedEntities.upserts.contains(where: { $0.id == linYu.id }))
-        #expect(parsedEntities.upserts.first?.id == linHan.id)
-        #expect(!(parsedEntities.upserts.first?.aliases.contains("师兄") ?? true))
+        #expect(!parsed.upserts.contains(where: { $0.id == linYu.id }))
+        #expect(parsed.upserts.first?.id == linHan.id)
+        #expect(!(parsed.upserts.first?.aliases.contains("师兄") ?? true))
+    }
 
-        let oldEvent = EpisodicEvent(
-            id: "evt_inn_ambush",
-            title: "客栈遇刺",
-            participantEntityIDs: [linYu.id],
-            status: .ongoing,
-            firstSeenUTF16Offset: 100,
-            nodeID: "root",
-            updatedAt: t0
-        )
+    @Test("延续事件保留原标题且 subjective_insert 隔离事实与事件")
+    func continuingEventTitleAndSubjectiveInsertIsolation() throws {
+        let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+        let linYu = EntityPage(id: "char_lin_yu", kind: .character, name: "林清羽", aliases: ["清羽"], identity: "青云门大弟子", isLocked: true, updatedAt: t0)
+        let linHan = EntityPage(id: "char_lin_han", kind: .character, name: "林清寒", aliases: [], identity: "青云门二弟子", updatedAt: t0)
+        let oldEvent = EpisodicEvent(id: "evt_inn_ambush", title: "客栈遇刺", participantEntityIDs: [linYu.id], status: .ongoing, firstSeenUTF16Offset: 100, nodeID: "root", updatedAt: t0)
         let evMapping = EntityResolver.ExtractionIDMapping.build(entities: [linYu, linHan], events: [oldEvent])
+        let linYuShort = try #require(evMapping.entities.shortID(for: linYu.id))
         let evShort = try #require(evMapping.events.shortID(for: oldEvent.id))
+
         let eventRaw = """
         {"events":[{"id":"\(evShort)","title":"夜探藏书阁","participants":["\(linYuShort)"],"development":"林清羽追查刺客线索","status":"ongoing","quote":"林清羽追查刺客线索"}]}
         """
-        let eventParsed = try DeltaExtractor.parsePlotDelta(
-            from: eventRaw,
-            excerpt: "林清羽追查刺客线索。",
-            nodeID: "n_evt",
-            knownEntities: [linYu, linHan],
-            activeEvents: [oldEvent],
-            idMapping: evMapping,
-            now: t0.addingTimeInterval(20)
-        )
+        let eventParsed = try DeltaExtractor.parsePlotDelta(from: eventRaw, excerpt: "林清羽追查刺客线索。", nodeID: "n_evt", knownEntities: [linYu, linHan], activeEvents: [oldEvent], idMapping: evMapping, now: t0.addingTimeInterval(20))
         #expect(eventParsed.delta.episodicEvents.first?.id == oldEvent.id)
         #expect(eventParsed.delta.episodicEvents.first?.title == "客栈遇刺")
 
         let dreamRaw = """
         {"facts":[{"entity_id":"\(linYuShort)","attribute":"location","value":"梦中荒原","quote":"他梦见自己站在荒原上"}],"events":[{"title":"梦境遇袭","participants":["\(linYuShort)"],"development":"梦中被黑影追杀","status":"ongoing","quote":"他梦见自己站在荒原上"}],"scene_transition":{"shifted":true,"previous_layer":"subjective_insert","time_anchor":"子时","neutral_bridge":"回忆旧事"}}
         """
-        let dreamParsed = try DeltaExtractor.parseDelta(
-            from: dreamRaw,
-            excerpt: "他梦见自己站在荒原上。",
-            nodeID: "n_dream",
-            knownEntities: [linYu, linHan],
-            idMapping: evMapping,
-            now: t0.addingTimeInterval(30)
-        )
+        let dreamParsed = try DeltaExtractor.parseDelta(from: dreamRaw, excerpt: "他梦见自己站在荒原上。", nodeID: "n_dream", knownEntities: [linYu, linHan], idMapping: evMapping, now: t0.addingTimeInterval(30))
         #expect(dreamParsed.delta.factEvents.isEmpty)
         #expect(dreamParsed.delta.episodicEvents.isEmpty)
+    }
+
+    @Test("EntityMergeDirective 重放迁移事实并保护锁定实体不被篡改")
+    func mergeDirectiveReplayAndLockedGuard() throws {
+        let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+        let linYu = EntityPage(id: "char_lin_yu", kind: .character, name: "林清羽", aliases: ["清羽"], identity: "青云门大弟子", isLocked: true, updatedAt: t0)
+        let linHan = EntityPage(id: "char_lin_han", kind: .character, name: "林清寒", aliases: [], identity: "青云门二弟子", updatedAt: t0)
+        let dup = EntityPage(id: "char_dup", kind: .character, name: "清寒师兄", identity: "守门弟子", updatedAt: t0)
 
         var ws = NarrativeState()
-        let dup = EntityPage(id: "char_dup", kind: .character, name: "清寒师兄", identity: "守门弟子", updatedAt: t0)
         let setupDelta = PlotNodeDelta(
             entityPageUpserts: [linYu, linHan, dup],
             factEvents: [WorldFactEvent(id: "f_dup_loc", entityID: dup.id, attribute: "location", value: "山门", nodeID: "n_setup", createdAt: t0)]
@@ -356,9 +273,7 @@ struct CoreNarrativeSyncTests {
         ws.applyLedgerDelta(lockedAttempt, sourceNodeID: "n_lock_test")
         #expect(ws.entityPages[linYu.id]?.identity == "青云门大弟子")
 
-        let mergeDelta = PlotNodeDelta(
-            entityMerges: [EntityMergeDirective(sourceID: dup.id, targetID: linHan.id, extraAliases: ["清寒"])]
-        )
+        let mergeDelta = PlotNodeDelta(entityMerges: [EntityMergeDirective(sourceID: dup.id, targetID: linHan.id, extraAliases: ["清寒"])])
         try ws.storyGraph.appendNode(PlotNode(id: "n_merge", parentID: "n_setup", summary: "合并重复实体", delta: mergeDelta))
         ws.applyLedgerDelta(mergeDelta, sourceNodeID: "n_merge")
         let replayed = try ws.storyGraph.replay(to: "n_merge")
@@ -367,18 +282,28 @@ struct CoreNarrativeSyncTests {
         #expect(replayed.facts(for: linHan.id).contains(where: { $0.attribute == "location" && $0.value == "山门" }))
     }
 
-    @Test("提示词注册表动态覆盖全部实体类型与事实属性规范键")
-    func promptRegistryCoversEntityKindsAndFactAttributes() {
+    @Test(
+        "提示词注册表动态覆盖全部实体类型",
+        arguments: EntityKind.allCases
+    )
+    func promptRegistryCoversEntityKind(kind: EntityKind) {
         let deltaPrompt = NarrativePromptRegistry.deltaExtractionSystemPrompt
         let entityPrompt = NarrativePromptRegistry.entityExtractionSystemPrompt(includeFacts: true)
+        #expect(NarrativePromptRegistry.entityKindPattern.contains(kind.rawValue))
+        #expect(deltaPrompt.contains("`\(kind.rawValue)`"))
+        #expect(entityPrompt.contains("`\(kind.rawValue)`"))
 
-        for kind in EntityKind.allCases {
-            #expect(NarrativePromptRegistry.entityKindPattern.contains(kind.rawValue))
-            #expect(deltaPrompt.contains("`\(kind.rawValue)`"))
-            #expect(entityPrompt.contains("`\(kind.rawValue)`"))
+        let targeted = NarrativePromptRegistry.entityExtractionSystemPrompt(targetKind: kind, includeFacts: true)
+        #expect(targeted.contains(kind.rawValue))
+        #expect(targeted.contains(kind.displayName))
+        for key in NarrativePromptRegistry.canonicalFactAttributeKeys(for: kind) {
+            #expect(targeted.contains("`\(key)`"))
         }
+    }
 
-        let coreKeys: [String] = [
+    @Test(
+        "提示词注册表覆盖核心事实属性规范键",
+        arguments: [
             FactAttribute.Key.location,
             FactAttribute.Key.possession,
             FactAttribute.Key.condition,
@@ -396,12 +321,11 @@ struct CoreNarrativeSyncTests {
             FactAttribute.Key.history,
             FactAttribute.Key.exception,
         ]
-
-        for key in coreKeys {
-            #expect(deltaPrompt.contains("`\(key)`"))
-            #expect(entityPrompt.contains("`\(key)`"))
-            #expect(NarrativePromptRegistry.allCanonicalFactAttributeKeys.contains(key))
-        }
+    )
+    func promptRegistryCoversFactAttributeKey(key: String) {
+        #expect(NarrativePromptRegistry.deltaExtractionSystemPrompt.contains("`\(key)`"))
+        #expect(NarrativePromptRegistry.entityExtractionSystemPrompt(includeFacts: true).contains("`\(key)`"))
+        #expect(NarrativePromptRegistry.allCanonicalFactAttributeKeys.contains(key))
     }
 
     @Test("提示词注册表的属性白名单与 FactAttribute 描述表保持一致")
@@ -409,23 +333,7 @@ struct CoreNarrativeSyncTests {
         let descriptorKeys = Set(FactAttribute.descriptors.map(\.key))
         let registryKeys = Set(NarrativePromptRegistry.allCanonicalFactAttributeKeys)
         #expect(registryKeys.isSubset(of: descriptorKeys))
-
-        for kind in EntityKind.allCases {
-            let prompt = NarrativePromptRegistry.entityExtractionSystemPrompt(
-                targetKind: kind,
-                includeFacts: true
-            )
-            #expect(prompt.contains(kind.rawValue))
-            #expect(prompt.contains(kind.displayName))
-            for key in NarrativePromptRegistry.canonicalFactAttributeKeys(for: kind) {
-                #expect(prompt.contains("`\(key)`"))
-            }
-        }
-
-        #expect(
-            NarrativePromptRegistry.entityExtractionSystemPrompt()
-                .contains(NarrativePromptRegistry.entityKindDescriptions)
-        )
+        #expect(NarrativePromptRegistry.entityExtractionSystemPrompt().contains(NarrativePromptRegistry.entityKindDescriptions))
         #expect(!NarrativePromptRegistry.plotExtractionSystemPrompt.isEmpty)
         #expect(!NarrativePromptRegistry.consolidationSystemPrompt.isEmpty)
     }

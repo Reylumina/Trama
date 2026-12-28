@@ -18,8 +18,8 @@ struct CoreRecallKitTests {
         #expect(!tokens.contains("前文"))
     }
 
-    @Test("BM25F 召回与折叠标签格式")
-    func bm25RecallAndCollapseLabel() {
+    @Test("BM25F 召回定位目标章节")
+    func bm25Recall() {
         let manuscript = """
         第一章 夜雨
         沈青撑着旧油纸伞走进长巷，巷尾挂着一盏青铜灯。
@@ -32,9 +32,14 @@ struct CoreRecallKitTests {
         let hits = index.search(query: "青铜灯", maxHits: 5)
         #expect(!hits.isEmpty)
         #expect(hits.first?.chapterNumber == 1)
+    }
 
-        #expect(readCollapseLabel(start: 1, end: 1) == "[P1 已在本轮前文提供，略]")
-        #expect(readCollapseLabel(start: 1, end: 3) == "[P1–P3 已在本轮前文提供，略]")
+    @Test("已读段落折叠标签格式", arguments: [
+        (1, 1, "[P1 已在本轮前文提供，略]"),
+        (1, 3, "[P1–P3 已在本轮前文提供，略]"),
+    ])
+    func collapseLabelFormat(start: Int, end: Int, expected: String) {
+        #expect(readCollapseLabel(start: start, end: end) == expected)
     }
 
     @Test("MuseRecallTools read_manuscript 折叠已投递段落")

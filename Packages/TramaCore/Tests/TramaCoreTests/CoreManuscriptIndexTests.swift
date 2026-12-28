@@ -4,14 +4,21 @@ import CoreTextKit
 import Foundation
 import Testing
 
-@Suite("CoreManuscriptIndex", .tags(.recall))
+@Suite("CoreManuscriptIndex", .tags(.narrative, .text))
 struct CoreManuscriptIndexTests {
 
-    @Test("中文分词、断句、80行目录索引预留伏笔与中文查询召回")
-    func tokenizerSentencesIndexAndChineseRecall() {
-        let t0 = Date(timeIntervalSince1970: 1_795_970_000)
+    @Test("中文分词保留 bigram 词元且断句准确拆分")
+    func chineseTokenizationAndSentenceSplitting() {
         let segmentedWords = ManuscriptIndex.tokenize("林昭在城隍庙找到青铜令牌")
         let segmentedSentences = NarrativeText.splitSentences("核心性格冷静。他低声道：“你敢么？”说罢起身离开。")
+        #expect(segmentedSentences.count >= 2)
+        // Linux 无 NLTokenizer，bigram 回退至少应保留连续词元。
+        #expect(segmentedWords.contains { $0.contains("城隍") || $0.contains("隍庙") })
+    }
+
+    @Test("80 行目录索引预留伏笔并限制单行长度")
+    func bookIndexCapsLinesAndReservesThreads() {
+        let t0 = Date(timeIntervalSince1970: 1_795_970_000)
         let denseIndexState = NarrativeSnapshot(
             atNodeID: "root",
             pathNodeIDs: ["root"],
@@ -31,8 +38,15 @@ struct CoreManuscriptIndexTests {
             ]
         )
         let boundedIndex = denseIndexState.bookIndexLines(maxLines: 80)
+        #expect(boundedIndex.count == 80)
+        #expect(boundedIndex.contains(where: { $0.contains("城隍庙地下暗门尚未开启") }))
+        #expect(boundedIndex.allSatisfy { $0.count <= 95 })
+    }
+
+    @Test("仅提供中文指令时仍能召回相关历史片段")
+    func chineseInstructionRecall() {
         let middleFiller = String(repeating: "城外雨声渐密，石板路泛起微光，茶棚檐角滴水不断。", count: 5)
-        let chineseQueryRecall = ManuscriptIndex.recallHistoricalExcerpts(
+        let recalled = ManuscriptIndex.recallHistoricalExcerpts(
             fullManuscript: "第一章：老城隍庙的青铜香炉底座刻着一道暗门机关。\n\n\(middleFiller)\n\n第五章：街上行人匆匆走过。",
             activeWindowText: "街上行人匆匆走过。",
             queryTerms: [],
@@ -40,18 +54,11 @@ struct CoreManuscriptIndexTests {
             maxResults: 2,
             maxTokens: 300
         )
-
-        #expect(segmentedSentences.count >= 2)
-        #expect(boundedIndex.count == 80)
-        #expect(boundedIndex.contains(where: { $0.contains("城隍庙地下暗门尚未开启") }))
-        #expect(boundedIndex.allSatisfy { $0.count <= 95 })
-        #expect(chineseQueryRecall.contains(where: { $0.text.contains("青铜香炉") }))
-        // Linux 无 NLTokenizer，bigram 回退至少应保留「城隍」「隍庙」等连续词元。
-        #expect(segmentedWords.contains { $0.contains("城隍") || $0.contains("隍庙") })
+        #expect(recalled.contains(where: { $0.text.contains("青铜香炉") }))
     }
 
-    @Test("grepManuscriptDetailed 固定保留最早与最新命中，并准确报告正则错误")
-    func grepTimeBucketPinsEndpointsAndReportsRegexError() {
+    @Test("grepManuscriptDetailed 固定保留最早与最新命中并遵守 causalLimit")
+    func grepTimeBucketPinsEndpoints() {
         var lines = ["第1页开端：林昭初入茶馆。"]
         for idx in 2...12 {
             lines.append("第\(idx)段：林昭翻看泛黄卷宗第\(idx)页。")
@@ -73,9 +80,12 @@ struct CoreManuscriptIndexTests {
         #expect(result.matches.first?.contextSnippet.contains("第1页开端") == true)
         #expect(result.matches.last?.contextSnippet.contains("青铜令牌") == true)
         #expect(result.matches.allSatisfy { !$0.contextSnippet.contains("仙界") })
+    }
 
+    @Test("grepManuscriptDetailed 准确报告无效正则表达式错误")
+    func grepReportsInvalidRegex() {
         let invalid = ManuscriptIndex.grepManuscriptDetailed(
-            pages: [pageOne],
+            pages: ["林昭初入茶馆。"],
             pattern: "[unclosed",
             regex: true
         )
@@ -120,8 +130,8 @@ struct CoreManuscriptIndexTests {
         #expect(!combined.contains("站在客栈二楼"))
     }
 
-    @Test("别名展开时间分桶取样与领域专名分词过滤停用词")
-    func aliasTimeBucketsAndDomainLexicon() {
+    @Test("别名展开时间分桶取样覆盖中段页面")
+    func aliasTimeBucketsSampleMiddlePages() {
         let pages = (0..<12).map { idx -> String in
             idx == 5
                 ? "第\(idx + 1)页：青衫客在破庙里取出了青铜匣。\n"
@@ -137,7 +147,10 @@ struct CoreManuscriptIndexTests {
         #expect(bucket.matches.count == 5)
         #expect(bucket.matches.contains { $0.pageIndex >= 3 && $0.pageIndex <= 8 })
         #expect(!bucket.pageDistributionSummary.isEmpty)
+    }
 
+    @Test("领域专名分词保留专名并过滤停用词")
+    func domainLexiconTokenization() {
         let tokens = ManuscriptIndex.tokenize(
             "他的青云剑藏在北境幽篁谷里",
             domainTerms: ["青云剑", "幽篁谷"]

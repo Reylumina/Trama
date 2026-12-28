@@ -47,15 +47,14 @@ struct CoreRecallPromptBuilderTests {
         #expect(preparedWhole.mode == .wholeManuscript)
     }
 
-    @Test("长文工具模式与保底模式")
-    func longModes() {
-        let weakManuscript = Self.makeLongManuscript()
+    @Test("长文工具模式：弱命中时不注入预检段落并保留历史")
+    func longToolModeWeakPrefetch() {
         var config = MusePromptConfig()
         config.enableRecallTools = true
         config.providerSupportsTools = true
-        let weakToolSnapshot = MusePromptSnapshot(
+        let snapshot = MusePromptSnapshot(
             action: .send(instruction: "继续写风从山谷穿过、灯影摇动旧窗的场景"),
-            manuscript: weakManuscript,
+            manuscript: Self.makeLongManuscript(),
             messages: [],
             config: config,
             projectID: "p-long-tool",
@@ -65,49 +64,41 @@ struct CoreRecallPromptBuilderTests {
             inputBudget: 16_000,
             streamingEnabled: true
         )
-        let weakPrepared = MusePromptBuilder.prepare(weakToolSnapshot)
-        #expect(weakPrepared.mode == .longTool)
-        #expect(weakPrepared.tools.map(\.name) == [
+        let prepared = MusePromptBuilder.prepare(snapshot)
+        #expect(prepared.mode == .longTool)
+        #expect(prepared.tools.map(\.name) == [
             MuseRecallTools.searchManuscriptName,
             MuseRecallTools.readManuscriptName,
             MuseRecallTools.restoreTurnName,
         ])
-        #expect(weakPrepared.tools.count == 3)
-        #expect(MuseRecallTools.maxStepsPerTurn == 6)
-        #expect(!weakPrepared.toolManuscript.isEmpty)
-        #expect(weakPrepared.toolIndex != nil)
-        #expect(weakPrepared.recallPassageCount == 0)
-        #expect(weakPrepared.deliveredParagraphNumbers.contains(45))
+        #expect(!prepared.toolManuscript.isEmpty)
+        #expect(prepared.toolIndex != nil)
+        #expect(prepared.recallPassageCount == 0)
+        #expect(prepared.deliveredParagraphNumbers.contains(45))
 
-        let weakToolText = weakPrepared.messages.map(\.content).joined(separator: "\n")
-        #expect(weakToolText.contains("全书章节目录"))
-        #expect(!weakToolText.contains("首轮高关联完整段落预检"))
-        #expect(!weakToolText.contains("首轮预检未命中"))
-        #expect(weakToolText.contains("当前正文尾段"))
+        let text = prepared.messages.map(\.content).joined(separator: "\n")
+        #expect(text.contains("全书章节目录"))
+        #expect(!text.contains("首轮高关联完整段落预检"))
+        #expect(!text.contains("首轮预检未命中"))
+        #expect(text.contains("当前正文尾段"))
+        #expect(text.contains(MusePromptBuilder.toolInstruction))
+        #expect(!text.contains("list_chapters") && !text.contains("grep_manuscript") && !text.contains("find_passages"))
+        #expect(prepared.estimatedInputTokens <= 16_000)
 
-        var toolHistorySnapshot = weakToolSnapshot
-        toolHistorySnapshot.messages = [
+        var historySnapshot = snapshot
+        historySnapshot.messages = [
             ChatMessage(role: .user, content: "早期用户指令"),
             ChatMessage(role: .assistant, content: "早期助手回复"),
         ]
-        let toolHistoryPrepared = MusePromptBuilder.prepare(toolHistorySnapshot)
-        #expect(toolHistoryPrepared.toolHistory.map(\.content) == ["早期用户指令", "早期助手回复"])
-        #expect(
-            weakToolText.contains(MusePromptBuilder.toolInstruction)
-                && weakToolText.contains(MuseRecallTools.searchManuscriptName)
-                && weakToolText.contains(MuseRecallTools.readManuscriptName)
-                && weakToolText.contains(MuseRecallTools.restoreTurnName)
-        )
-        #expect(
-            !weakToolText.contains("list_chapters")
-                && !weakToolText.contains("grep_manuscript")
-                && !weakToolText.contains("find_passages")
-                && !weakToolText.contains("read_around")
-                && !weakToolText.contains("read_chapter")
-        )
-        #expect(weakPrepared.estimatedInputTokens <= 16_000)
+        #expect(MusePromptBuilder.prepare(historySnapshot).toolHistory.map(\.content) == ["早期用户指令", "早期助手回复"])
+    }
 
-        let strongSnapshot = MusePromptSnapshot(
+    @Test("长文工具模式：强命中时注入首轮预检段落并标记已读")
+    func longToolModeStrongPrefetch() {
+        var config = MusePromptConfig()
+        config.enableRecallTools = true
+        config.providerSupportsTools = true
+        let snapshot = MusePromptSnapshot(
             action: .send(instruction: "继续写“铜钥匙藏在旧钟楼”的场景"),
             manuscript: Self.makeStrongRecallLongManuscript(),
             messages: [],
@@ -119,27 +110,45 @@ struct CoreRecallPromptBuilderTests {
             inputBudget: 16_000,
             streamingEnabled: true
         )
-        let strongPrepared = MusePromptBuilder.prepare(strongSnapshot)
-        #expect(strongPrepared.mode == .longTool)
-        #expect(strongPrepared.recallPassageCount > 0)
-        let strongToolText = strongPrepared.messages.map(\.content).joined(separator: "\n")
-        #expect(strongToolText.contains("首轮高关联完整段落预检"))
-        #expect(!strongToolText.contains("首轮预检未命中"))
-        #expect(strongPrepared.deliveredParagraphNumbers.contains(5))
-        #expect(strongPrepared.deliveredParagraphNumbers.contains(45))
-        #expect(strongPrepared.estimatedInputTokens <= 16_000)
+        let prepared = MusePromptBuilder.prepare(snapshot)
+        #expect(prepared.mode == .longTool)
+        #expect(prepared.recallPassageCount > 0)
+        let text = prepared.messages.map(\.content).joined(separator: "\n")
+        #expect(text.contains("首轮高关联完整段落预检"))
+        #expect(!text.contains("首轮预检未命中"))
+        #expect(prepared.deliveredParagraphNumbers.contains(5))
+        #expect(prepared.deliveredParagraphNumbers.contains(45))
+        #expect(prepared.estimatedInputTokens <= 16_000)
+    }
 
-        var fallbackConfig = config
-        fallbackConfig.enableRecallTools = false
-        var fallbackSnapshot = weakToolSnapshot
-        fallbackSnapshot.config = fallbackConfig
+    @Test("长文保底模式与非流式自动降级")
+    func longFallbackAndNonStreamingDowngrade() {
+        var toolConfig = MusePromptConfig()
+        toolConfig.enableRecallTools = true
+        toolConfig.providerSupportsTools = true
+        let weakSnapshot = MusePromptSnapshot(
+            action: .send(instruction: "继续写风从山谷穿过、灯影摇动旧窗的场景"),
+            manuscript: Self.makeLongManuscript(),
+            messages: [],
+            config: toolConfig,
+            projectID: "p-long-tool",
+            bodyPromptSendWhole: false,
+            bodyPromptTailCodePoints: 5_000,
+            continuationAnchor: nil,
+            inputBudget: 16_000,
+            streamingEnabled: true
+        )
+        let toolPrepared = MusePromptBuilder.prepare(weakSnapshot)
+
+        var fallbackSnapshot = weakSnapshot
+        fallbackSnapshot.config.enableRecallTools = false
         fallbackSnapshot.projectID = "p-long-fallback"
         let fallbackPrepared = MusePromptBuilder.prepare(fallbackSnapshot)
         #expect(fallbackPrepared.mode == .longFallback)
         #expect(fallbackPrepared.tools.isEmpty)
         #expect(fallbackPrepared.recallBudgetTokens > 0)
         #expect(fallbackPrepared.recallBudgetTokens <= 12_000)
-        #expect(fallbackPrepared.recallBudgetTokens > weakPrepared.recallBudgetTokens)
+        #expect(fallbackPrepared.recallBudgetTokens > toolPrepared.recallBudgetTokens)
         #expect(fallbackPrepared.recallPassageCount > 0)
         let fallbackText = fallbackPrepared.messages.map(\.content).joined(separator: "\n")
         #expect(fallbackText.contains("高预算段落级完整召回"))
@@ -148,10 +157,9 @@ struct CoreRecallPromptBuilderTests {
         #expect(fallbackPrepared.deliveredParagraphNumbers.contains(45))
         #expect(fallbackPrepared.estimatedInputTokens <= 16_000)
 
-        var nonStreaming = weakToolSnapshot
+        var nonStreaming = weakSnapshot
         nonStreaming.streamingEnabled = false
-        let nonStreamingPrepared = MusePromptBuilder.prepare(nonStreaming)
-        #expect(nonStreamingPrepared.mode == .longFallback)
+        #expect(MusePromptBuilder.prepare(nonStreaming).mode == .longFallback)
     }
 
     @Test("剩余预算模型与尾段优先")
@@ -175,9 +183,7 @@ struct CoreRecallPromptBuilderTests {
             inputBudget: 200_000,
             streamingEnabled: true
         )
-        let highToolPrepared = MusePromptBuilder.prepare(highToolSnapshot)
-        #expect(highToolPrepared.mode == .longTool)
-        #expect(highToolPrepared.recallBudgetTokens == 3_200)
+        #expect(MusePromptBuilder.prepare(highToolSnapshot).recallBudgetTokens == 3_200)
 
         var highFallbackSnapshot = highToolSnapshot
         highFallbackSnapshot.config = fallbackConfig
@@ -201,119 +207,45 @@ struct CoreRecallPromptBuilderTests {
         let tightPrepared = MusePromptBuilder.prepare(tightSnapshot)
         #expect(tightPrepared.mode == .longTool)
         #expect(tightPrepared.recallBudgetTokens == 0)
-        let tightText = tightPrepared.messages.map(\.content).joined(separator: "\n")
-        #expect(tightText.contains("当前正文尾段"))
+        #expect(tightPrepared.messages.map(\.content).joined(separator: "\n").contains("当前正文尾段"))
         #expect(tightPrepared.estimatedInputTokens <= 4_000)
     }
 
-    @Test("同章省略标记与已读段号过滤")
-    func omissionMarkers() {
-        let first = RecalledPassage(
-            id: "1-1-2",
-            chapterNumber: 1,
-            chapterTitle: "分隔",
-            startParagraph: 1,
-            endParagraph: 2,
-            text: "第一段\n\n第二段",
-            score: 1,
-            estimatedTokens: 20
-        )
-        let rangedNext = RecalledPassage(
-            id: "1-5-6",
-            chapterNumber: 1,
-            chapterTitle: "分隔",
-            startParagraph: 5,
-            endParagraph: 6,
-            text: "第五段\n\n第六段",
-            score: 1,
-            estimatedTokens: 20
-        )
-        let expectedRangeToolMarker = MusePromptBuilder.omissionMarker(
-            startParagraph: 3,
-            endParagraph: 4,
-            enableTools: true
-        )
-        let expectedRangeFallbackMarker = MusePromptBuilder.omissionMarker(
-            startParagraph: 3,
-            endParagraph: 4,
-            enableTools: false
-        )
-        let expectedSingleToolMarker = MusePromptBuilder.omissionMarker(
-            startParagraph: 3,
-            endParagraph: 3,
-            enableTools: true
-        )
-        let expectedSingleFallbackMarker = MusePromptBuilder.omissionMarker(
-            startParagraph: 3,
-            endParagraph: 3,
-            enableTools: false
-        )
-        #expect(
-            expectedRangeToolMarker.contains("第 3–4 段")
-                && expectedRangeToolMarker.contains(MuseRecallTools.readManuscriptName)
-                && expectedRangeFallbackMarker.contains("第 3–4 段")
-                && !expectedRangeFallbackMarker.contains(MuseRecallTools.readManuscriptName)
-                && expectedSingleToolMarker.contains("第 3 段")
-                && !expectedSingleToolMarker.contains("–")
-                && expectedSingleFallbackMarker.contains("第 3 段")
-                && !expectedSingleFallbackMarker.contains(MuseRecallTools.readManuscriptName)
-        )
+    @Test("formatRecalledPassages 为同章间隔输出省略标记并跳过跨章")
+    func omissionMarkerFormatting() {
+        let first = RecalledPassage(id: "1-1-2", chapterNumber: 1, chapterTitle: "分隔", startParagraph: 1, endParagraph: 2, text: "第一段\n\n第二段", score: 1, estimatedTokens: 20)
+        let rangedNext = RecalledPassage(id: "1-5-6", chapterNumber: 1, chapterTitle: "分隔", startParagraph: 5, endParagraph: 6, text: "第五段\n\n第六段", score: 1, estimatedTokens: 20)
+        let adjacentNext = RecalledPassage(id: "1-4-5", chapterNumber: 1, chapterTitle: "分隔", startParagraph: 4, endParagraph: 5, text: "第四段\n\n第五段", score: 1, estimatedTokens: 20)
+        let otherChapter = RecalledPassage(id: "2-8-9", chapterNumber: 2, chapterTitle: "后章", startParagraph: 8, endParagraph: 9, text: "第八段\n\n第九段", score: 1, estimatedTokens: 20)
 
-        let toolFormatted = MusePromptBuilder.formatRecalledPassages(
-            [first, rangedNext],
-            enableTools: true
-        )
-        #expect(toolFormatted.contains(expectedRangeToolMarker))
-        let fallbackFormatted = MusePromptBuilder.formatRecalledPassages(
-            [first, rangedNext],
-            enableTools: false
-        )
-        #expect(fallbackFormatted.contains(expectedRangeFallbackMarker))
+        let rangeTool = MusePromptBuilder.omissionMarker(startParagraph: 3, endParagraph: 4, enableTools: true)
+        let rangeFallback = MusePromptBuilder.omissionMarker(startParagraph: 3, endParagraph: 4, enableTools: false)
+        let singleTool = MusePromptBuilder.omissionMarker(startParagraph: 3, endParagraph: 3, enableTools: true)
+        let singleFallback = MusePromptBuilder.omissionMarker(startParagraph: 3, endParagraph: 3, enableTools: false)
 
-        let adjacentNext = RecalledPassage(
-            id: "1-4-5",
-            chapterNumber: 1,
-            chapterTitle: "分隔",
-            startParagraph: 4,
-            endParagraph: 5,
-            text: "第四段\n\n第五段",
-            score: 1,
-            estimatedTokens: 20
-        )
-        #expect(
-            MusePromptBuilder.formatRecalledPassages([first, adjacentNext], enableTools: true)
-                .contains(expectedSingleToolMarker)
-        )
-        #expect(
-            MusePromptBuilder.formatRecalledPassages([first, adjacentNext], enableTools: false)
-                .contains(expectedSingleFallbackMarker)
-        )
+        #expect(rangeTool.contains("第 3–4 段") && rangeTool.contains(MuseRecallTools.readManuscriptName))
+        #expect(rangeFallback.contains("第 3–4 段") && !rangeFallback.contains(MuseRecallTools.readManuscriptName))
+        #expect(singleTool.contains("第 3 段") && !singleTool.contains("–"))
+        #expect(singleFallback.contains("第 3 段") && !singleFallback.contains(MuseRecallTools.readManuscriptName))
 
-        let otherChapter = RecalledPassage(
-            id: "2-8-9",
-            chapterNumber: 2,
-            chapterTitle: "后章",
-            startParagraph: 8,
-            endParagraph: 9,
-            text: "第八段\n\n第九段",
-            score: 1,
-            estimatedTokens: 20
-        )
-        let crossChapterFormatted = MusePromptBuilder.formatRecalledPassages(
-            [first, otherChapter],
-            enableTools: true
-        )
-        #expect(!crossChapterFormatted.contains("此处省略"))
+        #expect(MusePromptBuilder.formatRecalledPassages([first, rangedNext], enableTools: true).contains(rangeTool))
+        #expect(MusePromptBuilder.formatRecalledPassages([first, rangedNext], enableTools: false).contains(rangeFallback))
+        #expect(MusePromptBuilder.formatRecalledPassages([first, adjacentNext], enableTools: true).contains(singleTool))
+        #expect(MusePromptBuilder.formatRecalledPassages([first, adjacentNext], enableTools: false).contains(singleFallback))
+        #expect(!MusePromptBuilder.formatRecalledPassages([first, otherChapter], enableTools: true).contains("此处省略"))
+    }
 
-        let manuscript = Self.makeOmissionMarkerManuscript()
+    @Test("端到端装配中的省略标记不会误标已读段号")
+    func omissionMarkersInPreparedPrompt() {
         var toolConfig = MusePromptConfig()
         toolConfig.enableRecallTools = true
         toolConfig.providerSupportsTools = true
-        var fallbackConfig = toolConfig
-        fallbackConfig.enableRecallTools = false
+        let expectedRangeToolMarker = MusePromptBuilder.omissionMarker(startParagraph: 3, endParagraph: 4, enableTools: true)
+        let expectedRangeFallbackMarker = MusePromptBuilder.omissionMarker(startParagraph: 3, endParagraph: 4, enableTools: false)
+
         let snapshot = MusePromptSnapshot(
             action: .send(instruction: "继续写“铜钥匙”的场景"),
-            manuscript: manuscript,
+            manuscript: Self.makeOmissionMarkerManuscript(),
             messages: [],
             config: toolConfig,
             projectID: "p-omission-tool",
@@ -325,13 +257,12 @@ struct CoreRecallPromptBuilderTests {
         )
         let toolPrepared = MusePromptBuilder.prepare(snapshot)
         #expect(toolPrepared.mode == .longTool)
-        let toolText = toolPrepared.messages.map(\.content).joined(separator: "\n")
-        #expect(toolText.contains(expectedRangeToolMarker))
+        #expect(toolPrepared.messages.map(\.content).joined(separator: "\n").contains(expectedRangeToolMarker))
         #expect(!toolPrepared.deliveredParagraphNumbers.contains(3))
         #expect(!toolPrepared.deliveredParagraphNumbers.contains(4))
 
         var fallbackSnapshot = snapshot
-        fallbackSnapshot.config = fallbackConfig
+        fallbackSnapshot.config.enableRecallTools = false
         fallbackSnapshot.projectID = "p-omission-fallback"
         let fallbackPrepared = MusePromptBuilder.prepare(fallbackSnapshot)
         #expect(fallbackPrepared.mode == .longFallback)
@@ -413,17 +344,8 @@ struct CoreRecallPromptBuilderTests {
         #expect(historyText.contains("最近一轮助手回复"))
         #expect(prepared.estimatedInputTokens <= historyBudget)
 
-        let summaryMessage = ChatMessage(
-            role: .user,
-            content: "原始长内容不应发送",
-            contextMode: .summaryOnly,
-            prunedSummary: "这是前情摘要"
-        )
-        let excludedMessage = ChatMessage(
-            role: .assistant,
-            content: "排除内容不应发送",
-            contextMode: .excluded
-        )
+        let summaryMessage = ChatMessage(role: .user, content: "原始长内容不应发送", contextMode: .summaryOnly, prunedSummary: "这是前情摘要")
+        let excludedMessage = ChatMessage(role: .assistant, content: "排除内容不应发送", contextMode: .excluded)
         let modeSnapshot = MusePromptSnapshot(
             action: .send(instruction: "继续"),
             manuscript: Self.shortManuscript,
@@ -435,15 +357,13 @@ struct CoreRecallPromptBuilderTests {
             continuationAnchor: nil,
             inputBudget: 16_000
         )
-        let modePrepared = MusePromptBuilder.prepare(modeSnapshot)
-        let modeText = modePrepared.messages.map(\.content).joined(separator: "\n")
+        let modeText = MusePromptBuilder.prepare(modeSnapshot).messages.map(\.content).joined(separator: "\n")
         #expect(modeText.contains("[前情摘要：这是前情摘要]"))
         #expect(!modeText.contains("原始长内容不应发送"))
         #expect(!modeText.contains("排除内容不应发送"))
 
-        let reasoningMessage = ChatMessage(role: .assistant, content: "回答")
         let withReasoning = PromptPrimitives.llmMessages(
-            from: [reasoningMessage],
+            from: [ChatMessage(role: .assistant, content: "回答")],
             reasoningPolicy: .none
         )
         #expect(withReasoning.first?.reasoningContent == nil)
@@ -487,15 +407,13 @@ struct CoreRecallPromptBuilderTests {
         nextSnapshot.reFoldBoundary = boundary
         nextSnapshot.messages.append(ChatMessage(role: .user, content: "补一句"))
         nextSnapshot.messages.append(ChatMessage(role: .assistant, content: "收到"))
-        let nextPrepared = MusePromptBuilder.prepare(nextSnapshot)
-        #expect(nextPrepared.updatedReFoldBoundary?.boundaryTurnIndex == boundary.boundaryTurnIndex)
+        #expect(MusePromptBuilder.prepare(nextSnapshot).updatedReFoldBoundary?.boundaryTurnIndex == boundary.boundaryTurnIndex)
     }
 
     @Test("选区改写提示词装配")
     func rewritePrompt() {
         let manuscript = "前文衔接内容。待改写的原句。后文衔接内容。"
-        let ns = manuscript as NSString
-        let range = ns.range(of: "待改写的原句")
+        let range = (manuscript as NSString).range(of: "待改写的原句")
         var config = MusePromptConfig()
         config.globalPreset = "REWRITE-PRESET"
         config.aiFlavorRules = "REWRITE-FLAVOR"
@@ -531,16 +449,11 @@ struct CoreRecallPromptBuilderTests {
             inputBudget: 6_000
         )
         let result = try MusePromptBuilder.retryAfterTrimming(snapshot)
-        guard case .prepared(let prepared) = result else {
-            Issue.record("全量超预算时应能通过裁剪正文末尾重试成功，实际 \(result)")
-            return
-        }
-        #expect(prepared.estimatedInputTokens <= 6_000)
-        let text = prepared.messages.map(\.content).joined(separator: "\n")
-        #expect(text.contains("风从山谷穿过"))
+        let prepared: MusePreparedPrompt? = if case .prepared(let value) = result { value } else { nil }
+        let unwrapped = try #require(prepared, "全量超预算时应能通过裁剪正文末尾重试成功")
+        #expect(unwrapped.estimatedInputTokens <= 6_000)
+        #expect(unwrapped.messages.map(\.content).joined(separator: "\n").contains("风从山谷穿过"))
     }
-
-    // MARK: - 样本构造
 
     private static func makeLongManuscript() -> String {
         let paragraphs = (1...45).map { number -> String in

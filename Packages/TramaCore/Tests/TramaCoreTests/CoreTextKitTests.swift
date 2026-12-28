@@ -5,7 +5,8 @@ import Testing
 @Suite("CoreTextKit", .tags(.text))
 struct CoreTextKitTests {
 
-    @Test func utf16BoundarySurrogateAndTail() {
+    @Test("UTF-16 代理对边界对齐与码点尾切片")
+    func utf16BoundarySurrogateAndTail() {
         let emoji = "甲😀乙"
         let ns = NSString(string: emoji)
         #expect(ns.length == 4)
@@ -15,7 +16,8 @@ struct CoreTextKitTests {
         #expect(UTF16Boundary.codePointTail("甲乙丙丁戊", limit: 3) == "丙丁戊")
     }
 
-    @Test func chapterScannerAndBodyBlocks() {
+    @Test("章节扫描与正文块索引")
+    func chapterScannerAndBodyBlocks() {
         let manuscript = """
         第一章 雨夜车站
 
@@ -35,7 +37,8 @@ struct CoreTextKitTests {
         #expect(ns.substring(with: blocks[3].range) == "钟楼的指针停在午夜前五分。")
     }
 
-    @Test func chapterScannerHandlesMultilingualIFMarkdownAndFalsePositives() {
+    @Test("章节扫描兼容多语种、IF、Markdown 并过滤误判")
+    func chapterScannerHandlesMultilingualIFMarkdownAndFalsePositives() {
         let text = """
         # 序章 归来
         正文段落。
@@ -82,7 +85,8 @@ struct CoreTextKitTests {
         )
     }
 
-    @Test func bm25fEngineRanksFieldWeightHigher() {
+    @Test("BM25F 提升标题字段权重排名")
+    func bm25fEngineRanksFieldWeightHigher() {
         let specs = [
             BM25FEngine.FieldSpec(name: "title", weight: 3.0, b: 0.35),
             BM25FEngine.FieldSpec(name: "body", weight: 1.0, b: 0.75),
@@ -101,7 +105,8 @@ struct CoreTextKitTests {
         #expect(hits.first?.id == "titleHit")
     }
 
-    @Test func bm25fInvertedIndexMatchesRankAndScopedStats() {
+    @Test("BM25F 倒排索引与全量排序及作用域统计一致")
+    func bm25fInvertedIndexMatchesRankAndScopedStats() {
         let specs = [
             BM25FEngine.FieldSpec(name: "title", weight: 3.0, b: 0.35),
             BM25FEngine.FieldSpec(name: "body", weight: 1.0, b: 0.75),
@@ -173,7 +178,8 @@ struct CoreTextKitTests {
         )
     }
 
-    @Test func promptTemplateSinglePassAvoidsDoubleSubstitution() {
+    @Test("PromptTemplate 单遍替换避免二次插值")
+    func promptTemplateSinglePassAvoidsDoubleSubstitution() {
         let rendered = PromptTemplate.render(
             "A={{a}} B={{b}}",
             ["a": "{{b}}", "b": "REAL"]
@@ -181,13 +187,15 @@ struct CoreTextKitTests {
         #expect(rendered == "A={{b}} B=REAL")
     }
 
-    @Test func utf16AlignForwardHandlesTrailingSurrogate() {
+    @Test("UTF-16 向前对齐兼容末尾代理对")
+    func utf16AlignForwardHandlesTrailingSurrogate() {
         let ns = "A😀" as NSString
         #expect(ns.length == 3)
         #expect(UTF16Boundary.alignForward(2, in: ns) == 3)
     }
 
-    @Test func bm25fClampsOutOfRangeDocumentFrequency() {
+    @Test("BM25F 钳制越界文档频次并保持分数有限")
+    func bm25fClampsOutOfRangeDocumentFrequency() {
         let stats = BM25FEngine.CorpusStats(
             documentCount: 1,
             fieldTokenTotals: ["body": 2],
@@ -206,7 +214,8 @@ struct CoreTextKitTests {
         #expect(score?.isFinite == true)
     }
 
-    @Test func chapterScannerMatchesChineseCommaAndNoSpaceTitles() {
+    @Test("章节扫描匹配中文逗号与无空格章标题")
+    func chapterScannerMatchesChineseCommaAndNoSpaceTitles() {
         let sample = """
         第一章 你好，世界
         正文内容。

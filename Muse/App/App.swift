@@ -57,8 +57,8 @@ struct MuseApp: App {
             if SelfCheck.isRequested {
                 // 通过 `-runSelfCheck` 参数执行自检，将结果输出至日志后退出。
                 Color.clear
-                    .onAppear {
-                        let code = SelfCheck.run()
+                    .task {
+                        let code = await SelfCheck.run()
                         exit(code)
                     }
             } else if let store {

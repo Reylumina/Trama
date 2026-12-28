@@ -25,13 +25,15 @@ private actor MockLLMHTTPExecutor: LLMHTTPExecutor {
         let next = queue.isEmpty
             ? StubResponse(status: 500, body: Data("unexpected".utf8))
             : queue.removeFirst()
-        let url = request.url ?? URL(string: "https://example.test")!
-        let http = HTTPURLResponse(
-            url: url,
-            statusCode: next.status,
-            httpVersion: "HTTP/1.1",
-            headerFields: nil
-        )!
+        let url = try #require(request.url ?? URL(string: "https://example.test"))
+        let http = try #require(
+            HTTPURLResponse(
+                url: url,
+                statusCode: next.status,
+                httpVersion: "HTTP/1.1",
+                headerFields: nil
+            )
+        )
         return (next.body, http)
     }
 
@@ -110,8 +112,7 @@ struct CoreLLMTransportTests {
             apiKey: "sk-test",
             provider: provider
         )
-        let env = LLMTransportEnvironment.inMemory(executor: executor)
-        let client = LLMTransportClient(codec: codec, environment: env)
+        let client = LLMTransportClient(codec: codec, environment: .inMemory(executor: executor))
         let request = LLMRequest(
             model: "test-model",
             messages: [.user("hello")],
@@ -159,15 +160,18 @@ struct CoreLLMTransportTests {
             ),
             environment: .inMemory(executor: executor)
         )
-        await #expect(throws: LLMError.self) {
+        await #expect {
             _ = try await client.complete(
                 LLMRequest(model: "deepseek-flash", messages: [.user("hi")], stream: false)
             )
+        } throws: { error in
+            if case LLMError.emptyResponse = error { return true }
+            return false
         }
     }
 
-    @Test("LLMHTTPTransport.drain 按 errorDrainLimitBytes 截断且识别 4xx 思考错误与 SSE 错误块")
-    func transportDrainLimitAndErrorClassification() async throws {
+    @Test("LLMHTTPTransport.drain 按 errorDrainLimitBytes 截断超长错误体")
+    func transportDrainTruncatesOversizedBody() async throws {
         let oversized = AsyncThrowingStream<Data, Error> { continuation in
             continuation.yield(Data(repeating: 0x41, count: 10_000))
             continuation.yield(Data(repeating: 0x42, count: 10_000))
@@ -175,30 +179,49 @@ struct CoreLLMTransportTests {
         }
         let drained = try await LLMHTTPTransport.drain(oversized)
         #expect(drained.utf8.count == LLMHTTPTransport.errorDrainLimitBytes)
+    }
 
-        #expect(LLMHTTPTransport.isUnsupportedReasoning(status: 400, body: "Unsupported parameter: reasoning_effort"))
-        #expect(LLMHTTPTransport.isUnsupportedReasoning(status: 422, body: "unknown field enable_thinking"))
-        #expect(LLMHTTPTransport.isUnsupportedReasoning(status: 400, body: "reasoning is mandatory"))
-        #expect(LLMHTTPTransport.isUnsupportedReasoning(status: 400, body: "推理不可关闭"))
-        #expect(!LLMHTTPTransport.isUnsupportedReasoning(status: 500, body: "reasoning is mandatory"))
-        #expect(!LLMHTTPTransport.isUnsupportedReasoning(status: 400, body: "invalid model"))
+    @Test(
+        "isUnsupportedReasoning 分类 4xx 思考参数错误",
+        arguments: [
+            (400, "Unsupported parameter: reasoning_effort", true),
+            (422, "unknown field enable_thinking", true),
+            (400, "reasoning is mandatory", true),
+            (400, "推理不可关闭", true),
+            (500, "reasoning is mandatory", false),
+            (400, "invalid model", false),
+        ]
+    )
+    func unsupportedReasoningClassification(status: Int, body: String, expected: Bool) {
+        #expect(LLMHTTPTransport.isUnsupportedReasoning(status: status, body: body) == expected)
+    }
 
-        #expect(AnthropicClient.isUnsupportedThinking(status: 400, body: "output_config is invalid"))
-        #expect(AnthropicClient.isUnsupportedThinking(status: 400, body: "thinking.type not supported"))
-        #expect(!AnthropicClient.isUnsupportedThinking(status: 401, body: "thinking"))
-        #expect(!AnthropicClient.isUnsupportedThinking(status: 400, body: "invalid model"))
+    @Test(
+        "AnthropicClient.isUnsupportedThinking 分类 4xx 思考参数错误",
+        arguments: [
+            (400, "output_config is invalid", true),
+            (400, "thinking.type not supported", true),
+            (401, "thinking", false),
+            (400, "invalid model", false),
+        ]
+    )
+    func anthropicUnsupportedThinkingClassification(status: Int, body: String, expected: Bool) {
+        #expect(AnthropicClient.isUnsupportedThinking(status: status, body: body) == expected)
+    }
 
+    @Test("decodeCompletion 将 JSON 错误块映射为 streamError")
+    func decodeCompletionMapsErrorPayload() {
         let errorJSON = #"{"error":{"message":"rate limit exceeded","type":"rate_limit"}}"#
         let codec = OpenAICompatibleClient(
             baseURL: "https://mock.example/v1",
             apiKey: "sk-test",
             provider: ProviderSetting(kind: .openAICompatible, baseURL: "https://mock.example/v1", model: "m")
         )
-        do {
+        #expect {
             _ = try codec.decodeCompletion(from: Data(errorJSON.utf8))
-            Issue.record("预期抛出 streamError")
-        } catch let LLMError.streamError(detail) {
-            #expect(detail == "rate_limit：rate limit exceeded")
+        } throws: { error in
+            guard case let LLMError.streamError(detail) = error else { return false }
+            return detail == "rate_limit：rate limit exceeded"
         }
         #expect(LLMError.streamError(detail: "x").localizedDescription == "生成中断：x")
     }
@@ -213,32 +236,27 @@ struct CoreLLMTransportTests {
                 throw URLError(.cancelled)
             }
         }
-        let req = URLRequest(url: URL(string: "https://mock.example/v1/chat/completions")!)
-        do {
+        let url = try #require(URL(string: "https://mock.example/v1/chat/completions"))
+        let req = URLRequest(url: url)
+        await #expect {
             _ = try await LLMHTTPTransport.openBytes(req, executor: CancellingExecutor())
-            Issue.record("预期抛出 LLMError.cancelled")
-        } catch LLMError.cancelled {
-            // 预期结果
+        } throws: { error in
+            if case LLMError.cancelled = error { return true }
+            return false
         }
     }
 
     @Test("listModels 将解析出的模型能力与上下文窗口写入注入的 thinkingCache")
     func listModelsRecordsIntoInjectedCache() async throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("list-models-cache-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let (cache, dir, _) = try TestHelpers.makeIsolatedThinkingCache(prefix: "list-models-cache")
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let cache = ModelThinkingCache(fileURL: dir.appendingPathComponent("specs.json"))
-        let body = """
-        {"data":[{"id":"m-1","context_length":262144,"thinking_levels":["low","high"]}]}
-        """.data(using: .utf8)!
+        let body = Data(#"{"data":[{"id":"m-1","context_length":262144,"thinking_levels":["low","high"]}]}"#.utf8)
         let executor = MockLLMHTTPExecutor(responses: [.init(status: 200, body: body)])
         let provider = ProviderSetting(id: "di-p", kind: .openAICompatible, baseURL: "https://mock.example/v1", model: "m-1")
-        let env = LLMTransportEnvironment.inMemory(executor: executor, thinkingCache: cache)
         let client = LLMTransportClient(
             codec: OpenAICompatibleClient(baseURL: provider.wireBaseURL, apiKey: "sk-test", provider: provider),
-            environment: env
+            environment: .inMemory(executor: executor, thinkingCache: cache)
         )
         let ids = try await client.listModels()
         #expect(ids == ["m-1"])
@@ -265,9 +283,8 @@ struct CoreLLMTransportTests {
             parallelToolCalls: false,
             omitThinking: true
         )
-        let first = try JSONDecoder().decode(
-            JSONValue.self,
-            from: OpenAICompatibleClient.requestBody(
+        let first = try TestHelpers.decodeJSONObject(
+            OpenAICompatibleClient.requestBody(
                 for: req,
                 provider: ProviderSetting(kind: .deepseek, model: "deepseek-flash", thinkingLevel: .high)
             )
@@ -278,12 +295,17 @@ struct CoreLLMTransportTests {
         #expect(first["tools"]?.arrayValue?.count == 1)
     }
 
-    @Test("LLM 取消错误三形状归一化，超时不被误判为取消")
-    func cancellationShapeNormalization() {
-        #expect(CancellationError().isLLMCancellation)
-        #expect(LLMError.cancelled.isLLMCancellation)
-        #expect(URLError(.cancelled).isLLMCancellation)
-        #expect(!URLError(.timedOut).isLLMCancellation)
+    @Test(
+        "LLM 取消错误三形状归一化，超时不被误判为取消",
+        arguments: [
+            (CancellationError() as any Error, true),
+            (LLMError.cancelled as any Error, true),
+            (URLError(.cancelled) as any Error, true),
+            (URLError(.timedOut) as any Error, false),
+        ]
+    )
+    func cancellationShapeNormalization(error: any Error, expected: Bool) {
+        #expect(error.isLLMCancellation == expected)
     }
 
     @Test("LLMTokenUsage 服务端回报优先、部分补齐、回退估算与零产出不计费")

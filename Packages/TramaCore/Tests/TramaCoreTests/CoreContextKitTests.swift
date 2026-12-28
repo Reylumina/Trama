@@ -15,7 +15,8 @@ struct CoreContextKitTests {
         #expect(TokenEstimator.estimate(text) == expected)
     }
 
-    @Test func tokenEstimatorScalarsAndSlices() {
+    @Test("TokenEstimator 区分空白与非空白标点权重并支持数组切片")
+    func tokenEstimatorScalarsAndSlices() {
         let whitespaceValues: [UInt32] = [
             0x20, 0x09, 0x0A, 0x0B, 0x0C, 0x0D,
             0x0085, 0x00A0, 0x1680,
@@ -51,7 +52,8 @@ struct CoreContextKitTests {
         #expect(TokenEstimator.estimate(messages: slice) < TokenEstimator.estimate(messages: messages))
     }
 
-    @Test func promptBudgetEnforcesSafetyMargin() throws {
+    @Test("PromptBudget 强制安全余量并拒绝超窗预算")
+    func promptBudgetEnforcesSafetyMargin() throws {
         let plan = try PromptBudget.make(
             inputBudgetTokens: 32_768,
             reservedOutputTokens: 30_000,
@@ -75,7 +77,8 @@ struct CoreContextKitTests {
         }
     }
 
-    @Test func thinkTagStreamSplitterHandlesSplitTagsAndCRLF() {
+    @Test("ThinkTagStreamSplitter 处理跨分片标签与 CRLF 换行")
+    func thinkTagStreamSplitterHandlesSplitTagsAndCRLF() {
         var splitter = ThinkTagStreamSplitter()
         let events = splitter.push("<thi")
             + splitter.push("nk>思考内容</th")
@@ -94,7 +97,14 @@ struct CoreContextKitTests {
         #expect(stripped.prose == "真正正文内容")
     }
 
-    @Test func reFoldManagerHysteresisRestoreAndInvalidation() {
+    @Test("ReFoldManager 64K 封顶、步长对齐与追加消息滞回稳定")
+    func reFoldHysteresisAndStride() {
+        let horizon = ReFoldManager.adaptiveHorizonTokens(effectiveInputBudget: 100_000)
+        #expect(ReFoldManager.maxHistoryHorizonTokens == 64_000)
+        #expect(horizon == 64_000)
+        #expect(ReFoldManager.adaptiveHorizonTokens(effectiveInputBudget: 24_000) == 24_000)
+        #expect(ReFoldManager.lowWaterTokens(for: horizon) == 41_600)
+
         let body = String(repeating: "旧事", count: 500)
         var history: [LLMMessage] = []
         for turn in 0..<30 {
@@ -107,8 +117,10 @@ struct CoreContextKitTests {
             effectiveInputBudget: 100_000,
             allowRestoreTool: true
         )
+        let activeAfterFold = TokenEstimator.estimate(messages: Array(history[first.updatedBoundary.boundaryTurnIndex...]))
         #expect(first.foldedTurnCount > 0)
         #expect(first.foldedTurnCount % 4 == 0)
+        #expect(activeAfterFold <= 41_600)
 
         var appended = history
         appended.append(.user("补问一句"))
@@ -120,28 +132,38 @@ struct CoreContextKitTests {
             allowRestoreTool: true
         )
         #expect(second.updatedBoundary.boundaryTurnIndex == first.updatedBoundary.boundaryTurnIndex)
+    }
 
+    @Test("ReFoldManager 支持部分/全部失效清理与 restoreTurns 范围还原")
+    func reFoldInvalidationAndRestoreTurns() {
         var boundary = ReFoldBoundary(
-            boundaryTurnIndex: 3,
-            stride: 3,
-            foldedStepNotes: [0: "[已折叠步骤 #0]", 2: "[已折叠步骤 #2]"],
-            deduplicatedStubs: [1: "step:0"]
+            boundaryTurnIndex: 12,
+            stride: 4,
+            foldedStepNotes: [0: "早期", 4: "中段", 8: "近段"],
+            deduplicatedStubs: [1: "step:0", 9: "step:4", 11: "step:6"]
         )
-        boundary.invalidate(fromTurnIndex: 2)
+        boundary.invalidate(fromTurnIndex: 6)
+        #expect(boundary.boundaryTurnIndex == 4)
+        #expect(Set(boundary.foldedStepNotes.keys) == Set([0]))
+        #expect(Set(boundary.deduplicatedStubs.keys) == Set([1]))
+
+        boundary.invalidate(fromTurnIndex: 0)
         #expect(boundary.boundaryTurnIndex == 0)
         #expect(boundary.foldedStepNotes.isEmpty)
         #expect(boundary.deduplicatedStubs.isEmpty)
 
+        let body = String(repeating: "旧事", count: 20)
+        let history: [LLMMessage] = [
+            .user("第0轮：" + body),
+            .assistant("回复0：" + body),
+        ]
         let restored = ReFoldManager.restoreTurns(stepRange: "0-1", from: history)
         #expect(restored.contains("第0轮："))
         #expect(restored.contains("回复0："))
+    }
 
-        let horizon = ReFoldManager.adaptiveHorizonTokens(effectiveInputBudget: 100_000)
-        #expect(ReFoldManager.maxHistoryHorizonTokens == 64_000)
-        #expect(horizon == 64_000)
-        #expect(ReFoldManager.adaptiveHorizonTokens(effectiveInputBudget: 24_000) == 24_000)
-        #expect(ReFoldManager.lowWaterTokens(for: horizon) == 41_600)
-
+    @Test("ReFoldManager 折叠边界自动对齐到 user 回合起点")
+    func reFoldAlignsBoundaryToUserTurn() {
         let alignedHistory: [LLMMessage] = [
             .user("第零轮：" + String(repeating: "雨夜码头旧事。", count: 35)),
             .assistant("第零轮回复：" + String(repeating: "码头风声未歇。", count: 35)),
@@ -169,8 +191,11 @@ struct CoreContextKitTests {
         #expect(aligned.messages[1].content.hasPrefix("最近一轮"))
     }
 
-    @Test("ReFold 禁用恢复工具时跨折叠边界不得留下悬空工具存根")
-    func reFoldNoDanglingToolStub() {
+    @Test(
+        "ReFold 跨折叠边界不得留下悬空工具存根",
+        arguments: [false, true]
+    )
+    func reFoldNoDanglingToolStubAcrossBoundary(allowRestoreTool: Bool) {
         let duplicateOutput = "第 12 页：" + String(repeating: "旧码头账册记录盐引去向。", count: 14)
         let history: [LLMMessage] = [
             .user("第零轮：" + String(repeating: "旧日船契。", count: 60)),
@@ -190,12 +215,12 @@ struct CoreContextKitTests {
             history: history,
             boundary: ReFoldBoundary(boundaryTurnIndex: 0, stride: 3),
             effectiveInputBudget: 1_024,
-            allowRestoreTool: false
+            allowRestoreTool: allowRestoreTool
         )
         let joined = plan.messages.map(\.content).joined(separator: "\n")
         #expect(plan.updatedBoundary.boundaryTurnIndex >= 3)
         #expect(plan.deduplicatedToolCount == 0)
-        #expect(plan.deduplicatedToolCount == 0 && plan.updatedBoundary.deduplicatedStubs.isEmpty)
+        #expect(plan.updatedBoundary.deduplicatedStubs.isEmpty)
         #expect(!joined.contains("重复工具结果"))
         #expect(!joined.contains("step:2"))
         #expect(joined.contains("旧码头账册记录盐引去向"))
@@ -216,37 +241,6 @@ struct CoreContextKitTests {
         }
         #expect(chunks.first?.startCodePoint == 0)
         #expect(chunks.last?.endCodePoint == scalars.count)
-    }
-
-    @Test("ReFoldManager 在 allowRestoreTool=true 时仍不跨折叠边界去重活跃窗口工具结果")
-    func reFoldDoesNotDeduplicateAcrossFoldBoundaryWhenRestoreEnabled() {
-        let duplicateOutput = "第 12 页：" + String(repeating: "旧码头账册记录盐引去向。", count: 14)
-        let history: [LLMMessage] = [
-            .user("第零轮：" + String(repeating: "旧日船契。", count: 60)),
-            .assistant("第一轮：" + String(repeating: "码头往事。", count: 60)),
-            .toolResult(callID: "tc_old", content: duplicateOutput),
-            .user("第二轮：" + String(repeating: "核对账册。", count: 8)),
-            .assistant("第二轮回复：" + String(repeating: "查验细节。", count: 8)),
-            .toolResult(callID: "tc_new", content: duplicateOutput),
-            .user("最近第一轮。"),
-            .assistant("最近回复一。"),
-            .user("最近第二轮。"),
-            .assistant("最近回复二。"),
-            .user("最近第三轮。"),
-            .assistant("最近回复三。"),
-        ]
-        let plan = ReFoldManager.apply(
-            history: history,
-            boundary: ReFoldBoundary(boundaryTurnIndex: 0, stride: 3),
-            effectiveInputBudget: 1_024,
-            allowRestoreTool: true
-        )
-        let joined = plan.messages.map(\.content).joined(separator: "\n")
-        #expect(plan.updatedBoundary.boundaryTurnIndex >= 3)
-        #expect(plan.deduplicatedToolCount == 0)
-        #expect(plan.updatedBoundary.deduplicatedStubs.isEmpty)
-        #expect(!joined.contains("重复工具结果"))
-        #expect(joined.contains("旧码头账册记录盐引去向"))
     }
 
     @Test("ReFoldBoundary 默认 stride 为 4 且 ReFoldManager 保护尾部 tool 消息")

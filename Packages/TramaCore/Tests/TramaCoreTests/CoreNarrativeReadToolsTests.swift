@@ -1,5 +1,4 @@
 import CoreContextKit
-import CoreLLMKit
 import CoreModelKit
 import CoreNarrativeKit
 import Foundation
@@ -52,38 +51,6 @@ struct CoreNarrativeReadToolsTests {
         )
         #expect(execResult.output.contains("步骤 #0"))
         #expect(execResult.output.contains("旧日恩怨"))
-    }
-
-    @Test("DeepSeek 工具回合完整序列化 reasoning_content、tool_calls 与 3 工具 Schema")
-    func deepSeekToolReasoningPassthrough() throws {
-        let toolCall = LLMToolCall(
-            id: "call_ds_1",
-            functionName: NarrativeReadTools.grepManuscriptName,
-            arguments: #"{"pattern":"铁锚"}"#
-        )
-        let request = LLMRequest(
-            model: "deepseek-flash",
-            messages: [
-                .system("系统提示"),
-                .user("核查第一章铁锚刻纹"),
-                .assistantToolCalls([toolCall], content: "", reasoningContent: "先回查第一章铁锚细节再续写。"),
-                .toolResult(callID: "call_ds_1", content: "第 1 页：锚爪刻着三道云纹。"),
-            ],
-            tools: NarrativeReadTools.definitions
-        )
-        let body = try JSONDecoder().decode(
-            JSONValue.self,
-            from: OpenAICompatibleClient.requestBody(
-                for: request,
-                provider: ProviderSetting(kind: .deepseek, model: "deepseek-flash", thinkingLevel: .high)
-            )
-        )
-        let msgs = body["messages"]?.arrayValue ?? []
-        #expect(msgs.count == 4)
-        #expect(msgs[2]["reasoning_content"]?.stringValue == "先回查第一章铁锚细节再续写。")
-        #expect(msgs[2]["tool_calls"]?.arrayValue?.count == 1)
-        #expect(msgs[3]["tool_call_id"]?.stringValue == "call_ds_1")
-        #expect(body["tools"]?.arrayValue?.count == 3)
     }
 
     @Test("grep_manuscript 自动展开实体别名并支持空格多词共现")

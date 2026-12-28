@@ -57,8 +57,8 @@ struct TramaApp: App {
             if SelfCheck.isRequested {
                 // CI 通过 `-runSelfCheck` 启动纯逻辑自检，结果写入日志后退出。
                 Color.clear
-                    .onAppear {
-                        let code = SelfCheck.run()
+                    .task {
+                        let code = await SelfCheck.run()
                         exit(code)
                     }
             } else if let store {

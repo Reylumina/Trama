@@ -10,7 +10,7 @@ import Testing
 struct CoreNarrativeOrchestratorTests {
 
     @Test("Tier 0 静态前缀顺序固定且正确排除禁用项")
-    func tierZeroBlockOrder() {
+    func tierZeroBlockOrder() throws {
         let blocks = PromptComposer.tierZeroBlocks(
             globalPreset: "GLOBAL_PRESET_MARKER",
             skills: [
@@ -38,10 +38,7 @@ struct CoreNarrativeOrchestratorTests {
         ]
         var cursor = system.startIndex
         for marker in markers {
-            guard let range = system.range(of: marker, range: cursor..<system.endIndex) else {
-                Issue.record("块顺序错：找不到 \(marker)")
-                return
-            }
+            let range = try #require(system.range(of: marker, range: cursor..<system.endIndex), "块顺序错：找不到 \(marker)")
             cursor = range.upperBound
         }
         #expect(!system.contains("OFF_SKILL"))
@@ -58,23 +55,10 @@ struct CoreNarrativeOrchestratorTests {
                     EntityPage(id: "c_off", kind: .character, name: "远方配角", identity: "闲人"),
                 ],
                 factEvents: [
-                    WorldFactEvent(
-                        id: "f_loc",
-                        entityID: "c_lin",
-                        attribute: "location",
-                        value: "客栈二楼",
-                        nodeID: ws.storyGraph.headNodeID,
-                        authority: .canonProseQuote
-                    ),
+                    WorldFactEvent(id: "f_loc", entityID: "c_lin", attribute: "location", value: "客栈二楼", nodeID: ws.storyGraph.headNodeID, authority: .canonProseQuote),
                 ],
                 threadEvents: [
-                    ProspectiveThreadEvent(
-                        threadID: "th_seal",
-                        kind: .plant,
-                        goal: "半枚印章",
-                        activationCue: "揭开印章所属势力",
-                        nodeID: ws.storyGraph.headNodeID
-                    ),
+                    ProspectiveThreadEvent(threadID: "th_seal", kind: .plant, goal: "半枚印章", activationCue: "揭开印章所属势力", nodeID: ws.storyGraph.headNodeID),
                 ]
             ),
             sourceNodeID: ws.storyGraph.headNodeID
@@ -107,46 +91,20 @@ struct CoreNarrativeOrchestratorTests {
         #expect(anchorIdx.anchors.contains { $0.span.utf16Start < 100 })
         #expect(anchorIdx.anchors.contains { $0.span.utf16Start >= 3_500 })
 
-        let combatSample = StyleCorpusSample(
-            libraryID: "lib",
-            libraryName: "节选",
-            entryID: "s_combat",
-            entryName: "[场景:动作｜节奏:快｜对白:低] 短句动作交锋与节奏压迫",
-            category: "仿写样本",
-            text: "刀光一闪。他侧身避开，反手扣住对方手腕。"
-        )
-        let dialogueSample = StyleCorpusSample(
-            libraryID: "lib",
-            libraryName: "节选",
-            entryID: "s_dlg",
-            entryName: "[场景:对白｜节奏:中｜对白:高] 人物对白试探与言外之意留白",
-            category: "仿写样本",
-            text: "“茶凉了。”他没有抬头。“凉了正好醒神。”"
-        )
-        let routed = StyleDistiller.styleReferenceBlock(
-            from: [combatSample, dialogueSample],
-            maxSamples: 1,
-            instructionText: "写一段两人喝茶试探的克制对白",
-            queryText: "茶盏轻响。"
-        )
+        let combatSample = StyleCorpusSample(libraryID: "lib", libraryName: "节选", entryID: "s_combat", entryName: "[场景:动作｜节奏:快｜对白:低] 短句动作交锋与节奏压迫", category: "仿写样本", text: "刀光一闪。他侧身避开，反手扣住对方手腕。")
+        let dialogueSample = StyleCorpusSample(libraryID: "lib", libraryName: "节选", entryID: "s_dlg", entryName: "[场景:对白｜节奏:中｜对白:高] 人物对白试探与言外之意留白", category: "仿写样本", text: "“茶凉了。”他没有抬头。“凉了正好醒神。”")
+        let routed = StyleDistiller.styleReferenceBlock(from: [combatSample, dialogueSample], maxSamples: 1, instructionText: "写一段两人喝茶试探的克制对白", queryText: "茶盏轻响。")
         #expect(routed.injectedEntryIDs == ["s_dlg"] && routed.block != nil)
 
-        let mismatchFiltered = StyleDistiller.styleReferenceBlock(
-            from: [dialogueSample],
-            maxSamples: 1,
-            instructionText: "写一段大雨荒原环境描写",
-            queryText: "暴雨倾盆而下，他独自穿过荒原石阶，风声灌满长廊，远山灯火熄灭。"
-        )
+        let mismatchFiltered = StyleDistiller.styleReferenceBlock(from: [dialogueSample], maxSamples: 1, instructionText: "写一段大雨荒原环境描写", queryText: "暴雨倾盆而下，他独自穿过荒原石阶，风声灌满长廊，远山灯火熄灭。")
         #expect(mismatchFiltered.injectedEntryIDs.isEmpty && mismatchFiltered.block == nil)
 
-        let pastChapter = "第一章：林昭在雾港城捡到一枚玄铁令牌。\n"
-            + String(repeating: "街巷行人匆匆而过。\n", count: 25)
+        let pastChapter = "第一章：林昭在雾港城捡到一枚玄铁令牌。\n" + String(repeating: "街巷行人匆匆而过。\n", count: 25)
         let midCurrent = "第五章：林昭正准备前往客栈。"
         let futureSpoiler = "\n第十章未来剧透：其实玄铁令牌是南疆王族信物。"
-        let fullBook = pastChapter + midCurrent + futureSpoiler
         let causalEnd = (pastChapter + midCurrent as NSString).length
         let recalledPast = ManuscriptIndex.recallHistoricalExcerpts(
-            fullManuscript: fullBook,
+            fullManuscript: pastChapter + midCurrent + futureSpoiler,
             activeWindowText: midCurrent,
             queryTerms: ["林昭", "玄铁令牌", "南疆王族"],
             instructionText: "玄铁令牌是什么",
@@ -157,70 +115,27 @@ struct CoreNarrativeOrchestratorTests {
 
     @Test("预设冲突消解、尾部锚定、out-of-band 分流与改写预设注入")
     func presetPipeline() {
-        let config = NarrativePromptConfig(
-            globalPreset: "全局预设：保持冷峻现实主义。",
-            skills: PromptLibrary.defaultSkills,
-            corpusEnabled: false
-        )
-        let frozen = ContextOrchestrator.buildFrozenSystemPrefix(
-            globalPreset: config.globalPreset,
-            aiFlavorRules: "",
-            skills: config.skills,
-            universes: [],
-            preservedStyle: StyleDistillation()
-        )
-        let customSkill = Skill(
-            id: "custom_skill",
-            name: "自定义技能",
-            content: PromptLibrary.freeWritingAgentBase
-        )
-        let customFrozen = ContextOrchestrator.buildFrozenSystemPrefix(
-            globalPreset: config.globalPreset,
-            aiFlavorRules: "",
-            skills: [customSkill],
-            universes: [],
-            preservedStyle: StyleDistillation()
-        )
+        let config = NarrativePromptConfig(globalPreset: "全局预设：保持冷峻现实主义。", skills: PromptLibrary.defaultSkills, corpusEnabled: false)
+        let frozen = ContextOrchestrator.buildFrozenSystemPrefix(globalPreset: config.globalPreset, aiFlavorRules: "", skills: config.skills, universes: [], preservedStyle: StyleDistillation())
+        let customSkill = Skill(id: "custom_skill", name: "自定义技能", content: PromptLibrary.freeWritingAgentBase)
+        let customFrozen = ContextOrchestrator.buildFrozenSystemPrefix(globalPreset: config.globalPreset, aiFlavorRules: "", skills: [customSkill], universes: [], preservedStyle: StyleDistillation())
         #expect(!frozen.contains(PromptLibrary.freeWritingAgentBase))
         #expect(frozen.contains(PromptLibrary.freeWritingAgentBaseWithGlobalPreset))
         #expect(customFrozen.contains(PromptLibrary.freeWritingAgentBase))
 
         let workspace = NarrativeState()
-        var tailConfig = NarrativePromptConfig(
-            globalPreset: "保持冷峻。",
-            reinforceStyleAtTail: true
-        )
-        let expectedAnchor = ContextOrchestrator.buildTailPresetReinforcement(
-            globalPreset: tailConfig.globalPreset
-        )
+        var tailConfig = NarrativePromptConfig(globalPreset: "保持冷峻。", reinforceStyleAtTail: true)
+        let expectedAnchor = ContextOrchestrator.buildTailPresetReinforcement(globalPreset: tailConfig.globalPreset)
         #expect(!expectedAnchor.isEmpty && expectedAnchor.contains(tailConfig.globalPreset))
 
-        let anchored = ContextOrchestrator.compose(
-            workspace: workspace,
-            manuscript: "夜雨敲窗，林昭坐在灯下。",
-            history: [],
-            userInstruction: "继续写他起身。",
-            config: tailConfig,
-            enabledUniverseEntryIDs: [],
-            inputBudget: 16_000,
-            enableTools: false
-        )
+        let anchored = ContextOrchestrator.compose(workspace: workspace, manuscript: "夜雨敲窗，林昭坐在灯下。", history: [], userInstruction: "继续写他起身。", config: tailConfig, enabledUniverseEntryIDs: [], inputBudget: 16_000, enableTools: false)
         let anchoredTail = anchored.messages.filter { $0.role != .system }.map(\.content).joined(separator: "\n")
         #expect(anchoredTail.contains(expectedAnchor))
         #expect(anchored.ephemeralTailInstruction == nil)
         #expect(anchored.didInjectTailPresetAnchor)
 
         tailConfig.reinforceStyleAtTail = false
-        let unanchored = ContextOrchestrator.compose(
-            workspace: workspace,
-            manuscript: "夜雨敲窗，林昭坐在灯下。",
-            history: [],
-            userInstruction: "继续写他起身。",
-            config: tailConfig,
-            enabledUniverseEntryIDs: [],
-            inputBudget: 16_000,
-            enableTools: false
-        )
+        let unanchored = ContextOrchestrator.compose(workspace: workspace, manuscript: "夜雨敲窗，林昭坐在灯下。", history: [], userInstruction: "继续写他起身。", config: tailConfig, enabledUniverseEntryIDs: [], inputBudget: 16_000, enableTools: false)
         let unanchoredTail = unanchored.messages.filter { $0.role != .system }.map(\.content).joined(separator: "\n")
         let tooLong = String(repeating: "长", count: ContextOrchestrator.maxTailPresetReinforcementChars + 1)
         #expect(!unanchoredTail.contains(expectedAnchor))
@@ -229,38 +144,16 @@ struct CoreNarrativeOrchestratorTests {
         #expect(ContextOrchestrator.buildTailPresetReinforcement(globalPreset: tooLong).isEmpty)
 
         tailConfig.reinforceStyleAtTail = true
-        let outOfBand = ContextOrchestrator.compose(
-            workspace: workspace,
-            manuscript: "夜雨敲窗，林昭坐在灯下。",
-            history: [],
-            userInstruction: "继续写他起身。",
-            config: tailConfig,
-            enabledUniverseEntryIDs: [],
-            inputBudget: 16_000,
-            enableTools: false,
-            useOutOfBandTailInstruction: true
-        )
+        let outOfBand = ContextOrchestrator.compose(workspace: workspace, manuscript: "夜雨敲窗，林昭坐在灯下。", history: [], userInstruction: "继续写他起身。", config: tailConfig, enabledUniverseEntryIDs: [], inputBudget: 16_000, enableTools: false, useOutOfBandTailInstruction: true)
         let outOfBandTail = outOfBand.messages.filter { $0.role != .system }.map(\.content).joined(separator: "\n")
         #expect(!outOfBandTail.contains(expectedAnchor))
         #expect(outOfBand.ephemeralTailInstruction == expectedAnchor)
         #expect(outOfBand.didInjectTailPresetAnchor)
 
-        let rewriteConfig = NarrativePromptConfig(
-            globalPreset: "REWRITE_GLOBAL_PRESET",
-            skills: PromptLibrary.defaultSkills + [
-                Skill(id: "disabled_skill", name: "禁用技能", content: "DISABLED_SKILL", enabled: false)
-            ]
-        )
+        let rewriteConfig = NarrativePromptConfig(globalPreset: "REWRITE_GLOBAL_PRESET", skills: PromptLibrary.defaultSkills + [Skill(id: "disabled_skill", name: "禁用技能", content: "DISABLED_SKILL", enabled: false)])
         let source = "前文林昭推门。林昭停步回头。后文夜雨未歇。"
         let target = "林昭停步回头。"
-        let rewriteMessages = ContextOrchestrator.buildRewritePrompt(
-            workspace: nil,
-            manuscript: source,
-            range: (source as NSString).range(of: target),
-            selection: target,
-            instruction: "改得更克制",
-            config: rewriteConfig
-        )
+        let rewriteMessages = ContextOrchestrator.buildRewritePrompt(workspace: nil, manuscript: source, range: (source as NSString).range(of: target), selection: target, instruction: "改得更克制", config: rewriteConfig)
         let rewriteSystem = rewriteMessages.first(where: { $0.role == .system })?.content ?? ""
         #expect(rewriteSystem.contains("REWRITE_GLOBAL_PRESET"))
         #expect(rewriteSystem.contains(PromptLibrary.freeWritingAgentBaseWithGlobalPreset))
@@ -269,94 +162,51 @@ struct CoreNarrativeOrchestratorTests {
 
     @Test("质心样本经过与其他范例相同的语域与抑对话门控")
     func centroidDialogueGate() {
-        let dialogueCentroid = CorpusEntry(
-            id: "centroid_dialogue",
-            source: "样本",
-            title: "高对白质心",
-            text: "“你来了？”他问。“嗯。”她答。“坐吧。”",
-            category: "仿写样本"
-        )
-        let workspace = NarrativeState(
-            preservedStyle: StyleDistillation(
-                centroidExemplar: dialogueCentroid,
-                exemplars: []
-            )
-        )
-        let config = NarrativePromptConfig(globalPreset: "", corpusEnabled: true)
+        let dialogueCentroid = CorpusEntry(id: "centroid_dialogue", source: "样本", title: "高对白质心", text: "“你来了？”他问。“嗯。”她答。“坐吧。”", category: "仿写样本")
+        let workspace = NarrativeState(preservedStyle: StyleDistillation(centroidExemplar: dialogueCentroid, exemplars: []))
         let suppressed = ContextOrchestrator.compose(
             workspace: workspace,
             manuscript: "雨夜长街无人，林昭独行。",
             history: [],
             userInstruction: "以叙述为主，减少对话，描写雨夜荒原。",
-            config: config,
+            config: NarrativePromptConfig(globalPreset: "", corpusEnabled: true),
             enabledUniverseEntryIDs: [],
             inputBudget: 16_000,
             enableTools: false
         )
-        let suppressedTail = suppressed.messages.filter { $0.role != .system }.map(\.content).joined(separator: "\n")
-        #expect(!suppressedTail.contains("“你来了？”"))
+        #expect(!suppressed.messages.filter { $0.role != .system }.map(\.content).joined(separator: "\n").contains("“你来了？”"))
     }
 
-    @Test("认知 B1 覆写撤回、引号重置、基线防正反馈与尾部条件纠偏")
-    func epistemicLifecycleAndDialoguePacingClosure() throws {
+    @Test("认知 B1 覆写与 negated_belief_ids 撤回闭环")
+    func epistemicBeliefLifecycle() throws {
         let lin = EntityPage(id: "c_lin", kind: .character, name: "林昭", identity: "镖师")
-        let oldBelief = EpistemicBelief(
-            id: "b_iron_token",
-            characterID: "c_lin",
-            topic: "铁牌来历",
-            believedTruth: "误以为只是寻常当物",
-            knowsSecret: false,
-            authority: .canonProseQuote,
-            updatedAtNodeID: "n1"
-        )
+        let oldBelief = EpistemicBelief(id: "b_iron_token", characterID: "c_lin", topic: "铁牌来历", believedTruth: "误以为只是寻常当物", knowsSecret: false, authority: .canonProseQuote, updatedAtNodeID: "n1")
         let payload = DeltaExtractor.buildExtractionPayload(
             excerpt: "林昭翻看令牌背面暗纹，终于确认它竟是南疆王族失落的调兵符。",
             knownEntities: [lin],
             existingBeliefsByCharacter: ["c_lin": [oldBelief]],
             activeThreads: []
         )
-        let promptText = payload.messages.map(\.content).joined(separator: "\n")
-        #expect(promptText.contains("B1[铁牌来历]"))
+        #expect(payload.messages.map(\.content).joined(separator: "\n").contains("B1[铁牌来历]"))
         #expect(payload.mapping.beliefs.realID(for: "B1") == "b_iron_token")
 
         let updateJSON = #"{"beliefs":[{"belief_id":"B1","character_id":"E1","topic":"调兵符真相","believed_truth":"确认它竟是南疆王族失落的调兵符","knows_secret":true,"quote":"确认它竟是南疆王族失落的调兵符"}]}"#
-        let parsedUpdate = try DeltaExtractor.parseDelta(
-            from: updateJSON,
-            excerpt: "林昭翻看令牌背面暗纹，终于确认它竟是南疆王族失落的调兵符。",
-            nodeID: "n2",
-            knownEntities: [lin],
-            existingBeliefsByCharacter: ["c_lin": [oldBelief]],
-            idMapping: payload.mapping
-        )
+        let parsedUpdate = try DeltaExtractor.parseDelta(from: updateJSON, excerpt: "林昭翻看令牌背面暗纹，终于确认它竟是南疆王族失落的调兵符。", nodeID: "n2", knownEntities: [lin], existingBeliefsByCharacter: ["c_lin": [oldBelief]], idMapping: payload.mapping)
         var state = StateReducer.emptyState(rootNodeID: "root")
-        StateReducer.apply(
-            delta: PlotNodeDelta(entityPageUpserts: [lin], epistemicBeliefs: [oldBelief]),
-            nodeID: "n1",
-            to: &state
-        )
+        StateReducer.apply(delta: PlotNodeDelta(entityPageUpserts: [lin], epistemicBeliefs: [oldBelief]), nodeID: "n1", to: &state)
         StateReducer.apply(delta: parsedUpdate.delta, nodeID: "n2", to: &state)
         let afterUpdate = state.beliefs(for: "c_lin")
         #expect(afterUpdate.count == 1)
         #expect(afterUpdate[0].topic == "调兵符真相" && afterUpdate[0].knowsSecret)
 
-        let activeBelief = afterUpdate[0]
-        let retractPayload = DeltaExtractor.buildExtractionPayload(
-            excerpt: "众人都已得知调兵符的来历，再无隐瞒。",
-            knownEntities: [lin],
-            existingBeliefsByCharacter: ["c_lin": [activeBelief]],
-            activeThreads: []
-        )
-        let parsedRetract = try DeltaExtractor.parseDelta(
-            from: #"{"negated_belief_ids":["B1"]}"#,
-            excerpt: "众人都已得知调兵符的来历，再无隐瞒。",
-            nodeID: "n3",
-            knownEntities: [lin],
-            existingBeliefsByCharacter: ["c_lin": [activeBelief]],
-            idMapping: retractPayload.mapping
-        )
+        let retractPayload = DeltaExtractor.buildExtractionPayload(excerpt: "众人都已得知调兵符的来历，再无隐瞒。", knownEntities: [lin], existingBeliefsByCharacter: ["c_lin": [afterUpdate[0]]], activeThreads: [])
+        let parsedRetract = try DeltaExtractor.parseDelta(from: #"{"negated_belief_ids":["B1"]}"#, excerpt: "众人都已得知调兵符的来历，再无隐瞒。", nodeID: "n3", knownEntities: [lin], existingBeliefsByCharacter: ["c_lin": [afterUpdate[0]]], idMapping: retractPayload.mapping)
         StateReducer.apply(delta: parsedRetract.delta, nodeID: "n3", to: &state)
         #expect(state.beliefs(for: "c_lin").isEmpty)
+    }
 
+    @Test("未闭合引号重置、基线防正反馈与尾部条件节奏纠偏")
+    func dialoguePacingAndQuoteReset() {
         let unclosedQuoteText = "“前段漏了右引号\n" + String(repeating: "雨声敲打青瓦，庭院里一片安静。", count: 10)
         #expect(StyleDistiller.analyzeFingerprint(unclosedQuoteText).dialogueRatio < 0.25)
 
@@ -368,68 +218,20 @@ struct CoreNarrativeOrchestratorTests {
         “那里面的人呢？他们肯配合吗？”他皱眉，“赵二一向怕事。”
         “我已经递过话了，三更一到就会熄灯。”她盯着他，“你只管按时接应。”
         """
-        let highDialogueSample = StyleCorpusSample(
-            libraryID: "l",
-            libraryName: "样",
-            entryID: "e_high",
-            entryName: "[场景:描写｜节奏:中｜对白:中] 密集对话样本",
-            category: "仿写样本",
-            text: dialogueHeavyTail
-        )
-        let filteredRef = StyleDistiller.styleReferenceBlock(
-            from: [highDialogueSample],
-            maxSamples: 1,
-            instructionText: "继续推进剧情",
-            queryText: dialogueHeavyTail,
-            baselineDialogueRatio: 0.20
-        )
-        #expect(filteredRef.block == nil)
+        let highDialogueSample = StyleCorpusSample(libraryID: "l", libraryName: "样", entryID: "e_high", entryName: "[场景:描写｜节奏:中｜对白:中] 密集对话样本", category: "仿写样本", text: dialogueHeavyTail)
+        #expect(StyleDistiller.styleReferenceBlock(from: [highDialogueSample], maxSamples: 1, instructionText: "继续推进剧情", queryText: dialogueHeavyTail, baselineDialogueRatio: 0.20).block == nil)
 
-        let ws = NarrativeState(
-            preservedStyle: StyleDistillation(styleTemplate: "叙述克制。", baselineDialogueRatio: 0.22)
-        )
+        let ws = NarrativeState(preservedStyle: StyleDistillation(styleTemplate: "叙述克制。", baselineDialogueRatio: 0.22))
         let config = NarrativePromptConfig()
-        let overloadedPrompt = ContextOrchestrator.compose(
-            workspace: ws,
-            manuscript: dialogueHeavyTail,
-            history: [],
-            userInstruction: "写他们离开院子去东角水闸",
-            config: config,
-            enabledUniverseEntryIDs: [],
-            tailTier: .standard,
-            inputBudget: 24_000,
-            enableTools: false
-        )
-        let explicitDialoguePrompt = ContextOrchestrator.compose(
-            workspace: ws,
-            manuscript: dialogueHeavyTail,
-            history: [],
-            userInstruction: "继续写两人的对话交锋",
-            config: config,
-            enabledUniverseEntryIDs: [],
-            tailTier: .standard,
-            inputBudget: 24_000,
-            enableTools: false
-        )
+        let overloadedPrompt = ContextOrchestrator.compose(workspace: ws, manuscript: dialogueHeavyTail, history: [], userInstruction: "写他们离开院子去东角水闸", config: config, enabledUniverseEntryIDs: [], tailTier: .standard, inputBudget: 24_000, enableTools: false)
+        let explicitDialoguePrompt = ContextOrchestrator.compose(workspace: ws, manuscript: dialogueHeavyTail, history: [], userInstruction: "继续写两人的对话交锋", config: config, enabledUniverseEntryIDs: [], tailTier: .standard, inputBudget: 24_000, enableTools: false)
         let normalProse = String(repeating: "夜风掠过瓦檐，林昭提着灯笼沿石阶缓步下行，靴底沾满湿泥。", count: 8)
-        let normalPrompt = ContextOrchestrator.compose(
-            workspace: ws,
-            manuscript: normalProse,
-            history: [],
-            userInstruction: "写他走到水闸前",
-            config: config,
-            enabledUniverseEntryIDs: [],
-            tailTier: .standard,
-            inputBudget: 24_000,
-            enableTools: false
-        )
-        let overloadedTail = overloadedPrompt.messages.dropFirst().map(\.content).joined(separator: "\n")
-        let explicitTail = explicitDialoguePrompt.messages.dropFirst().map(\.content).joined(separator: "\n")
-        let normalTail = normalPrompt.messages.dropFirst().map(\.content).joined(separator: "\n")
+        let normalPrompt = ContextOrchestrator.compose(workspace: ws, manuscript: normalProse, history: [], userInstruction: "写他走到水闸前", config: config, enabledUniverseEntryIDs: [], tailTier: .standard, inputBudget: 24_000, enableTools: false)
+
         #expect(overloadedPrompt.frozenSystemPrefix == normalPrompt.frozenSystemPrefix)
-        #expect(overloadedTail.contains("【本轮节奏调整】"))
-        #expect(!explicitTail.contains("【本轮节奏调整】"))
-        #expect(!normalTail.contains("【本轮节奏调整】"))
+        #expect(overloadedPrompt.messages.dropFirst().map(\.content).joined(separator: "\n").contains("【本轮节奏调整】"))
+        #expect(!explicitDialoguePrompt.messages.dropFirst().map(\.content).joined(separator: "\n").contains("【本轮节奏调整】"))
+        #expect(!normalPrompt.messages.dropFirst().map(\.content).joined(separator: "\n").contains("【本轮节奏调整】"))
     }
 
     @Test("默认单轮直出 BM25F 预检与显式开启只读工具开关")
@@ -446,39 +248,17 @@ struct CoreNarrativeOrchestratorTests {
         idx.updatePage(index: 2, text: p2, utf16Start: len0 + len1, domainTerms: domain)
 
         let lin = EntityPage(id: "c_lin", kind: .character, name: "林昭", identity: "镖师")
-        let offStageSmith = EntityPage(
-            id: "c_smith",
-            kind: .character,
-            name: "沈青锋",
-            aliases: ["铸剑老沈"],
-            summary: "三十年前亲手锻造玄铁印，左掌留有火伤。",
-            identity: "退隐铁匠"
-        )
-        let oldEvent = EpisodicEvent(
-            id: "evt_forge",
-            title: "幽篁谷封印之约",
-            arcTitle: "北境旧案",
-            scene: "幽篁谷",
-            participantEntityIDs: ["c_smith", "c_lin"],
-            cause: "沈青锋铸成玄铁印后遭追杀",
-            development: "连夜托付给林昭师父",
-            outcome: "藏于石碑暗格",
-            nodeID: "root"
-        )
-        let initDelta = PlotNodeDelta(entityPageUpserts: [lin, offStageSmith], episodicEvents: [oldEvent])
-        var ws = NarrativeState(storyGraph: StoryGraph.makeInitial(rootID: "root", initialDelta: initDelta))
+        let offStageSmith = EntityPage(id: "c_smith", kind: .character, name: "沈青锋", aliases: ["铸剑老沈"], summary: "三十年前亲手锻造玄铁印，左掌留有火伤。", identity: "退隐铁匠")
+        let oldEvent = EpisodicEvent(id: "evt_forge", title: "幽篁谷封印之约", arcTitle: "北境旧案", scene: "幽篁谷", participantEntityIDs: ["c_smith", "c_lin"], cause: "沈青锋铸成玄铁印后遭追杀", development: "连夜托付给林昭师父", outcome: "藏于石碑暗格", nodeID: "root")
+        var ws = NarrativeState(storyGraph: StoryGraph.makeInitial(rootID: "root", initialDelta: PlotNodeDelta(entityPageUpserts: [lin, offStageSmith], episodicEvents: [oldEvent])))
         try ws.synchronizeMaterializedHead()
 
-        let defaultConfig = NarrativePromptConfig(
-            enableWriterReadOnlyTools: false,
-            providerSupportsTools: true
-        )
         let singleTurn = try WriterPromptBuilder.prepare(
             WriterPromptSnapshot(
                 action: .send(instruction: "林昭暗中打听当年锻造玄铁印的铁匠沈青锋与封印之约"),
                 manuscript: p0 + p1 + p2,
                 messages: [],
-                config: defaultConfig,
+                config: NarrativePromptConfig(enableWriterReadOnlyTools: false, providerSupportsTools: true),
                 projectID: "p-bm25f",
                 enabledUniverseEntryIDs: [],
                 bodyPromptSendWhole: false,
@@ -495,16 +275,12 @@ struct CoreNarrativeOrchestratorTests {
         #expect(mergedSingle.contains("沈青锋"))
         #expect(mergedSingle.contains("幽篁谷封印之约"))
 
-        let toolsConfig = NarrativePromptConfig(
-            enableWriterReadOnlyTools: true,
-            providerSupportsTools: true
-        )
         let withTools = try WriterPromptBuilder.prepare(
             WriterPromptSnapshot(
                 action: .send(instruction: "林昭继续前行"),
                 manuscript: p0 + p1 + p2,
                 messages: [],
-                config: toolsConfig,
+                config: NarrativePromptConfig(enableWriterReadOnlyTools: true, providerSupportsTools: true),
                 projectID: "p-bm25f-tools",
                 enabledUniverseEntryIDs: [],
                 bodyPromptSendWhole: false,
@@ -528,73 +304,23 @@ struct CoreNarrativeOrchestratorTests {
         let offStage2 = EntityPage(id: "c_far2", kind: .character, name: "南疆巫祝", summary: "未出场角色")
         let rootDelta = PlotNodeDelta(
             entityPageUpserts: [onStageA, onStageB, offStage, offStage2],
-            factEvents: [
-                WorldFactEvent(
-                    id: "f_far",
-                    entityID: "c_far",
-                    attribute: FactAttribute.Key.location,
-                    value: "极北雪原",
-                    nodeID: "root",
-                    createdAt: t0
-                )
-            ]
+            factEvents: [WorldFactEvent(id: "f_far", entityID: "c_far", attribute: FactAttribute.Key.location, value: "极北雪原", nodeID: "root", createdAt: t0)]
         )
-        let graph = StoryGraph.makeInitial(rootID: "root", initialDelta: rootDelta, now: t0)
-        let centroid = CorpusEntry(
-            id: "ex_centroid",
-            source: "原著",
-            title: "全书质心·冷峻白描",
-            text: "雨点砸在瓦面上。林昭垂眼看着炉火。",
-            category: "仿写样本"
-        )
-        let dialogueSample = CorpusEntry(
-            id: "ex_dlg",
-            source: "原著",
-            title: "对白试探与言外之意留白",
-            text: "“茶凉了。”\n“那就添炭，不急着谈旧账。”",
-            category: "仿写样本"
-        )
+        let centroid = CorpusEntry(id: "ex_centroid", source: "原著", title: "全书质心·冷峻白描", text: "雨点砸在瓦面上。林昭垂眼看着炉火。", category: "仿写样本")
+        let dialogueSample = CorpusEntry(id: "ex_dlg", source: "原著", title: "对白试探与言外之意留白", text: "“茶凉了。”\n“那就添炭，不急着谈旧账。”", category: "仿写样本")
         let workspace = NarrativeState(
-            storyGraph: graph,
-            preservedStyle: StyleDistillation(
-                styleTemplate: "短句推进，零多余修辞",
-                centroidExemplar: centroid,
-                exemplars: [centroid, dialogueSample]
-            )
+            storyGraph: StoryGraph.makeInitial(rootID: "root", initialDelta: rootDelta, now: t0),
+            preservedStyle: StyleDistillation(styleTemplate: "短句推进，零多余修辞", centroidExemplar: centroid, exemplars: [centroid, dialogueSample])
         )
-        let config = NarrativePromptConfig(
-            globalPreset: "保持悬疑氛围。",
-            skills: PromptLibrary.defaultSkills,
-            corpusEnabled: true
-        )
-        let turn1 = ContextOrchestrator.compose(
-            workspace: workspace,
-            manuscript: "第一章\n林昭擦亮油灯，听见石阶外传来脚步声。",
-            history: [],
-            userInstruction: "写林昭在门口迎接来人",
-            config: config,
-            enabledUniverseEntryIDs: [],
-            tailTier: .short,
-            inputBudget: 16_000,
-            enableTools: true
-        )
-        let turn2 = ContextOrchestrator.compose(
-            workspace: workspace,
-            manuscript: "第一章\n林昭擦亮油灯，听见石阶外传来脚步声。门开了，沈默抖落蓑衣上的雨水。",
-            history: [.user("写林昭在门口迎接来人"), .assistant("门轴轻响，沈默走了进来。")],
-            userInstruction: "写一段林昭与沈默喝茶试探的对白",
-            config: config,
-            enabledUniverseEntryIDs: [],
-            tailTier: .short,
-            inputBudget: 16_000,
-            enableTools: true
-        )
+        let config = NarrativePromptConfig(globalPreset: "保持悬疑氛围。", skills: PromptLibrary.defaultSkills, corpusEnabled: true)
+        let turn1 = ContextOrchestrator.compose(workspace: workspace, manuscript: "第一章\n林昭擦亮油灯，听见石阶外传来脚步声。", history: [], userInstruction: "写林昭在门口迎接来人", config: config, enabledUniverseEntryIDs: [], tailTier: .short, inputBudget: 16_000, enableTools: true)
+        let turn2 = ContextOrchestrator.compose(workspace: workspace, manuscript: "第一章\n林昭擦亮油灯，听见石阶外传来脚步声。门开了，沈默抖落蓑衣上的雨水。", history: [.user("写林昭在门口迎接来人"), .assistant("门轴轻响，沈默走了进来。")], userInstruction: "写一段林昭与沈默喝茶试探的对白", config: config, enabledUniverseEntryIDs: [], tailTier: .short, inputBudget: 16_000, enableTools: true)
+
         #expect(turn1.frozenSystemPrefix == turn2.frozenSystemPrefix)
         #expect(turn1.frozenSystemPrefix.contains("短句推进，零多余修辞"))
         #expect(!turn1.frozenSystemPrefix.contains("雨点砸在瓦面上"))
-        let turn1Tail = turn1.messages.dropFirst().map(\.content).joined(separator: "\n")
+        #expect(turn1.messages.dropFirst().map(\.content).joined(separator: "\n").contains("雨点砸在瓦面上"))
         let turn2Tail = turn2.messages.dropFirst().map(\.content).joined(separator: "\n")
-        #expect(turn1Tail.contains("雨点砸在瓦面上"))
         #expect(turn2Tail.contains("林昭") && turn2Tail.contains("沈默") && turn2Tail.contains("那就添炭"))
         #expect(!turn2Tail.contains("参考") && !turn2Tail.contains("极北雪原"))
         #expect(turn2.onStageEntityIDs == Set(["c_lin", "c_shen"]))
@@ -605,74 +331,34 @@ struct CoreNarrativeOrchestratorTests {
         let page0 = "第一章 雨港\n栈桥下栓着一艘黑漆铁锚，锚爪刻着三道云纹。\n沈默记下了暗纹位置。"
         let currentSeg = "\n第五章 夜谈\n林昭问起港口旧事。" + String(repeating: "夜色压在港湾水面上，潮声一下一下拍打着旧石堤。", count: 14)
         let spoilerSeg = "\n第十章剧透\n那只黑漆铁锚其实是皇室沉银信物。"
-        let fullBody = page0 + currentSeg + spoilerSeg
         let cutoff = (page0 + currentSeg as NSString).length
 
-        let offStageEntity = EntityPage(
-            id: "c_mentor",
-            kind: .character,
-            name: "顾山长",
-            voiceProfile: "多用半文言反问",
-            hardBoundaries: ["永不踏入皇城"]
-        )
+        let offStageEntity = EntityPage(id: "c_mentor", kind: .character, name: "顾山长", voiceProfile: "多用半文言反问", hardBoundaries: ["永不踏入皇城"])
         let state = NarrativeSnapshot(
             atNodeID: "root",
             pathNodeIDs: ["root"],
             entityPages: ["c_mentor": offStageEntity],
-            activeFacts: [
-                "c_mentor\u{1F}location": WorldFactEvent(
-                    id: "f_m",
-                    entityID: "c_mentor",
-                    attribute: FactAttribute.Key.location,
-                    value: "南山书院",
-                    nodeID: "root"
-                )
-            ]
+            activeFacts: ["c_mentor\u{1F}location": WorldFactEvent(id: "f_m", entityID: "c_mentor", attribute: FactAttribute.Key.location, value: "南山书院", nodeID: "root")]
         )
-        let toolCtx = NarrativeToolContext(
-            pages: [page0, currentSeg + spoilerSeg],
-            causalLimit: cutoff,
-            materializedState: state,
-            losslessHistory: []
-        )
-        let grepOut = NarrativeReadTools.execute(
-            call: LLMToolCall(
-                id: "g1",
-                functionName: NarrativeReadTools.grepManuscriptName,
-                arguments: #"{"pattern":"黑漆铁锚","context_lines":1}"#
-            ),
-            context: toolCtx
-        )
+        let toolCtx = NarrativeToolContext(pages: [page0, currentSeg + spoilerSeg], causalLimit: cutoff, materializedState: state, losslessHistory: [])
+        let grepOut = NarrativeReadTools.execute(call: LLMToolCall(id: "g1", functionName: NarrativeReadTools.grepManuscriptName, arguments: #"{"pattern":"黑漆铁锚","context_lines":1}"#), context: toolCtx)
         #expect(grepOut.output.contains("三道云纹") && !grepOut.output.contains("沉银信物"))
 
-        let entityOut = NarrativeReadTools.execute(
-            call: LLMToolCall(
-                id: "r1",
-                functionName: NarrativeReadTools.readEntityPageName,
-                arguments: #"{"entity_id":"顾山长","section":"行为底线"}"#
-            ),
-            context: toolCtx
-        )
+        let entityOut = NarrativeReadTools.execute(call: LLMToolCall(id: "r1", functionName: NarrativeReadTools.readEntityPageName, arguments: #"{"entity_id":"顾山长","section":"行为底线"}"#), context: toolCtx)
         #expect(entityOut.output.contains("永不踏入皇城") && entityOut.output.contains("顾山长"))
 
         var delta = PlotNodeDelta(entityPageUpserts: [offStageEntity])
         delta.factEvents = Array(state.activeFacts.values)
-        var workspace = NarrativeState(
-            storyGraph: StoryGraph.makeInitial(rootID: "root", initialDelta: delta),
-            anchorIndex: AnchorExtractor.rebuildIndex(fromPages: [page0], knownEntities: [offStageEntity])
-        )
+        var workspace = NarrativeState(storyGraph: StoryGraph.makeInitial(rootID: "root", initialDelta: delta), anchorIndex: AnchorExtractor.rebuildIndex(fromPages: [page0], knownEntities: [offStageEntity]))
         try workspace.synchronizeMaterializedHead()
 
         let openCodeProvider = ProviderSetting(kind: .openAICompatible, model: "go-test", preset: .openCodeGo)
-        let fallbackConfig = NarrativePromptConfig(
-            providerSupportsTools: NarrativeReadTools.supportsNativeTools(provider: openCodeProvider)
-        )
         let preparedFallback = try WriterPromptBuilder.prepare(
             WriterPromptSnapshot(
                 action: .send(instruction: "林昭回忆栈桥下黑漆铁锚的云纹"),
-                manuscript: fullBody,
+                manuscript: page0 + currentSeg + spoilerSeg,
                 messages: [],
-                config: fallbackConfig,
+                config: NarrativePromptConfig(providerSupportsTools: NarrativeReadTools.supportsNativeTools(provider: openCodeProvider)),
                 projectID: "p-fallback",
                 enabledUniverseEntryIDs: [],
                 bodyPromptSendWhole: false,
@@ -696,25 +382,12 @@ struct CoreNarrativeOrchestratorTests {
         let state = NarrativeSnapshot(
             atNodeID: "n1",
             entityPages: ["c_lin": EntityPage(id: "c_lin", kind: .character, name: "林昭")],
-            threads: [
-                "th_letter": ProspectiveThread(
-                    id: "th_letter",
-                    goal: "交出半封密信",
-                    activationCue: "火把熄灭后",
-                    state: .ready,
-                    updatedAt: t0
-                )
-            ],
+            threads: ["th_letter": ProspectiveThread(id: "th_letter", goal: "交出半封密信", activationCue: "火把熄灭后", state: .ready, updatedAt: t0)],
             pyramid: NarrativePyramid(recentSceneCards: ["夜风吹熄城楼东角灯笼"])
         )
-        let messages = StoryChoicePlanner.buildPlanningMessages(
-            state: state,
-            manuscriptTail: "城门绞盘吱呀作响，林昭按住剑柄。",
-            desiredCount: 3
-        )
-        let promptText = messages.map(\.content).joined(separator: "\n")
+        let messages = StoryChoicePlanner.buildPlanningMessages(state: state, manuscriptTail: "城门绞盘吱呀作响，林昭按住剑柄。", desiredCount: 3)
         #expect(StoryChoicePlanner.recommendedTemperature == 0.75)
-        #expect(promptText.contains("交出半封密信"))
+        #expect(messages.map(\.content).joined(separator: "\n").contains("交出半封密信"))
 
         let rawResponse = """
         ```json
@@ -729,27 +402,22 @@ struct CoreNarrativeOrchestratorTests {
         #expect(choices[0].title == "截停城门守卒")
         #expect(choices[1].involvedEntityIDs == ["c_lin"])
 
-        var invalidRejected = false
-        do {
+        #expect {
             _ = try StoryChoicePlanner.parseChoices(from: #"{"choices":[]}"#)
-        } catch StructuredOutputParseError.invalidStructure {
-            invalidRejected = true
+        } throws: { error in
+            if case StructuredOutputParseError.invalidStructure = error { return true }
+            return false
         }
-        #expect(invalidRejected)
     }
 
-    @Test("写作台提示词装配、续写片段去重、超预算裁剪与蒸馏参考块")
-    func writerPromptAssembly() throws {
-        let config = NarrativePromptConfig(globalPreset: "全局预设")
+    @Test("写作台提示词装配、续写片段去重与超预算裁剪")
+    func writerPromptAssemblyAndBudgetTrim() throws {
         let manuscript = "开头标记" + String(repeating: "甲", count: 6_000) + "末尾片段"
         var snapshot = WriterPromptSnapshot(
             action: .send(instruction: "写到雨停"),
             manuscript: manuscript,
-            messages: [
-                ChatMessage(role: .user, content: "上一轮"),
-                ChatMessage(role: .assistant, content: "上一段回复"),
-            ],
-            config: config,
+            messages: [ChatMessage(role: .user, content: "上一轮"), ChatMessage(role: .assistant, content: "上一段回复")],
+            config: NarrativePromptConfig(globalPreset: "全局预设"),
             projectID: "writer-check",
             enabledUniverseEntryIDs: [],
             bodyPromptSendWhole: false,
@@ -770,10 +438,7 @@ struct CoreNarrativeOrchestratorTests {
 
         snapshot.action = .continueWriting
         let continuation = try WriterPromptBuilder.prepare(snapshot)
-        let assistantMatches = continuation.messages.filter {
-            $0.role == .assistant && $0.content.hasSuffix("上一段回复")
-        }
-        #expect(assistantMatches.count == 1)
+        #expect(continuation.messages.filter { $0.role == .assistant && $0.content.hasSuffix("上一段回复") }.count == 1)
 
         var tightSnapshot = snapshot
         tightSnapshot.action = .send(instruction: "继续写")
@@ -788,10 +453,10 @@ struct CoreNarrativeOrchestratorTests {
         let tightPrepared = try WriterPromptBuilder.prepare(tightSnapshot)
         #expect(tightPrepared.messages.contains { $0.role == .user && $0.content.contains("第一章 正文锚点") })
         #expect(tightPrepared.omittedHistoryMessages > 0)
-        #expect(OpenAICompatiblePreset.match(baseURL: "https://api.kimi.com/coding/v1") == .custom)
-        #expect(OpenAICompatiblePreset.match(baseURL: "https://api.moonshot.cn/v1") == .kimi)
-        #expect(OpenAICompatiblePreset.match(baseURL: "https://open.bigmodel.cn/api/paas/v4") == .zai)
+    }
 
+    @Test("StyleDistiller 指纹、范例筛选、语域解析与风格参考块渲染")
+    func styleDistillerReferenceBlock() {
         let sampleProse = String(repeating: "风过长街。他按住刀柄，没有回头。“进来。”门后有人低声道。\n", count: 15)
         let fp = StyleDistiller.analyzeFingerprint(sampleProse)
         let exemplars = StyleDistiller.selectExemplarPassages(from: sampleProse)
