@@ -37,6 +37,20 @@ def mask_comments_and_strings(text: str) -> str:
     return SWIFT_TOKEN_RE.sub(_replace, text)
 
 
+def extract_brace_block(text: str, start_brace: int) -> str:
+    """从 `{` 位置起提取成对闭合的大括号体（调用方传入已掩码文本）。"""
+    depth = 0
+    for index in range(start_brace, len(text)):
+        ch = text[index]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start_brace + 1 : index]
+    return ""
+
+
 def iter_project_files(
     root: Path,
     *,

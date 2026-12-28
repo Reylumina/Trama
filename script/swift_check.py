@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from check_common import (
+    extract_brace_block,
     is_shared_or_package,
     iter_project_files,
     mask_comments_and_strings,
@@ -211,19 +212,6 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         }),
     ),
 )
-
-
-def extract_brace_block(text: str, start_brace: int) -> str:
-    depth = 0
-    for index in range(start_brace, len(text)):
-        ch = text[index]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return text[start_brace + 1 : index]
-    return ""
 
 
 def detect_duplicate_imports(masked: str) -> Iterator[str]:

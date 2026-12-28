@@ -480,7 +480,7 @@ private struct TokenBreakdownDonutView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(width: 128, height: 128)
+            .frame(width: Theme.Layout.donutChartSize, height: Theme.Layout.donutChartSize)
 
             VStack(alignment: .leading, spacing: Theme.Spacing.m) {
                 ForEach(slices) { item in

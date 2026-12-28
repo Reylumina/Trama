@@ -89,7 +89,7 @@ struct WriterComposerBar: View {
             dismissKeyboard()
         } label: {
             Image(systemName: "xmark")
-                .font(.system(size: 16, weight: .medium))
+                .font(.callout.weight(.medium))
                 .foregroundStyle(.primary)
                 .frame(width: dismissButtonSize, height: dismissButtonSize)
                 .modifier(ComposerCircleSurface())

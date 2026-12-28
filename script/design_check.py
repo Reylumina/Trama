@@ -14,6 +14,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from check_common import (
+    extract_brace_block,
     iter_project_files,
     mask_comments_and_strings,
     normalize_rel_path,
@@ -55,6 +56,8 @@ CONFIRMATION_DIALOG_RE = re.compile(r"\.confirmationDialog\s*\(")
 GEOMETRY_READER_RE = re.compile(r"\bGeometryReader\b")
 FONT_SIZE_RE = re.compile(r"\.font\(\.system\(size:\s*(\d+(?:\.\d+)?)")
 FRAME_RE = re.compile(r"\.frame\((width|height):\s*(\d+(?:\.\d+)?)")
+SCROLL_VIEW_OPEN_RE = re.compile(r"\bScrollView\b[^{;\n]*\{")
+TEXT_EDITOR_RE = re.compile(r"\bTextEditor\b")
 
 
 class Severity(StrEnum):
@@ -129,11 +132,15 @@ def scan_file(rel: str, text: str) -> Iterator[DesignFinding]:
         if (fm := FRAME_RE.search(line)) and float(fm.group(2)) > REVIEW_FRAME_MIN_PT:
             yield DesignFinding(rel, lineno, Severity.REVIEW, "写死的 frame", stripped)
 
-    if is_view and "TextEditor" in masked and "ScrollView" in masked:
-        yield DesignFinding(
-            rel, 0, Severity.REVIEW, "TextEditor 与 ScrollView 同文件",
-            "需确认不是 TextEditor 套在外层 ScrollView",
-        )
+    if is_view:
+        for sv_match in SCROLL_VIEW_OPEN_RE.finditer(masked):
+            body = extract_brace_block(masked, sv_match.end() - 1)
+            if TEXT_EDITOR_RE.search(body):
+                lineno = masked.count("\n", 0, sv_match.start()) + 1
+                yield DesignFinding(
+                    rel, lineno, Severity.ERROR, "TextEditor 嵌套在 ScrollView 内",
+                    raw_lines[lineno - 1].strip(),
+                )
 
 
 def run_selftest() -> int:
@@ -178,6 +185,12 @@ def run_selftest() -> int:
     # 小于等于 16pt 的装饰圆点不报写死 frame
     dot_hits = list(scan_file("Features/Chart.swift", "Circle().frame(width: 8, height: 8)\n"))
     assert not dot_hits, dot_hits
+
+    # ScrollView 内嵌套 TextEditor 报错，同文件分块并列不误报
+    nested_sv = "struct A: View { var body: some View { ScrollView { TextEditor(text: .constant(\"\")) } } }\n"
+    assert any(f.kind == "TextEditor 嵌套在 ScrollView 内" for f in scan_file("Features/A.swift", nested_sv))
+    sibling_sv = "struct B: View { var a: some View { ScrollView(.horizontal) { Text(\"chip\") } }; var b: some View { TextEditor(text: .constant(\"\")) } }\n"
+    assert not list(scan_file("Features/B.swift", sibling_sv))
 
     print("design_check selftest passed")
     return 0
