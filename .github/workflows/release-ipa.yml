@@ -93,10 +93,10 @@ jobs:
           ARCHIVE_EXIT=${PIPESTATUS[0]}
           set -e
           if [ "$ARCHIVE_EXIT" -ne 0 ]; then
-            echo "### ${{ matrix.name }} Archive Errors" >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-            grep -E ' error: ' "$ARCHIVE_LOG" | sort -u | head -n "$FAILURE_SUMMARY_LINES" >> "$GITHUB_STEP_SUMMARY" || true
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            python3 script/ci_plan.py summarize-log \
+              --title "${{ matrix.name }} Archive Errors" \
+              --log "$ARCHIVE_LOG" \
+              --max-lines "$FAILURE_SUMMARY_LINES"
             exit "$ARCHIVE_EXIT"
           fi
 

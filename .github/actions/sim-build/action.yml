@@ -64,10 +64,10 @@ runs:
         BUILD_EXIT=${PIPESTATUS[0]}
         set -e
         if [ "$BUILD_EXIT" -ne 0 ]; then
-          echo "### ${{ inputs.scheme }} Build Errors" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          grep -E ' error: ' "$BUILD_LOG" | sort -u | head -n "${{ inputs.max-error-lines }}" >> "$GITHUB_STEP_SUMMARY" || true
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          python3 script/ci_plan.py summarize-log \
+            --title "${{ inputs.scheme }} Build Errors" \
+            --log "$BUILD_LOG" \
+            --max-lines "${{ inputs.max-error-lines }}"
           exit "$BUILD_EXIT"
         fi
         APP="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/${{ inputs.app-name }}"

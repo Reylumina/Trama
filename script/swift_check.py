@@ -1,27 +1,18 @@
 """Declarative cross-file architecture, dependency, and hygiene gate for Trama & Muse.
 
-Enforces two tiers of checks:
-1. Hard structural invariants (duplicate top-level types, missing SwiftUI imports,
-   Core -> UI upward references, Narrative/LLM UI imports) — always fatal.
-2. Declarative layer-DAG & hygiene ratchet rules — tracked in
-   `script/architecture_debt.json` so existing P1/P2 debt is visible and
-   strictly monotonic: any new violation fails immediately, and any resolved
-   entry left behind in the manifest also fails until pruned.
+All structural invariants, layer-DAG rules, and hygiene checks are enforced directly.
 """
 from __future__ import annotations
 
 import argparse
-import json
 import re
-import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from check_common import SWIFT_TOKEN_RE, iter_project_files
+from check_common import iter_project_files, mask_comments_and_strings
 
 SKIP_DIRS = {".build", "DerivedData", ".delta"}
-DEBT_MANIFEST_PATH = Path(__file__).resolve().parent / "architecture_debt.json"
 
 DECL_RE = re.compile(
     r"^(?P<head>(?:@\w+(?:\([^)]*\))?\s+|[ \t])*?"
@@ -60,7 +51,6 @@ class Finding:
     rule: str
     file: str
     detail: str
-    hard: bool = False
 
     @property
     def key(self) -> str:
@@ -72,7 +62,6 @@ class LayerSymbolRule:
     rule_id: str
     source_prefixes: tuple[str, ...]
     forbidden_target_prefixes: tuple[str, ...]
-    hard: bool = False
     exclude_source_prefixes: tuple[str, ...] = ()
     explicit_symbols: frozenset[str] = frozenset()
     allow_symbols: frozenset[str] = frozenset()
@@ -83,7 +72,6 @@ class LayerImportRule:
     rule_id: str
     source_prefixes: tuple[str, ...]
     forbidden_imports: frozenset[str]
-    hard: bool = False
     exclude_files: frozenset[str] = frozenset()
     exclude_prefixes: tuple[str, ...] = ()
 
@@ -136,21 +124,17 @@ NARRATIVE_ALL_PREFIXES = (
 )
 
 LAYER_SYMBOL_RULES: tuple[LayerSymbolRule, ...] = (
-    # Hard structural boundaries (never ratcheted)
     LayerSymbolRule(
         rule_id="core-references-ui",
         source_prefixes=CORE_PREFIXES,
         forbidden_target_prefixes=UPPER_UI_PREFIXES,
-        hard=True,
     ),
     LayerSymbolRule(
         rule_id="llm-references-prompts",
         source_prefixes=SHARED_LLM_PREFIXES,
-        forbidden_target_prefixes=("Core/Prompts/",),
+        forbidden_target_prefixes=NARRATIVE_CONTEXT_PREFIXES,
         explicit_symbols=frozenset({"PromptLibrary", "PromptComposer"}),
-        hard=True,
     ),
-    # Declarative internal DAG rules (ratcheted to zero)
     LayerSymbolRule(
         rule_id="ledger-depends-on-sync",
         source_prefixes=NARRATIVE_LEDGER_PREFIXES,
@@ -195,13 +179,11 @@ LAYER_IMPORT_RULES: tuple[LayerImportRule, ...] = (
         rule_id="narrative-imports-ui",
         source_prefixes=NARRATIVE_ALL_PREFIXES,
         forbidden_imports=frozenset({"UIKit", "SwiftUI"}),
-        hard=True,
     ),
     LayerImportRule(
         rule_id="llm-imports-ui",
         source_prefixes=SHARED_LLM_PREFIXES,
         forbidden_imports=frozenset({"UIKit", "SwiftUI"}),
-        hard=True,
     ),
     LayerImportRule(
         rule_id="core-imports-ui",
@@ -371,21 +353,18 @@ def detect_synthesized_codable_defaults(masked: str) -> list[str]:
     return hits
 
 
-def mask_comments_and_strings(text: str) -> str:
-    def _replace(match: re.Match[str]) -> str:
-        newlines = "\n" * match.group(0).count("\n")
-        return f'""{newlines}' if match.lastgroup == "string" else newlines
-
-    return SWIFT_TOKEN_RE.sub(_replace, text)
-
-
 def matches_any_prefix(path: str, prefixes: tuple[str, ...]) -> bool:
     return any(path.startswith(p) for p in prefixes)
 
 
-def normalize_debt_path(rel: str) -> str:
-    """Keep Shared paths consistent whether scanned from repo root or Muse/."""
+def normalize_path(rel: str) -> str:
+    """Keep Shared/Packages paths consistent whether scanned from repo root or Muse/."""
     return rel[3:] if rel.startswith("../") else rel
+
+
+def is_shared_or_package(rel: str) -> bool:
+    norm = normalize_path(rel)
+    return norm.startswith(("Shared/", "Packages/"))
 
 
 def collect_declarations(
@@ -447,33 +426,40 @@ def detect_facade_protocols(
             findings.append(
                 Finding(
                     rule="no-facade-protocol",
-                    file=normalize_debt_path(decl_rel),
+                    file=normalize_path(decl_rel),
                     detail=f"protocol {proto} has no polymorphic consumer or external extension",
                 )
             )
     return findings
 
 
-def analyze(sources: list[SourceFile]) -> tuple[int, list[Finding]]:
+def analyze(
+    sources: list[SourceFile],
+    *,
+    exclude_shared: bool = False,
+) -> tuple[int, list[Finding]]:
     top_level, accessible, shared_protocols = collect_declarations(sources)
     findings: list[Finding] = []
 
-    # 1. Duplicate top-level types (hard)
+    # 1. Duplicate top-level types
     for name, files in sorted(top_level.items()):
         unique = sorted(set(files))
         if len(unique) > 1:
+            if exclude_shared and all(is_shared_or_package(f) for f in unique):
+                continue
             findings.append(
                 Finding(
                     rule="duplicate-type",
-                    file=normalize_debt_path(unique[0]),
+                    file=normalize_path(unique[0]),
                     detail=f"{name} declared in {unique}",
-                    hard=True,
                 )
             )
 
     # 2. Per-file rules
     for src in sources:
-        norm_rel = normalize_debt_path(src.rel)
+        if exclude_shared and is_shared_or_package(src.rel):
+            continue
+        norm_rel = normalize_path(src.rel)
 
         if VIEW_DECL_RE.search(src.masked) and "import SwiftUI" not in src.masked:
             findings.append(
@@ -481,7 +467,6 @@ def analyze(sources: list[SourceFile]) -> tuple[int, list[Finding]]:
                     rule="view-missing-swiftui",
                     file=norm_rel,
                     detail="declares View without import SwiftUI",
-                    hard=True,
                 )
             )
 
@@ -491,7 +476,6 @@ def analyze(sources: list[SourceFile]) -> tuple[int, list[Finding]]:
                     rule="no-duplicate-import",
                     file=norm_rel,
                     detail=detail,
-                    hard=True,
                 )
             )
 
@@ -502,7 +486,6 @@ def analyze(sources: list[SourceFile]) -> tuple[int, list[Finding]]:
                         rule="synthesized-codable-non-optional-default",
                         file=norm_rel,
                         detail=detail,
-                        hard=True,
                     )
                 )
 
@@ -520,7 +503,6 @@ def analyze(sources: list[SourceFile]) -> tuple[int, list[Finding]]:
                         rule=irule.rule_id,
                         file=norm_rel,
                         detail=f"imports {bad}",
-                        hard=irule.hard,
                     )
                 )
 
@@ -549,7 +531,6 @@ def analyze(sources: list[SourceFile]) -> tuple[int, list[Finding]]:
                             rule=srule.rule_id,
                             file=norm_rel,
                             detail=f"references {sym}",
-                            hard=srule.hard,
                         )
                     )
 
@@ -571,11 +552,11 @@ def analyze(sources: list[SourceFile]) -> tuple[int, list[Finding]]:
                     )
                 )
 
-    findings.extend(detect_facade_protocols(sources, shared_protocols))
+    if not exclude_shared:
+        findings.extend(detect_facade_protocols(sources, shared_protocols))
 
-    # Deduplicate deterministically
     unique_findings = list({f.key: f for f in findings}.values())
-    unique_findings.sort(key=lambda f: (not f.hard, f.rule, f.file, f.detail))
+    unique_findings.sort(key=lambda f: (f.rule, f.file, f.detail))
     return len(top_level), unique_findings
 
 
@@ -583,26 +564,13 @@ def target_key(root: Path) -> str:
     return "trama" if (root.resolve() / "Muse").is_dir() else "muse"
 
 
-def load_debt_manifest() -> dict[str, list[str]]:
-    if not DEBT_MANIFEST_PATH.exists():
-        return {}
-    return json.loads(DEBT_MANIFEST_PATH.read_text(encoding="utf-8"))
-
-
-def save_debt_manifest(data: dict[str, list[str]]) -> None:
-    DEBT_MANIFEST_PATH.write_text(
-        json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Trama & Muse architecture gate")
     parser.add_argument("root", nargs="?", default=".")
     parser.add_argument(
-        "--update-debt",
+        "--exclude-shared",
         action="store_true",
-        help="Record current non-hard findings into script/architecture_debt.json",
+        help="Skip per-file checks under Shared/ and Packages/ (still indexed for cross-boundary rules)",
     )
     args = parser.parse_args(argv)
 
@@ -623,48 +591,26 @@ def main(argv: list[str] | None = None) -> int:
         for rel, p in paths
     ]
 
-    type_count, findings = analyze(sources)
-    hard_findings = [f for f in findings if f.hard]
-    ratchet_findings = [f for f in findings if not f.hard]
+    type_count, findings = analyze(sources, exclude_shared=args.exclude_shared)
     tgt = target_key(root)
-
-    print(
-        f"[{tgt}] checked {len(sources)} files, {type_count} top-level types "
-        f"(hard={len(hard_findings)}, ratchet={len(ratchet_findings)})"
+    checked_count = (
+        sum(1 for s in sources if not is_shared_or_package(s.rel))
+        if args.exclude_shared
+        else len(sources)
     )
 
-    if args.update_debt:
-        manifest = load_debt_manifest()
-        manifest[tgt] = sorted(f.key for f in ratchet_findings)
-        save_debt_manifest(manifest)
-        print(f"updated {DEBT_MANIFEST_PATH.name} [{tgt}] with {len(manifest[tgt])} debt item(s)")
-        return 1 if hard_findings else 0
+    print(
+        f"[{tgt}] checked {checked_count} files, {type_count} top-level types "
+        f"(violations={len(findings)})"
+    )
 
-    manifest = load_debt_manifest()
-    allowed = set(manifest.get(tgt, []))
-    current = {f.key for f in ratchet_findings}
-
-    new_violations = [f for f in ratchet_findings if f.key not in allowed]
-    stale_debt = sorted(allowed - current)
-
-    if not hard_findings and not new_violations and not stale_debt:
-        print(f"[{tgt}] architecture gate passed (tracked P1/P2 debt: {len(allowed)})")
+    if not findings:
+        print(f"[{tgt}] architecture gate passed")
         return 0
 
-    if hard_findings:
-        print(f"\n[HARD ERRORS] {len(hard_findings)}:")
-        for f in hard_findings:
-            print(f"  {f.rule}: {f.file} — {f.detail}")
-
-    if new_violations:
-        print(f"\n[NEW ARCHITECTURE VIOLATIONS] {len(new_violations)}:")
-        for f in new_violations:
-            print(f"  {f.rule}: {f.file} — {f.detail}")
-
-    if stale_debt:
-        print(f"\n[STALE DEBT — PRUNE FROM architecture_debt.json] {len(stale_debt)}:")
-        for key in stale_debt:
-            print(f"  {key}")
+    print(f"\n[ARCHITECTURE VIOLATIONS] {len(findings)}:")
+    for f in findings:
+        print(f"  {f.rule}: {f.file} — {f.detail}")
 
     return 1
 

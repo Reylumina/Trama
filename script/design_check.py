@@ -10,7 +10,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from check_common import SWIFT_TOKEN_RE, iter_project_files
+from check_common import iter_project_files, mask_comments_and_strings
 
 SKIP_DIRS = {".delta", ".github", "build", "tools", "reverse", ".ryugi"}
 BAD_SPACING = {5, 7, 10, 14}
@@ -26,14 +26,6 @@ FONT_RE = re.compile(r"\.font\(\.system\(size:\s*(\d+(?:\.\d+)?)")
 FRAME_RE = re.compile(r"\.frame\((width|height):\s*(\d+(?:\.\d+)?)")
 COLOR_RE = re.compile(r"Color\((red|hue|white|saturation|brightness):")
 REMOVED_UI_RE = re.compile(r"\b(InlineHint|AutosaveBadge|settingsNote)\b")
-
-
-def mask_comments_and_strings(text: str) -> str:
-    def _replace(match: re.Match[str]) -> str:
-        newlines = "\n" * match.group(0).count("\n")
-        return f'""{newlines}' if match.lastgroup == "string" else newlines
-
-    return SWIFT_TOKEN_RE.sub(_replace, text)
 
 
 @dataclass(frozen=True)

@@ -26,13 +26,19 @@ tasks:
   lint:all:
     desc: Trama 与 Muse 严格静态检查与语法解析
     cmds:
-      - task: check:strict
-      - task: check:muse
+      - uv run python script/swift_check.py .
+      - uv run python script/swift_check.py Muse --exclude-shared
+      - uv run python script/design_check.py .
+      - uv run python script/design_check.py Muse
+      - uv run python script/prose_check.py --strict .
+      - uv run python script/prose_check.py --strict Muse
+      - task: _swift-parse
+        vars: { TARGET_DIR: 'both' }
 
   typecheck:
     desc: TramaCore 单测与 Trama 非 UI 类型检查
     cmds:
-      - uv run python script/wsl_typecheck.py trama
+      - task: typecheck:trama
 
   typecheck:all:
     desc: TramaCore 单测与双端非 UI 类型检查

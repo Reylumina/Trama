@@ -39,7 +39,11 @@ if [ "$CHECK_TRAMA" = "1" ]; then
 fi
 
 if [ "$CHECK_MUSE" = "1" ]; then
-  uv run python script/swift_check.py Muse
+  if [ "$CHECK_TRAMA" = "1" ]; then
+    uv run python script/swift_check.py Muse --exclude-shared
+  else
+    uv run python script/swift_check.py Muse
+  fi
   uv run python script/design_check.py Muse
   uv run python script/prose_check.py --strict Muse
 fi
@@ -47,8 +51,7 @@ fi
 case "$HOOK_MODE" in
   core-both)
     echo "[pre-push] 检测到共享核心、TramaCore 或脚本变更，执行双端语法解析、核心单测与非 UI 类型检查..."
-    uv run python script/wsl_typecheck.py parse .
-    uv run python script/wsl_typecheck.py parse Muse
+    uv run python script/wsl_typecheck.py parse both
     exec uv run python script/wsl_typecheck.py all
     ;;
   core-trama)

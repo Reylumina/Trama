@@ -2,10 +2,10 @@
 
 Runs natively on Linux CI (e.g. `swift:noble`) or through WSL2 Ubuntu on Windows.
 
-1. `parse <.|Muse>` runs WSL Swift 6 `swiftc -parse` across all Swift source files
-   (replaces any Windows `swiftc.exe` dependency).
-2. Runs `swift test -Xswiftc -warnings-as-errors` on Packages/TramaCore inside WSL Ubuntu
-   using native Linux `/tmp/trama-wsl-check` scratch path so it is fast and never dirties the repo.
+1. `parse <.|Muse|both>` runs Swift 6 `swiftc -parse` across Swift source files
+   (`both` parses `Shared/` and `Packages/TramaCore/` once).
+2. Runs `swift test -Xswiftc -warnings-as-errors` on Packages/TramaCore using
+   native Linux `/tmp/trama-wsl-check` scratch path so it is fast and never dirties the repo.
 3. Builds tiny Apple-framework typecheck stubs (`os`, `CryptoKit`, `Security`,
    `UniformTypeIdentifiers`, plus URLSession.AsyncBytes) once in `/tmp`.
 4. Runs real `swiftc -typecheck` on ALL non-UI Core + SelfCheck Swift files for
@@ -19,7 +19,6 @@ import os
 import pathlib
 import subprocess
 import sys
-import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WSL_DISTRO = os.environ.get("TRAMA_WSL_DISTRO", "Ubuntu")
@@ -214,10 +213,6 @@ public struct AsyncLineSequence<Base: AsyncSequence>: AsyncSequence, Sendable {
     public func makeAsyncIterator() -> AsyncIterator { AsyncIterator() }
 }
 
-extension URLResourceValues {
-    // Already exists in Foundation; no-op shim file placeholder.
-}
-
 public typealias CFStringEncoding = UInt32
 public enum CFStringEncodings: Int {
     case GB_18030_2000 = 0x0632
@@ -375,7 +370,21 @@ def needs_foundation_networking(text: str) -> bool:
 
 def collect_parse_groups(target_dir: str) -> list[tuple[str, list[pathlib.Path]]]:
     norm = target_dir.strip().rstrip("/\\")
-    if norm == "Muse":
+    groups: list[tuple[str, list[pathlib.Path]]] = []
+    if norm == "both":
+        trama_roots = [ROOT / "App", ROOT / "Core", ROOT / "Features", ROOT / "SelfCheck"]
+        muse_roots = [
+            ROOT / "Muse" / "App",
+            ROOT / "Muse" / "Core",
+            ROOT / "Muse" / "Features",
+            ROOT / "Muse" / "SelfCheck",
+        ]
+        shared_root = ROOT / "Shared"
+        groups.append(("Trama", [p for r in trama_roots if r.exists() for p in sorted(r.rglob("*.swift"))]))
+        groups.append(("Muse", [p for r in muse_roots if r.exists() for p in sorted(r.rglob("*.swift"))]))
+        if shared_root.exists():
+            groups.append(("Shared", sorted(shared_root.rglob("*.swift"))))
+    elif norm == "Muse":
         app_roots = [
             ROOT / "Muse" / "App",
             ROOT / "Muse" / "Core",
@@ -383,9 +392,7 @@ def collect_parse_groups(target_dir: str) -> list[tuple[str, list[pathlib.Path]]
             ROOT / "Muse" / "SelfCheck",
             ROOT / "Shared",
         ]
-        groups: list[tuple[str, list[pathlib.Path]]] = [
-            ("Muse", [p for r in app_roots if r.exists() for p in sorted(r.rglob("*.swift"))]),
-        ]
+        groups.append(("Muse", [p for r in app_roots if r.exists() for p in sorted(r.rglob("*.swift"))]))
     else:
         app_roots = [
             ROOT / "App",
@@ -394,9 +401,7 @@ def collect_parse_groups(target_dir: str) -> list[tuple[str, list[pathlib.Path]]
             ROOT / "SelfCheck",
             ROOT / "Shared",
         ]
-        groups = [
-            ("Trama", [p for r in app_roots if r.exists() for p in sorted(r.rglob("*.swift"))]),
-        ]
+        groups.append(("Trama", [p for r in app_roots if r.exists() for p in sorted(r.rglob("*.swift"))]))
 
     pkg_sources = ROOT / "Packages" / "TramaCore" / "Sources"
     if pkg_sources.exists():
@@ -416,10 +421,11 @@ def collect_parse_groups(target_dir: str) -> list[tuple[str, list[pathlib.Path]]
 
 
 def build_parse_script(target_dir: str) -> str:
-    groups = collect_parse_groups(target_dir)
+    norm = target_dir.strip().rstrip("/\\")
+    groups = collect_parse_groups(norm)
     if not groups:
         raise ValueError(f"No Swift files found for parse target: {target_dir}")
-    label = "Muse" if target_dir.strip().rstrip("/\\") == "Muse" else "Trama"
+    label = "Trama+Muse" if norm == "both" else ("Muse" if norm == "Muse" else "Trama")
     total = sum(len(files) for _, files in groups)
     lines = [
         "set -euo pipefail",
@@ -441,7 +447,7 @@ def build_check_script(run_tests: bool, targets: list[str]) -> str:
 
     if run_tests:
         lines.append(
-            f"echo '==> [WSL Swift 6] Building & testing Packages/TramaCore (-warnings-as-errors)...'"
+            "echo '==> [WSL Swift 6] Building & testing Packages/TramaCore (-warnings-as-errors)...'"
         )
         lines.append(
             f"swift test --package-path {WSL_REPO}/Packages/TramaCore "
@@ -452,6 +458,9 @@ def build_check_script(run_tests: bool, targets: list[str]) -> str:
             f"swift build --package-path {WSL_REPO}/Packages/TramaCore "
             f"--scratch-path {SCRATCH_ROOT}/pkg-build -Xswiftc -warnings-as-errors"
         )
+
+    if not targets:
+        return "\n".join(lines) + "\n"
 
     lines.append(
         f"BIN_DIR=$(swift build --package-path {WSL_REPO}/Packages/TramaCore --scratch-path {SCRATCH_ROOT}/pkg-build --show-bin-path)"
@@ -493,14 +502,11 @@ def build_check_script(run_tests: bool, targets: list[str]) -> str:
             txt = f.read_text(encoding="utf-8", errors="replace")
             if needs_foundation_networking(txt):
                 staged_path = f"{staged_dir}/{idx:03d}_{f.name}"
-                # Prepend FoundationNetworking + #sourceLocation so errors cite exact repo path & line!
-                # Also comment out Apple-only URLSessionConfiguration.waitsForConnectivity setter on Linux.
+                # Prepend FoundationNetworking + #sourceLocation so errors cite exact repo path & line.
                 lines.append(
                     f"printf 'import FoundationNetworking\\n#sourceLocation(file: \"%s\", line: 1)\\n' '{rel}' > '{staged_path}'"
                 )
-                lines.append(
-                    f"sed 's/config\\.waitsForConnectivity = false/\\/\\/ linux-skip/' '{wsl_path}' >> '{staged_path}'"
-                )
+                lines.append(f"cat '{wsl_path}' >> '{staged_path}'")
                 compile_args.append(staged_path)
             else:
                 compile_args.append(wsl_path)
@@ -537,20 +543,26 @@ def main() -> int:
         "parse_dir",
         nargs="?",
         default=".",
-        help="Target directory for `parse` (`.` or `Muse`, default: `.`)",
+        help="Target directory for `parse` (`.`, `Muse`, or `both`; default: `.`)",
+    )
+    parser.add_argument(
+        "--skip-tests",
+        action="store_true",
+        help="Build Packages/TramaCore without running `swift test` before type-checking",
     )
     args = parser.parse_args()
 
+    run_tests = not args.skip_tests
     if args.target == "parse":
         script = build_parse_script(args.parse_dir)
     elif args.target == "packages":
         script = build_check_script(run_tests=True, targets=[])
     elif args.target == "trama":
-        script = build_check_script(run_tests=True, targets=["trama"])
+        script = build_check_script(run_tests=run_tests, targets=["trama"])
     elif args.target == "muse":
-        script = build_check_script(run_tests=True, targets=["muse"])
+        script = build_check_script(run_tests=run_tests, targets=["muse"])
     else:
-        script = build_check_script(run_tests=True, targets=["trama", "muse"])
+        script = build_check_script(run_tests=run_tests, targets=["trama", "muse"])
 
     return run_wsl_bash(script)
 

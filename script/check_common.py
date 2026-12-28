@@ -13,6 +13,15 @@ SWIFT_TOKEN_RE = re.compile(
 )
 
 
+def mask_comments_and_strings(text: str) -> str:
+    """将 Swift 注释替换为空行并清空字符串内容，保留原始行号。"""
+    def _replace(match: re.Match[str]) -> str:
+        newlines = "\n" * match.group(0).count("\n")
+        return f'""{newlines}' if match.lastgroup == "string" else newlines
+
+    return SWIFT_TOKEN_RE.sub(_replace, text)
+
+
 def iter_project_files(
     root: Path,
     *,

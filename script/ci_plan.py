@@ -45,6 +45,24 @@ class TargetSpec:
     artifact: str
 
 
+APP_RESOURCE_SUFFIXES = frozenset({
+    ".swift",
+    ".pbxproj",
+    ".plist",
+    ".xcassets",
+    ".strings",
+    ".stringsdict",
+    ".entitlements",
+})
+APP_RESOURCE_CONTAINERS = (".xcassets", ".lproj", ".xcodeproj")
+SHARED_UI_CORE_FILES = frozenset({
+    ("Shared", "Core", "Store", "UIKitBackgroundExecution.swift"),
+})
+STANDALONE_SCRIPTS = frozenset({
+    ("script", "frthink_to_trama.py"),
+})
+
+
 @dataclass(frozen=True, slots=True)
 class ChangeSummary:
     trama_swift: bool = False
@@ -53,6 +71,7 @@ class ChangeSummary:
     muse_touched: bool = False
     shared_swift: bool = False
     package_swift: bool = False
+    package_tests: bool = False
     trama_core: bool = False
     muse_core: bool = False
     scripts: bool = False
@@ -64,9 +83,21 @@ class ChangeSummary:
         return (
             self.shared_swift
             or self.package_swift
+            or self.package_tests
             or self.scripts
             or self.ci_config
             or (self.trama_touched and self.muse_touched)
+        )
+
+    @property
+    def package_tests_only(self) -> bool:
+        return self.package_tests and not (
+            self.package_swift
+            or self.trama_touched
+            or self.muse_touched
+            or self.shared_swift
+            or self.scripts
+            or self.ci_config
         )
 
 
@@ -131,38 +162,63 @@ def git_changed_paths(diff_range: str) -> list[str]:
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
+def _is_app_code_or_resource(parts: tuple[str, ...], suffix: str) -> bool:
+    if suffix in APP_RESOURCE_SUFFIXES:
+        return True
+    return any(p.endswith(APP_RESOURCE_CONTAINERS) for p in parts[:-1])
+
+
+def _is_shared_core_non_ui(parts: tuple[str, ...], suffix: str) -> bool:
+    if suffix != ".swift":
+        return False
+    if parts in SHARED_UI_CORE_FILES:
+        return False
+    return not (len(parts) >= 3 and parts[:3] == ("Shared", "Core", "Design"))
+
+
 def classify_paths(paths: list[str]) -> ChangeSummary:
-    trama_swift = muse_swift = shared_swift = package_swift = False
+    trama_swift = muse_swift = shared_swift = package_swift = package_tests = False
     trama_touched = muse_touched = False
     trama_core = muse_core = scripts = ci_config = has_code = False
 
     for raw in paths:
         parts = Path(raw).parts
-        suffix = Path(raw).suffix
+        suffix = Path(raw).suffix.lower()
         match parts:
+            case _ if parts in STANDALONE_SCRIPTS:
+                continue
             case ("script", *_):
                 scripts = has_code = True
             case (".github", *_):
                 ci_config = has_code = True
+            case ("Packages", "TramaCore", "Tests", *_):
+                if suffix == ".swift":
+                    package_tests = has_code = True
             case ("Packages", "TramaCore", *_):
-                package_swift = has_code = True
+                if suffix == ".swift" or parts[-1] == "Package.swift":
+                    package_swift = has_code = True
             case ("Shared", "Core", *_):
-                shared_swift = trama_core = muse_core = has_code = True
+                if _is_app_code_or_resource(parts, suffix):
+                    shared_swift = has_code = True
+                    if _is_shared_core_non_ui(parts, suffix):
+                        trama_core = muse_core = True
             case ("Shared", *_):
-                shared_swift = has_code = True
+                if _is_app_code_or_resource(parts, suffix):
+                    shared_swift = has_code = True
             case ("Muse", *rest):
-                if suffix in {".swift", ".pbxproj", ".plist"}:
+                if _is_app_code_or_resource(parts, suffix):
                     muse_touched = has_code = True
-                if suffix == ".swift":
-                    muse_swift = True
-                    if rest and rest[0] in {"Core", "SelfCheck"}:
-                        muse_core = True
+                    if suffix == ".swift":
+                        muse_swift = True
+                        if rest and rest[0] in {"Core", "SelfCheck"}:
+                            muse_core = True
             case ("App" | "Core" | "Features" | "SelfCheck" | "Trama.xcodeproj", *_):
-                trama_touched = has_code = True
-                if suffix == ".swift":
-                    trama_swift = True
-                    if parts[0] in {"Core", "SelfCheck"}:
-                        trama_core = True
+                if _is_app_code_or_resource(parts, suffix):
+                    trama_touched = has_code = True
+                    if suffix == ".swift":
+                        trama_swift = True
+                        if parts[0] in {"Core", "SelfCheck"}:
+                            trama_core = True
             case ("Info.plist",):
                 trama_touched = has_code = True
             case _ if suffix == ".swift":
@@ -175,6 +231,7 @@ def classify_paths(paths: list[str]) -> ChangeSummary:
         muse_touched=muse_touched,
         shared_swift=shared_swift,
         package_swift=package_swift,
+        package_tests=package_tests,
         trama_core=trama_core,
         muse_core=muse_core,
         scripts=scripts,
@@ -197,6 +254,10 @@ def resolve_ci_plan(
         if changed and not summary.has_code:
             target = TargetName.ALL
             run_packages = False
+            run_ios = False
+        elif summary.package_tests_only:
+            target = TargetName.ALL
+            run_packages = True
             run_ios = False
         elif not changed or summary.affects_both:
             target = TargetName.ALL
@@ -226,13 +287,20 @@ def resolve_hook_plan(changed: list[str]) -> HookPlan:
         return HookPlan(check_trama=False, check_muse=False, mode=HookMode.SKIP)
 
     summary = classify_paths(changed)
-    shared_or_pkg = summary.scripts or summary.shared_swift or summary.package_swift
+    shared_or_pkg = (
+        summary.scripts or summary.shared_swift or summary.package_swift or summary.package_tests
+    )
     check_trama = shared_or_pkg or summary.trama_swift
     check_muse = shared_or_pkg or summary.muse_swift
 
     if not check_trama and not check_muse:
         mode = HookMode.CI_CONFIG if summary.ci_config else HookMode.PROSE_ONLY
-    elif summary.scripts or summary.package_swift or (summary.trama_core and summary.muse_core):
+    elif (
+        summary.scripts
+        or summary.package_swift
+        or summary.package_tests
+        or (summary.trama_core and summary.muse_core)
+    ):
         mode = HookMode.CORE_BOTH
     elif summary.trama_core:
         mode = HookMode.CORE_TRAMA
@@ -294,9 +362,48 @@ def cmd_hook(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_summarize_log(args: argparse.Namespace) -> int:
+    log_path = Path(args.log)
+    if not log_path.is_file():
+        return 0
+    errors = sorted({
+        line
+        for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        if " error: " in line
+    })
+    block = [f"### {args.title}", "```", *errors[: args.max_lines], "```", ""]
+    text = "\n".join(block)
+    if gh_summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(gh_summary).open("a", encoding="utf-8") as fh:
+            fh.write(text)
+    else:
+        print(text, end="")
+    return 0
+
+
 def cmd_selftest(_: argparse.Namespace) -> int:
     docs = resolve_ci_plan(TargetName.AUTO, ScopeName.FULL, ["README.md", "docs/DESIGN.md"])
     assert docs.target is TargetName.ALL and not docs.run_packages and not docs.run_ios
+
+    # Muse 与 Trama 对非代码文档路由对称
+    for doc_path in ("Features/Writer/NOTES.md", "Core/README.md", "Muse/README.md", "Shared/NOTES.md"):
+        doc_plan = resolve_ci_plan(TargetName.AUTO, ScopeName.FULL, [doc_path])
+        assert not doc_plan.run_packages and not doc_plan.run_ios, (doc_path, doc_plan)
+        doc_hook = resolve_hook_plan([doc_path])
+        assert doc_hook.mode is HookMode.PROSE_ONLY, (doc_path, doc_hook)
+
+    # 独立离线工具脚本不触发双端 iOS 构建
+    standalone = resolve_ci_plan(TargetName.AUTO, ScopeName.FULL, ["script/frthink_to_trama.py"])
+    assert not standalone.run_packages and not standalone.run_ios, standalone
+    assert resolve_hook_plan(["script/frthink_to_trama.py"]).mode is HookMode.PROSE_ONLY
+
+    # TramaCore 纯包测试只跑 Linux 包测试，不触发 iOS 构建
+    pkg_test = resolve_ci_plan(
+        TargetName.AUTO,
+        ScopeName.FULL,
+        ["Packages/TramaCore/Tests/CoreNarrativeKitTests/GraphTests.swift"],
+    )
+    assert pkg_test.run_packages and not pkg_test.run_ios, pkg_test
 
     trama = resolve_ci_plan(TargetName.AUTO, ScopeName.FULL, ["Features/Writer/WriterPane.swift"])
     assert trama.target is TargetName.TRAMA and [s.key for s in trama.matrix] == ["trama"]
@@ -310,6 +417,12 @@ def cmd_selftest(_: argparse.Namespace) -> int:
     muse_plist = resolve_ci_plan(TargetName.AUTO, ScopeName.FULL, ["Muse/Info.plist"])
     assert muse_plist.target is TargetName.MUSE and [s.key for s in muse_plist.matrix] == ["muse"]
 
+    # 资源文件对称
+    muse_res = resolve_ci_plan(TargetName.AUTO, ScopeName.FULL, ["Muse/Assets.xcassets/AccentColor.colorset/Contents.json"])
+    assert muse_res.target is TargetName.MUSE and muse_res.run_ios
+    trama_res = resolve_ci_plan(TargetName.AUTO, ScopeName.FULL, ["App/zh-Hans.lproj/Localizable.strings"])
+    assert trama_res.target is TargetName.TRAMA and trama_res.run_ios
+
     both_proj = resolve_ci_plan(
         TargetName.AUTO,
         ScopeName.FULL,
@@ -319,12 +432,13 @@ def cmd_selftest(_: argparse.Namespace) -> int:
 
     for path in (
         "Shared/Features/Writer/WriterContextMenu.swift",
+        "Shared/Core/Design/EditorialPalette.swift",
         "Packages/TramaCore/Sources/CoreLLMKit/AnthropicClient.swift",
         "script/swift_check.py",
         ".github/workflows/ci.yml",
     ):
         both = resolve_ci_plan(TargetName.AUTO, ScopeName.FULL, [path])
-        assert both.target is TargetName.ALL and [s.key for s in both.matrix] == ["trama", "muse"]
+        assert both.target is TargetName.ALL and [s.key for s in both.matrix] == ["trama", "muse"], path
 
     assert not resolve_ci_plan(TargetName.TRAMA, ScopeName.FAST, []).run_ios
     assert not resolve_ci_plan(TargetName.ALL, ScopeName.IOS_ONLY, []).run_packages
@@ -335,10 +449,13 @@ def cmd_selftest(_: argparse.Namespace) -> int:
         (["Features/Writer/WriterPane.swift"], True, False, HookMode.UI_ONLY),
         (["Muse/Features/Writer/WriterPane.swift"], False, True, HookMode.UI_ONLY),
         (["Shared/Features/Writer/WriterContextMenu.swift"], True, True, HookMode.UI_ONLY),
+        (["Shared/Core/Design/EditorialPalette.swift"], True, True, HookMode.UI_ONLY),
+        (["Shared/Core/Store/UIKitBackgroundExecution.swift"], True, True, HookMode.UI_ONLY),
         (["Core/Store/AppStore.swift"], True, False, HookMode.CORE_TRAMA),
         (["Muse/Core/Store/AppStore.swift"], False, True, HookMode.CORE_MUSE),
         (["Shared/Core/Store/FileStore.swift"], True, True, HookMode.CORE_BOTH),
         (["Packages/TramaCore/Sources/CoreTextKit/BM25FEngine.swift"], True, True, HookMode.CORE_BOTH),
+        (["Packages/TramaCore/Tests/CoreNarrativeKitTests/GraphTests.swift"], True, True, HookMode.CORE_BOTH),
         ([".github/workflows/ci.yml"], False, False, HookMode.CI_CONFIG),
         (["script/ci_plan.py"], True, True, HookMode.CORE_BOTH),
     )
@@ -367,6 +484,12 @@ def main(argv: list[str] | None = None) -> int:
     p_hook = sub.add_parser("hook")
     p_hook.add_argument("--range", required=True)
     p_hook.set_defaults(func=cmd_hook)
+
+    p_sum = sub.add_parser("summarize-log")
+    p_sum.add_argument("--title", required=True)
+    p_sum.add_argument("--log", required=True)
+    p_sum.add_argument("--max-lines", type=int, default=40)
+    p_sum.set_defaults(func=cmd_summarize_log)
 
     p_self = sub.add_parser("selftest")
     p_self.set_defaults(func=cmd_selftest)
