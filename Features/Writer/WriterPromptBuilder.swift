@@ -217,6 +217,9 @@ enum WriterPromptBuilder {
         full.explicitBodyRange = .full
         let preparedFull = try prepare(full)
         try Task.checkCancellation()
+        if preparedFull.estimatedInputTokens <= snapshot.inputBudget {
+            return .prepared(preparedFull)
+        }
 
         // 预算基数基于实际待发送正文片段计算，避免全量正文干扰裁剪口径。
         let tailTier: ManuscriptTailTier = snapshot.bodyPromptSendWhole
@@ -232,11 +235,11 @@ enum WriterPromptBuilder {
         ).tailText
 
         let excess = preparedFull.estimatedInputTokens - snapshot.inputBudget
-        let manuscriptBudget = max(
+        var manuscriptBudget = max(
             256,
             TokenEstimator.estimate(baselineTailText) - max(excess, 0)
         )
-        let trimmed = try WriterBudgeting.trimTail(
+        var trimmed = try WriterBudgeting.trimTail(
             baselineTailText,
             toTokens: manuscriptBudget
         )
@@ -246,14 +249,27 @@ enum WriterPromptBuilder {
         }
 
         var next = snapshot
-        // 保留原始正文、锚点与换场边界，仅用 `explicitBodyRange` 收缩尾部窗口，防止重试时剧透。
-        next.explicitBodyRange = .tail(count: trimmed.unicodeScalars.count)
-        let prepared = try prepare(next)
-        try Task.checkCancellation()
-        guard prepared.estimatedInputTokens <= snapshot.inputBudget else {
-            return .stillTooLarge(characters: trimmed.count)
+        for _ in 0..<4 {
+            // 保留原始正文、锚点与换场边界，仅用 `explicitBodyRange` 收缩尾部窗口，防止重试时剧透。
+            next.explicitBodyRange = .tail(count: trimmed.unicodeScalars.count)
+            let prepared = try prepare(next)
+            try Task.checkCancellation()
+            if prepared.estimatedInputTokens <= snapshot.inputBudget {
+                return .prepared(prepared)
+            }
+            let over = prepared.estimatedInputTokens - snapshot.inputBudget
+            let reducedBudget = manuscriptBudget - max(32, over + 16)
+            guard reducedBudget >= 64 else {
+                return .stillTooLarge(characters: trimmed.count)
+            }
+            manuscriptBudget = reducedBudget
+            trimmed = try WriterBudgeting.trimTail(baselineTailText, toTokens: manuscriptBudget)
+            try Task.checkCancellation()
+            guard !trimmed.isEmpty else {
+                return .stillTooLarge(characters: 0)
+            }
         }
-        return .prepared(prepared)
+        return .stillTooLarge(characters: trimmed.count)
     }
 }
 

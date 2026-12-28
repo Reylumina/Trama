@@ -26,9 +26,9 @@ extension SelfCheck {
                 let session = ProjectSession(
                     project: Project(id: projectID, title: "叙事同步校验"),
                     payload: ProjectPayload(manuscript: "旧正文第一段。"),
-                    store: files,
-                    readOnly: true
+                    store: files
                 )
+                defer { session.invalidatePendingSaves() }
                 var ws = session.narrative.ensureState()
                 ws.anchorIndex = AnchorIndex(
                     version: 3,
@@ -131,6 +131,24 @@ extension SelfCheck {
                         && UserDefaults.standard.object(forKey: posKey) == nil
                         && UserDefaults.standard.object(forKey: bkmKey) == nil,
                     "replaceManuscript 应清零叙事锚点索引、同步进度并清除旧书阅读定位/书签"
+                )
+
+                // 只读保护会话不得允许整段替换正文或清空旧书阅读状态。
+                let readOnlyID = "narrative-readonly-\(UUID().uuidString)"
+                let readOnlyPosKey = ReaderStorageKey.position(readOnlyID)
+                UserDefaults.standard.set(96, forKey: readOnlyPosKey)
+                defer { UserDefaults.standard.removeObject(forKey: readOnlyPosKey) }
+                let readOnlySession = ProjectSession(
+                    project: Project(id: readOnlyID, title: "只读保护"),
+                    payload: ProjectPayload(manuscript: "受损前的旧正文。"),
+                    store: files,
+                    readOnly: true
+                )
+                readOnlySession.replaceManuscript("不应覆盖")
+                try expect(
+                    readOnlySession.manuscript == "受损前的旧正文。"
+                        && UserDefaults.standard.integer(forKey: readOnlyPosKey) == 96,
+                    "只读保护会话应拒绝 replaceManuscript，不得覆盖正文或清除阅读定位"
                 )
 
                 return "语料开关隔离 + 导入正文重置锚点与阅读键 ok"

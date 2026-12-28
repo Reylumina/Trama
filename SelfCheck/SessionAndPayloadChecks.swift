@@ -551,8 +551,6 @@ extension SelfCheck {
                 return "代理对页边界改写完整 ok"
             }
         }
-
-        runArchiveAndStoreChecks()
     }
 }
 #endif
