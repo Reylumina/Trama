@@ -273,29 +273,9 @@ struct PlotTimelineLayout {
     }
 }
 
-enum MarkdownDocumentView {
-    enum Block: Identifiable, Equatable, Sendable {
-        case heading(id: Int, level: Int, content: AttributedString)
-        case bullet(id: Int, content: AttributedString)
-        case numbered(id: Int, marker: String, content: AttributedString)
-        case quote(id: Int, paragraphs: [AttributedString])
-        case codeBlock(id: Int, code: String)
-        case divider(id: Int)
-        case paragraph(id: Int, content: AttributedString)
-
-        var id: Int {
-            switch self {
-            case .heading(let id, _, _), .bullet(let id, _), .numbered(let id, _, _),
-                 .quote(let id, _), .codeBlock(let id, _), .divider(let id), .paragraph(let id, _):
-                return id
-            }
-        }
-    }
-    static func parseBlocks(from text: String) -> [Block] { [] }
-}
-
+@MainActor
 enum WorldAuditTools {
-    static func canSyncLatestFact(
+    nonisolated static func canSyncLatestFact(
         for finding: MemoryFinding,
         workspace: NarrativeState,
         depthByNodeID: [String: Int]? = nil

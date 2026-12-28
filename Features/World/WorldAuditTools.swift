@@ -157,7 +157,7 @@ enum WorldAuditTools {
     }
 
     /// 判断 `staleBelief` 是否有更深节点的最新事实可供同步。
-    static func canSyncLatestFact(
+    nonisolated static func canSyncLatestFact(
         for finding: MemoryFinding,
         workspace: NarrativeState,
         depthByNodeID: [String: Int]? = nil
