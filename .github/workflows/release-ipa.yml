@@ -47,8 +47,6 @@ jobs:
 
   plan:
     name: Resolve targets
-    needs: [verify]
-    if: ${{ always() && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
@@ -59,7 +57,8 @@ jobs:
 
   archive:
     name: Archive ${{ matrix.name }} IPA
-    needs: [plan]
+    needs: [plan, verify]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     runs-on: macos-15
     timeout-minutes: 30
     strategy:
@@ -131,8 +130,8 @@ jobs:
 
   publish-release:
     name: Update Release (${{ inputs.release_tag }})
-    needs: [plan, archive]
-    if: ${{ inputs.release_tag != '' }}
+    needs: [archive]
+    if: ${{ !cancelled() && inputs.release_tag != '' && needs.archive.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
