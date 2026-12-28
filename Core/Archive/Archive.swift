@@ -4,7 +4,7 @@ import CoreNarrativeKit
 
 /// JSON 存档编解码与信封定义。
 ///
-/// 历史 Android Frthink 备份需通过 `script/frthink_to_trama.py` 离线转换后再导入。
+/// 历史 Android 备份需通过 `script/migrate_backup.py` 离线转换后再导入。
 enum Archive {
 
     // MARK: - 常量

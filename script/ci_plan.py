@@ -59,7 +59,7 @@ SHARED_UI_CORE_FILES = frozenset({
     ("Shared", "Core", "Store", "UIKitBackgroundExecution.swift"),
 })
 STANDALONE_SCRIPTS = frozenset({
-    ("script", "frthink_to_trama.py"),
+    ("script", "migrate_backup.py"),
 })
 
 
@@ -393,9 +393,9 @@ def cmd_selftest(_: argparse.Namespace) -> int:
         assert doc_hook.mode is HookMode.PROSE_ONLY, (doc_path, doc_hook)
 
     # 独立离线工具脚本不触发双端 iOS 构建
-    standalone = resolve_ci_plan(TargetName.AUTO, ScopeName.FULL, ["script/frthink_to_trama.py"])
+    standalone = resolve_ci_plan(TargetName.AUTO, ScopeName.FULL, ["script/migrate_backup.py"])
     assert not standalone.run_packages and not standalone.run_ios, standalone
-    assert resolve_hook_plan(["script/frthink_to_trama.py"]).mode is HookMode.PROSE_ONLY
+    assert resolve_hook_plan(["script/migrate_backup.py"]).mode is HookMode.PROSE_ONLY
 
     # TramaCore 纯包测试只跑 Linux 包测试，不触发 iOS 构建
     pkg_test = resolve_ci_plan(
