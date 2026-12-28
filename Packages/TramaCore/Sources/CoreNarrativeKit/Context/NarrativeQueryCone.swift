@@ -1,8 +1,7 @@
-import Foundation
-import CoreNarrativeKit
 import CoreTextKit
+import Foundation
 
-extension ContextOrchestrator {
+public extension ContextOrchestrator {
 
     /// 汇总当前场景的实体、POV 私有认知、伏笔、因果链与近期场拍，供尾部上下文使用。
     static func buildQueryConeBlock(

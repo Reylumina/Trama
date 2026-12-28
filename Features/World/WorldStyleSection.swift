@@ -149,7 +149,13 @@ struct WorldStyleView: View {
             + (hasFlavor ? " · 已设去 AI 味" : "")
         return Section {
             NavigationLink {
-                PromptManagerPane(store: store)
+                PromptManagerPane(store: store) {
+                    PromptComposer.tierZeroBlocks(
+                        globalPreset: store.settings.globalPreset,
+                        skills: store.settings.skills,
+                        aiFlavorRules: store.settings.aiFlavorRules
+                    )
+                }
             } label: {
                 SettingsLabelRow(
                     title: "全局写作基准与技能",

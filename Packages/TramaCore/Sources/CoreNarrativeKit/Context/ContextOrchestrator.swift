@@ -2,15 +2,14 @@ import CoreContextKit
 import CoreModelKit
 import CoreTextKit
 import Foundation
-import CoreNarrativeKit
 
 /// 尾部场次正文截取档位，兼顾局部衔接连贯性与上下文窗口预算。
-enum ManuscriptTailTier: Int, Codable, Hashable, CaseIterable {
+public enum ManuscriptTailTier: Int, Codable, Hashable, CaseIterable, Sendable {
     case short = 2_000
     case standard = 6_000
     case long = 12_000
 
-    static func from(codePoints: Int) -> ManuscriptTailTier {
+    public static func from(codePoints: Int) -> ManuscriptTailTier {
         if codePoints <= 3_000 { return .short }
         if codePoints <= 8_500 { return .standard }
         return .long
@@ -19,31 +18,55 @@ enum ManuscriptTailTier: Int, Codable, Hashable, CaseIterable {
 
 /// 缓存优先三段式上下文编排产物：分离冻结系统前缀、历史交互流与尾部动态工作区，
 /// 并按渠道能力决定携带只读工具契约或启用本地预检索回填。
-struct OrchestratedPrompt {
-    var messages: [LLMMessage]
-    var frozenSystemPrefix: String
-    var tools: [LLMToolDefinition]
-    var updatedReFoldBoundary: ReFoldBoundary
-    var foldedTurnCount: Int = 0
-    var onStageEntityIDs: Set<String>
-    var usedFallbackBM25: Bool
-    var estimatedInputTokens: Int
-    var ephemeralTailInstruction: String? = nil
-    var didInjectTailPresetAnchor: Bool = false
+public struct OrchestratedPrompt: Sendable {
+    public var messages: [LLMMessage]
+    public var frozenSystemPrefix: String
+    public var tools: [LLMToolDefinition]
+    public var updatedReFoldBoundary: ReFoldBoundary
+    public var foldedTurnCount: Int = 0
+    public var onStageEntityIDs: Set<String>
+    public var usedFallbackBM25: Bool
+    public var estimatedInputTokens: Int
+    public var ephemeralTailInstruction: String? = nil
+    public var didInjectTailPresetAnchor: Bool = false
+
+    public init(
+        messages: [LLMMessage],
+        frozenSystemPrefix: String,
+        tools: [LLMToolDefinition],
+        updatedReFoldBoundary: ReFoldBoundary,
+        foldedTurnCount: Int = 0,
+        onStageEntityIDs: Set<String>,
+        usedFallbackBM25: Bool,
+        estimatedInputTokens: Int,
+        ephemeralTailInstruction: String? = nil,
+        didInjectTailPresetAnchor: Bool = false
+    ) {
+        self.messages = messages
+        self.frozenSystemPrefix = frozenSystemPrefix
+        self.tools = tools
+        self.updatedReFoldBoundary = updatedReFoldBoundary
+        self.foldedTurnCount = foldedTurnCount
+        self.onStageEntityIDs = onStageEntityIDs
+        self.usedFallbackBM25 = usedFallbackBM25
+        self.estimatedInputTokens = estimatedInputTokens
+        self.ephemeralTailInstruction = ephemeralTailInstruction
+        self.didInjectTailPresetAnchor = didInjectTailPresetAnchor
+    }
 }
 
 /// 三段式上下文编排器：
 /// - 前缀：固定指令、文风基石与常驻世界观，提高 KV-Cache 命中；
 /// - 中段：由 ReFold 维护追加式可逆边界；
 /// - 尾部：紧贴用户指令注入卷纲、参考资料、在场状态与尾段正文。
-enum ContextOrchestrator {
+public enum ContextOrchestrator {
 
-    static let maxTailPresetReinforcementChars = 1_500
+    public static let maxTailPresetReinforcementChars = 1_500
 
     private struct ReFoldBudgetInput {
         let history: [LLMMessage]
         let boundary: ReFoldBoundary
-        let settings: AppSettings
+        let config: NarrativePromptConfig
         let frozenSystemPrefix: String
         let tailText: String
         let queryConeBlock: String
@@ -60,12 +83,12 @@ enum ContextOrchestrator {
         let didInjectTailPresetAnchor: Bool
     }
 
-    static func compose(
+    public static func compose(
         workspace: NarrativeState,
         manuscript: String,
         history: [LLMMessage],
         userInstruction: String?,
-        settings: AppSettings,
+        config: NarrativePromptConfig,
         enabledUniverseEntryIDs: [String],
         continuationAnchor: Int? = nil,
         sceneBoundaryOffset: Int? = nil,
@@ -78,7 +101,7 @@ enum ContextOrchestrator {
         useOutOfBandTailInstruction: Bool = false
     ) -> OrchestratedPrompt {
         let state = workspace.currentState()
-        let enabledUniverses = settings.enabledUniverseEntries(for: enabledUniverseEntryIDs)
+        let enabledUniverses = config.enabledUniverseEntries(for: enabledUniverseEntryIDs)
         let resolvedPOVID = povCharacterID.flatMap {
             state.entityPages[$0]?.enabled == true ? $0 : nil
         }
@@ -88,11 +111,11 @@ enum ContextOrchestrator {
         let alwaysOnLorePages = effectiveState.entityPages.values.filter {
             $0.enabled && $0.kind == .lore && $0.activationMode == .always
         }
-        let effectiveStyle = resolveEffectiveStyle(workspace: workspace, settings: settings)
+        let effectiveStyle = resolveEffectiveStyle(workspace: workspace, config: config)
         let frozenSystemPrefix = buildFrozenSystemPrefix(
-            globalPreset: settings.globalPreset,
-            aiFlavorRules: settings.aiFlavorRules,
-            skills: settings.skills,
+            globalPreset: config.globalPreset,
+            aiFlavorRules: config.aiFlavorRules,
+            skills: config.skills,
             universes: enabledUniverses,
             preservedStyle: effectiveStyle,
             alwaysOnLorePages: alwaysOnLorePages
@@ -130,7 +153,7 @@ enum ContextOrchestrator {
             ReFoldBudgetInput(
                 history: history,
                 boundary: workspace.reFoldBoundary,
-                settings: settings,
+                config: config,
                 frozenSystemPrefix: frozenSystemPrefix,
                 tailText: tailSlice.tailText,
                 queryConeBlock: queryCone.block,
@@ -164,7 +187,7 @@ enum ContextOrchestrator {
         if let section = prefetch.section {
             tailSections.append(section)
         }
-        if settings.corpusEnabled,
+        if config.corpusEnabled,
            let styleBlock = renderSceneStyleReference(
                effectiveStyle: effectiveStyle,
                tailText: tailSlice.tailText,
@@ -184,7 +207,7 @@ enum ContextOrchestrator {
             tailSections.append(povConstraint)
         }
         let reinforcement = buildTailReinforcement(
-            settings: settings,
+            config: config,
             useOutOfBandTailInstruction: useOutOfBandTailInstruction
         )
         if !reinforcement.section.isEmpty {
@@ -247,10 +270,10 @@ enum ContextOrchestrator {
 
     private static func resolveEffectiveStyle(
         workspace: NarrativeState,
-        settings: AppSettings
+        config: NarrativePromptConfig
     ) -> StyleDistillation {
         var effectiveStyle = workspace.preservedStyle
-        guard settings.corpusEnabled else {
+        guard config.corpusEnabled else {
             effectiveStyle.centroidExemplar = nil
             effectiveStyle.exemplars = []
             return effectiveStyle
@@ -258,7 +281,7 @@ enum ContextOrchestrator {
         var mergedExemplars: [CorpusEntry] = []
         var seenKeys = Set<String>()
         let candidates = workspace.preservedStyle.exemplars
-            + settings.corpusLibraries
+            + config.corpusLibraries
                 .filter(\.enabled)
                 .flatMap(\.entries)
         for entry in candidates {
@@ -349,13 +372,13 @@ enum ContextOrchestrator {
     }
 
     private static func buildTailReinforcement(
-        settings: AppSettings,
+        config: NarrativePromptConfig,
         useOutOfBandTailInstruction: Bool
     ) -> (section: String, ephemeral: String?, didInject: Bool) {
-        guard settings.reinforceStyleAtTail else {
+        guard config.reinforceStyleAtTail else {
             return ("", nil, false)
         }
-        let tailReinforcement = buildTailPresetReinforcement(globalPreset: settings.globalPreset)
+        let tailReinforcement = buildTailPresetReinforcement(globalPreset: config.globalPreset)
         guard !tailReinforcement.isEmpty else {
             return ("", nil, false)
         }
@@ -424,7 +447,7 @@ enum ContextOrchestrator {
     ) -> String? {
         guard !entries.isEmpty else { return nil }
         let corpusEntries = entries.map { entry in
-            PromptAssembly.Corpus(
+            StyleCorpusSample(
                 libraryID: libraryID,
                 libraryName: libraryName,
                 entryID: entry.id,
@@ -447,7 +470,7 @@ enum ContextOrchestrator {
     }
 
     /// 尾段对白偏密且本轮未要求写对话时，在尾部追加 1 句节奏提示；不改动 Tier 0 前缀。
-    static func buildDialoguePacingCorrection(
+    public static func buildDialoguePacingCorrection(
         tailText: String,
         userInstruction: String,
         baselineDialogueRatio: Double?
@@ -467,19 +490,19 @@ enum ContextOrchestrator {
     }
 
     /// 构建选区改写提示词：注入全局预设、仿写模板、文风规范、POV 约束、Query-Cone 与前后文衔接。
-    static func buildRewritePrompt(
+    public static func buildRewritePrompt(
         workspace: NarrativeState?,
         manuscript: String,
         range: NSRange,
         selection: String,
         instruction: String,
-        settings: AppSettings
+        config: NarrativePromptConfig
     ) -> [LLMMessage] {
         let rewriteRule = "仅改写【待改写片段】，完整保留未要求改动的人物事实、视角、时态与上下文衔接。仅输出改写后的纯文本片段本身，省去引号、Markdown 标记、前后文与解释文字。"
         let tierZeroPrompt = PromptComposer.systemPrompt(from: PromptComposer.tierZeroBlocks(
-            globalPreset: settings.globalPreset,
-            skills: settings.skills,
-            aiFlavorRules: settings.aiFlavorRules,
+            globalPreset: config.globalPreset,
+            skills: config.skills,
+            aiFlavorRules: config.aiFlavorRules,
             imitationTemplate: workspace?.preservedStyle.styleTemplate ?? ""
         ))
         let systemPrompt = [rewriteRule, tierZeroPrompt]
@@ -553,5 +576,4 @@ enum ContextOrchestrator {
     private static func mergeConsecutiveNonSystemRoles(_ messages: [LLMMessage]) -> [LLMMessage] {
         PromptPrimitives.mergeConsecutiveNonSystemRoles(messages)
     }
-
 }

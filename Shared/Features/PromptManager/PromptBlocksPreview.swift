@@ -1,5 +1,6 @@
 // 提示词块预览：按发送顺序列出装配后的逐字内容。
 
+import CoreContextKit
 import SwiftUI
 
 struct PromptBlocksPreviewSheet: View {

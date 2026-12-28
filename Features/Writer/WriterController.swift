@@ -248,7 +248,7 @@ final class WriterController {
         action: WriterPromptAction,
         session: ProjectSession,
         store: AppStore,
-        bodyRange: PromptLibrary.BodyRange,
+        bodyRange: PromptBodyRange,
         retry: PendingAction? = nil,
         regenerateFallbackVariant: Int? = nil,
         preparedUserMessageID: String? = nil
@@ -420,7 +420,7 @@ final class WriterController {
         session: ProjectSession,
         store: AppStore,
         manuscript: String,
-        bodyRange: PromptLibrary.BodyRange,
+        bodyRange: PromptBodyRange,
         provider: ProviderSetting,
         excludingMessageID: String? = nil
     ) throws -> WriterPromptSnapshot {
@@ -436,7 +436,7 @@ final class WriterController {
             action: action,
             manuscript: manuscript,
             messages: session.conversation.messages.filter { $0.id != excludingMessageID },
-            settings: store.settings,
+            config: store.settings.narrativePromptConfig,
             projectID: session.project.id,
             enabledUniverseEntryIDs: session.enabledUniverseEntryIDs,
             bodyPromptSendWhole: session.bodyPromptSendWhole,

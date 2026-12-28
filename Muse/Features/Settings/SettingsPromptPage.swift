@@ -2,6 +2,7 @@
 
 import CoreContextKit
 import CoreModelKit
+import CoreRecallKit
 import SwiftUI
 
 struct SettingsPromptPage: View {
@@ -20,7 +21,13 @@ struct SettingsPromptPage: View {
     private var promptIntegrationSection: some View {
         Section {
             NavigationLink {
-                PromptManagerPane(store: store)
+                PromptManagerPane(store: store) {
+                    MusePromptComposer.tierZeroBlocks(
+                        globalPreset: store.settings.globalPreset,
+                        skills: store.settings.skills,
+                        aiFlavorRules: store.settings.aiFlavorRules
+                    )
+                }
             } label: {
                 SettingsLabelRow(
                     title: "全局预设与技能",

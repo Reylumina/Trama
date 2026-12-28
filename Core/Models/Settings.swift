@@ -1,7 +1,8 @@
 import CoreContextKit
-import CoreModelKit
-import Foundation
 import CoreLLMKit
+import CoreModelKit
+import CoreNarrativeKit
+import Foundation
 
 /// 全局设置。落盘到 `Application Support/Trama/settings.json`。
 struct AppSettings: Codable {
@@ -26,12 +27,7 @@ struct AppSettings: Codable {
     /// 去 AI 味规则。渲染为「用户确认的写作偏好：\n<内容>」。
     @Default<AIFlavorRulesDefault> var aiFlavorRules: String
     /// 出厂默认去 AI 味规则。
-    static let defaultAIFlavorRules: String = """
-    对话：控制对白比例。非正面交锋以动作、神态及叙述推进。连续三轮以上的对话须穿插动作。背景信息融入细节与画面，以具象内容留白。
-    语感：采用自然汉语语序。多用主动句和连贯动词，精简定语及“的/地”修饰。台词契合语境，表述自然准确。
-    时间与空间：除设定与账目外，以动作进程、光影及环境变化交代时间与距离，量词与程度词兼顾自然度与丰富度。
-    断句：句长随场景节奏起伏调整，保持叙述连贯与呼吸感，避免刻意营造紧张感。
-    """
+    static let defaultAIFlavorRules: String = NarrativePromptConfig.defaultAIFlavorRules
     /// 是否在提示词末尾注入「尾段风格锚定」，强化全局预设与文风约束。
     @DefaultTrue var reinforceStyleAtTail: Bool
     /// 采纳正文后是否在后台静默运行 Sleep-Time 状态与伏笔同步子 Agent。
@@ -89,7 +85,7 @@ struct AppSettings: Codable {
     }
 
     enum SkillsDefault: DefaultValueProvider {
-        static var defaultValue: [Skill] { Skill.defaults }
+        static var defaultValue: [Skill] { PromptLibrary.defaultSkills }
     }
 
     enum AppThemeDefault: DefaultValueProvider {
@@ -158,7 +154,7 @@ struct AppSettings: Codable {
         self.narrativeSyncProviderID = narrativeSyncProviderID
         self.globalPreset = globalPreset
         self.aiFlavorRules = aiFlavorRules
-        self.skills = skills ?? Skill.defaults
+        self.skills = skills ?? PromptLibrary.defaultSkills
         self.corpusLibraries = corpusLibraries
         self.reinforceStyleAtTail = reinforceStyleAtTail
         self.sleepTimeStateSync = sleepTimeStateSync
@@ -188,6 +184,26 @@ struct AppSettings: Codable {
     func enabledUniverseEntries(for projectEntryIDs: [String]) -> [UniverseEntry] {
         let selected = Set(projectEntryIDs)
         return universeEntries.filter { $0.enabled && selected.contains($0.id) }
+    }
+
+    var narrativePromptConfig: NarrativePromptConfig {
+        let provider = activeProvider
+        let supportsTools = NarrativeReadTools.supportsNativeTools(provider: provider)
+        let usesResponses = provider?.kind == .openAICompatible
+            && provider?.effectiveWireProtocol == .responses
+        return NarrativePromptConfig(
+            globalPreset: globalPreset,
+            aiFlavorRules: aiFlavorRules,
+            skills: skills,
+            corpusEnabled: corpusEnabled,
+            corpusLibraries: corpusLibraries,
+            universeEntries: universeEntries,
+            reinforceStyleAtTail: reinforceStyleAtTail,
+            reasoningContextPolicy: reasoningContextPolicy,
+            enableWriterReadOnlyTools: enableWriterReadOnlyTools,
+            providerSupportsTools: supportsTools,
+            usesResponsesAPI: usesResponses
+        )
     }
 }
 

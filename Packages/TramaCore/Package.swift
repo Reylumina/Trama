@@ -26,7 +26,7 @@ let package = Package(
         ),
         .target(
             name: "CoreContextKit",
-            dependencies: ["CoreModelKit"]
+            dependencies: ["CoreModelKit", "CoreTextKit"]
         ),
         .target(
             name: "CoreLLMKit",
@@ -34,7 +34,7 @@ let package = Package(
         ),
         .target(
             name: "CoreRecallKit",
-            dependencies: ["CoreTextKit", "CoreModelKit", "CoreContextKit"]
+            dependencies: ["CoreTextKit", "CoreModelKit", "CoreContextKit", "CoreLLMKit"]
         ),
         .target(
             name: "CoreNarrativeKit",

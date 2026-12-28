@@ -66,15 +66,15 @@
 ```text
 .github/workflows/ ci.yml（Linux TramaCore 测试 + 模拟器编译与 SelfCheck）、release-ipa.yml（未签名 IPA 打包）
 assets/            架构图 SVG
-Packages/TramaCore/ 共享纯 Swift 6 后端包（6 模块，零 UIKit/SwiftUI 依赖，含 114 项纯 Swift Testing 单元测试）：
+Packages/TramaCore/ 共享纯 Swift 6 后端包（6 模块，零 UIKit/SwiftUI 依赖，含 146 项纯 Swift Testing 单元测试）：
   Sources/
     CoreTextKit/       BM25F、章节扫描、分词、中文分句裁剪与模板引擎
     CoreModelKit/      共享值类型、Codable 包装、JSONValue、分页与 Token 用量账本
     CoreContextKit/    ReFold 滑窗、Think 标签流分割、Token 估算与正文切段（WorldDigest）
     CoreLLMKit/        统一 HTTP 传输、四端协议编解码、思考能力解析、上游元数据缓存与模型目录
     CoreRecallKit/     Muse 场景级正文召回索引与只读查阅工具
-    CoreNarrativeKit/  长篇叙事账本、剧情图、两阶段增量解析、只读回查工具、文风提炼、视角盲区过滤、审计与文风检查
-  Tests/TramaCoreTests/ 覆盖全部 6 个模块的 13 个 Swift Testing 套件（带 @Tag 分层）
+    CoreNarrativeKit/  长篇叙事账本、剧情图、提示词装配、三段式编排、剧情推演规划、文风提炼、两阶段增量解析与只读回查工具
+  Tests/TramaCoreTests/ 覆盖全部 6 个模块的 16 个 Swift Testing 套件（带 @Tag 分层）
 Shared/            Trama 与 Muse 共用的 iOS 平台壳层与通用 UI（URLSession/UIKit 适配、加密存储底座、纸感设计系统、共享界面）
 App/               应用入口、根导航、平台适配器注册与署名
 SelfCheck/         iOS 宿主集成自检（仅 Debug；覆盖加密落盘、归档、Session/Store 与提示词装配）
@@ -82,9 +82,8 @@ Features/          Corpus、Library、Reader、Settings、Universe、World、Wri
 Core/
   Archive/         JSON 存档编解码与恢复
   Design/          Trama 专属 Markdown 排版视图
-  Models/          项目、语料库、对话、设置与宇宙模型
-  Narrative/       需要平台 IO / 协调 / 提示词装配的叙事壳层（Ledger / Context / Sync / Tools）
-  Prompts/         提示词模板、Tier 0 统一装配与文风提炼
+  Models/          项目、对话与设置
+  Narrative/       需要平台 IO / 协调的叙事壳层（Ledger / Context / Sync / Tools）
   Store/           全局状态、增量索引与 Session/（单书会话、正文、对话与叙事协调器）
 Muse/              独立短篇写作应用（详见 Muse/README.md）
 script/            架构守卫、设计/表述检查与 WSL Swift 6 校验脚本

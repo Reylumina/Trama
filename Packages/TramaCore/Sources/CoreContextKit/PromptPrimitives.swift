@@ -1,11 +1,9 @@
-import CoreContextKit
-import CoreLLMKit
 import CoreModelKit
 import CoreTextKit
 import Foundation
 
 /// 提示词块分类：决定块落在 system 指令侧、历史消息侧还是只读数据侧。
-enum PromptCategory: String {
+public enum PromptCategory: String, Sendable {
     case preset = "全局预设"
     case agentPrompt = "智能体指令"
     case chatHistory = "对话历史"
@@ -15,32 +13,86 @@ enum PromptCategory: String {
 }
 
 /// 单条提示词块，包含唯一键、分类、标题、正文与锁定标记。
-struct PromptBlock {
-    var key: String
-    var category: PromptCategory
-    var title: String
-    var body: String
-    var locked: Bool = false
+public struct PromptBlock: Sendable {
+    public var key: String
+    public var category: PromptCategory
+    public var title: String
+    public var body: String
+    public var locked: Bool
     /// 正文自带 `# <名称>` 标题，渲染时直接输出正文。
-    var hasOwnHeading: Bool = false
+    public var hasOwnHeading: Bool
+
+    public init(
+        key: String,
+        category: PromptCategory,
+        title: String,
+        body: String,
+        locked: Bool = false,
+        hasOwnHeading: Bool = false
+    ) {
+        self.key = key
+        self.category = category
+        self.title = title
+        self.body = body
+        self.locked = locked
+        self.hasOwnHeading = hasOwnHeading
+    }
 
     /// 块的渲染形态：`# <标题>` 与换行与正文。
-    var rendered: String {
+    public var rendered: String {
         if body.isEmpty { return "" }
         if hasOwnHeading || title.isEmpty { return body }
         return "# " + title + "\n" + body
     }
 }
 
+/// 正文块标题里的 `<范围>` 标签。
+public enum PromptBodyRange: Equatable, Sendable {
+    case anchorPrefix(count: Int)
+    case full
+    case tail(count: Int)
+
+    public var label: String {
+        switch self {
+        case .anchorPrefix(let count): return "锚点前 " + String(count) + " 字"
+        case .full: return "全文"
+        case .tail(let count): return "末尾 " + String(count) + " 字"
+        }
+    }
+}
+
+/// 提示词集成中的「技能」条目。
+///
+/// 技能是跨项目复用的指令模板：启用后按 `# <技能名>\n<内容>` 封装为技能块，
+/// 位于「全局预设」之后、「去 AI 味规则」之前。
+public struct Skill: Identifiable, Codable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public var content: String
+    public var enabled: Bool
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        content: String = "",
+        enabled: Bool = true
+    ) {
+        self.id = id
+        self.name = name
+        self.content = content
+        self.enabled = enabled
+    }
+}
+
 /// 双端共用的提示词组装辅助：稳定短哈希、对话消息映射、连续角色合并与选区改写正文切片。
-enum PromptPrimitives {
+public enum PromptPrimitives {
     /// 块键使用的 12 位稳定短哈希（取 SHA-256 前 12 位十六进制）。
-    static func shortHash(_ text: String) -> String {
+    public static func shortHash(_ text: String) -> String {
         String(ContentHash.of(text).prefix(12))
     }
 
     /// `ChatMessage` → `LLMMessage`：空内容丢弃，角色直映射，并按策略附带思维链。
-    static func llmMessages(
+    public static func llmMessages(
         from messages: [ChatMessage],
         reasoningPolicy: ReasoningContextPolicy = .all
     ) -> [LLMMessage] {
@@ -94,7 +146,7 @@ enum PromptPrimitives {
     }
 
     /// 合并连续同角色非 system 消息，保留工具调用配对边界。
-    static func mergeConsecutiveNonSystemRoles(_ messages: [LLMMessage]) -> [LLMMessage] {
+    public static func mergeConsecutiveNonSystemRoles(_ messages: [LLMMessage]) -> [LLMMessage] {
         var result: [LLMMessage] = []
         for msg in messages {
             if msg.role != .system,
@@ -116,7 +168,7 @@ enum PromptPrimitives {
     }
 
     /// 构建选区改写的前后文衔接切片与标准 user 消息体。
-    static func rewriteContext(
+    public static func rewriteContext(
         manuscript: String,
         range: NSRange
     ) -> (before: String, after: String) {
@@ -129,7 +181,7 @@ enum PromptPrimitives {
         return (beforeContext, afterContext)
     }
 
-    static func rewriteUserMessage(
+    public static func rewriteUserMessage(
         beforeContext: String,
         selection: String,
         afterContext: String,

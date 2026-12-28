@@ -1,4 +1,5 @@
 import CoreModelKit
+import CoreNarrativeKit
 import CoreTextKit
 import Foundation
 

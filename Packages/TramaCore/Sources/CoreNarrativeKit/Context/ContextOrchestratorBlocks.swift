@@ -1,12 +1,19 @@
+import CoreContextKit
+import CoreModelKit
 import CoreTextKit
 import Foundation
-import CoreNarrativeKit
 
 /// 尾部正文的因果截断与活跃窗口切片。
-struct TailSlice {
-    let causalPrefix: String
-    let causalCutoff: Int?
-    let tailText: String
+public struct TailSlice: Sendable {
+    public let causalPrefix: String
+    public let causalCutoff: Int?
+    public let tailText: String
+
+    public init(causalPrefix: String, causalCutoff: Int?, tailText: String) {
+        self.causalPrefix = causalPrefix
+        self.causalCutoff = causalCutoff
+        self.tailText = tailText
+    }
 }
 
 /// 词法预检所需的场景与预算参数。
@@ -35,7 +42,7 @@ private struct ExcerptRecallLimits {
     let recallBudget: Int
 }
 
-extension ContextOrchestrator {
+public extension ContextOrchestrator {
 
     /// 词法预检块首部的状态时序规则：早期细节回忆不得覆盖当前在场事实与关键事件。
     static let lexicalPrefetchPrecedenceRule = "以下早期片段与锚点仅作细节回忆；若与当前在场事实、关键事件或正文状态冲突，一律以当前最新状态为准。"
@@ -110,7 +117,7 @@ extension ContextOrchestrator {
         )
     }
 
-    static func buildLexicalPrefetchSection(
+    internal static func buildLexicalPrefetchSection(
         workspace: NarrativeState,
         state: NarrativeSnapshot,
         tailSlice: TailSlice,

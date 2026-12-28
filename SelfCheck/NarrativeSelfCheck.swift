@@ -8,7 +8,7 @@ extension SelfCheck {
     @MainActor
     static func runNarrativeChecks() {
         // 验证分文件 AES-256-GCM 加密写盘、单实体孤立更新及密文篡改拦截。
-        check("narrative.encryptedStoreRoundTrip") {
+        SelfCheckRunner.check("narrative.encryptedStoreRoundTrip") {
             try SelfCheckRunner.withTempDirectory("narrative") { root in
 
                 let files = FileStore(root: root)
@@ -76,7 +76,7 @@ extension SelfCheck {
 
                 for url in allEncryptedURLs {
                     let raw = try Data(contentsOf: url)
-                    try expect(
+                    try SelfCheckRunner.expect(
                         PayloadCipher.isEncrypted(raw),
                         "叙事状态文件必须经过 AES-256-GCM 加密：\(url.lastPathComponent)"
                     )
@@ -88,8 +88,8 @@ extension SelfCheck {
                 updatedE1.summary = "修订后摘要"
                 try files.narrative.saveEntityPage(updatedE1, projectID: projectID)
                 let towerRawAfter = try Data(contentsOf: entityFiles[1])
-                try expect(towerRawBefore == towerRawAfter, "单实体独立更新不得重写兄弟实体文件")
-                try expect(
+                try SelfCheckRunner.expect(towerRawBefore == towerRawAfter, "单实体独立更新不得重写兄弟实体文件")
+                try SelfCheckRunner.expect(
                     files.narrative.loadEntityPage(id: e1.id, projectID: projectID)?.summary == "修订后摘要",
                     "孤立读取单实体页应返回最新修订"
                 )
@@ -98,14 +98,14 @@ extension SelfCheck {
                 guard case .loaded(let loaded) = files.narrative.loadWorkspaceState(projectID: projectID) else {
                     throw StoreStateError.notLoaded
                 }
-                try expect(loaded.entityPages.count == 2, "实体页往返数量应为 2")
-                try expect(loaded.reFoldBoundary.foldedStepNotes[0] == "开篇设定完成", "折叠边界信息丢失")
-                try expect(
+                try SelfCheckRunner.expect(loaded.entityPages.count == 2, "实体页往返数量应为 2")
+                try SelfCheckRunner.expect(loaded.reFoldBoundary.foldedStepNotes[0] == "开篇设定完成", "折叠边界信息丢失")
+                try SelfCheckRunner.expect(
                     loaded.anchorIndex.anchors(beforeUTF16: 50).map(\.id) == ["anc_past"],
                     "机械索引查询必须遵循因果偏移截断"
                 )
                 let loadedState = try loaded.materializedState()
-                try expect(
+                try SelfCheckRunner.expect(
                     loadedState.facts(for: e1.id).first?.value == "洛阳古塔",
                     "落盘读回后重放剧情图应保持一致"
                 )
@@ -117,14 +117,14 @@ extension SelfCheck {
                 let corruptedState = files.narrative.loadWorkspaceState(projectID: projectID)
                 var isCorrupted = false
                 if case .corrupted = corruptedState { isCorrupted = true }
-                try expect(isCorrupted, "密文损坏时必须返回 .corrupted")
+                try SelfCheckRunner.expect(isCorrupted, "密文损坏时必须返回 .corrupted")
 
                 return "分文件加密 + 孤立实体读写 + 损坏拦截 ok"
             }
         }
 
         // 验证 JSON 全量存档导入可完整恢复叙事状态与独立实体页。
-        check("narrative.archiveImportAndRestore") {
+        SelfCheckRunner.check("narrative.archiveImportAndRestore") {
             try SelfCheckRunner.withTempDirectory("trama-import") { root in
                 let files = FileStore(root: root)
 
@@ -134,16 +134,16 @@ extension SelfCheck {
                     opened.projects,
                     into: files
                 )
-                try expect(imported.count == 2, "全量备份样本应导入 2 本书")
+                try SelfCheckRunner.expect(imported.count == 2, "全量备份样本应导入 2 本书")
                 guard case .loaded(let firstWS) = files.narrative.loadWorkspaceState(projectID: ArchiveFixture.firstProjectID) else {
-                    throw Failure(message: "导入后应能加载首本书的叙事状态")
+                    throw SelfCheckRunner.Failure(message: "导入后应能加载首本书的叙事状态")
                 }
                 let state = try firstWS.materializedState()
-                try expect(
+                try SelfCheckRunner.expect(
                     state.entityPages.count == 3,
                     "恢复后的叙事状态应保留全部独立档案页"
                 )
-                try expect(
+                try SelfCheckRunner.expect(
                     state.bookIndexLines(maxLines: 200).count <= 200,
                     "目录索引行数不得越界"
                 )

@@ -1,16 +1,44 @@
 import CoreContextKit
-import CoreNarrativeKit
 import Foundation
 
+/// 文风示范样本输入。
+public struct StyleCorpusSample: Sendable {
+    public var libraryID: String
+    public var libraryName: String
+    public var entryID: String
+    public var entryName: String
+    public var category: String
+    public var text: String
+    public var registerProfile: StyleDistiller.RegisterProfile?
+
+    public init(
+        libraryID: String,
+        libraryName: String,
+        entryID: String,
+        entryName: String,
+        category: String,
+        text: String,
+        registerProfile: StyleDistiller.RegisterProfile? = nil
+    ) {
+        self.libraryID = libraryID
+        self.libraryName = libraryName
+        self.entryID = entryID
+        self.entryName = entryName
+        self.category = category
+        self.text = text
+        self.registerProfile = registerProfile
+    }
+}
+
 /// 文风示范参考块组装与语域评分匹配。
-extension StyleDistiller {
+public extension StyleDistiller {
 
     // MARK: - 仿写参考块组装
 
     /// 从语料库挑选最多 `maxSamples` 条仿写样本，放在 `system` 侧隔离参考块中，防止模型误当成前文结尾。
     /// `maxSamples >= 2` 且有匹配样本时，保留全书质心样本（首条）与当前场景最佳匹配样本。
     static func styleReferenceBlock(
-        from corpus: [PromptAssembly.Corpus],
+        from corpus: [StyleCorpusSample],
         maxSamples: Int = 2,
         tokenBudget: Int? = nil,
         instructionText: String? = nil,
@@ -56,14 +84,14 @@ extension StyleDistiller {
     }
 
     private static func selectExemplars(
-        from corpus: [PromptAssembly.Corpus],
+        from corpus: [StyleCorpusSample],
         maxCount: Int,
         tokenBudget: Int?,
         instructionText: String?,
         queryText: String?,
         baselineDialogueRatio: Double?,
         anchorCentroid: Bool
-    ) -> [(entry: PromptAssembly.Corpus, technique: String)] {
+    ) -> [(entry: StyleCorpusSample, technique: String)] {
         guard maxCount > 0 else { return [] }
         let samples = corpus.filter {
             $0.category == "仿写样本"
@@ -88,18 +116,18 @@ extension StyleDistiller {
 
     private struct ScoredExemplar {
         let offset: Int
-        let entry: PromptAssembly.Corpus
+        let entry: StyleCorpusSample
         let score: Double
     }
 
     private static func orderedExemplars(
-        samples: [PromptAssembly.Corpus],
+        samples: [StyleCorpusSample],
         maxCount: Int,
         instructionText: String?,
         queryText: String?,
         baselineDialogueRatio: Double?,
         anchorCentroid: Bool
-    ) -> [PromptAssembly.Corpus] {
+    ) -> [StyleCorpusSample] {
         let trimmedInstruction = instructionText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let trimmedQuery = queryText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !trimmedQuery.isEmpty || !trimmedInstruction.isEmpty else { return samples }
@@ -124,10 +152,10 @@ extension StyleDistiller {
 
     /// 质心仅在通过语域筛选时置顶，避免在抑对话等场景强行回注被滤除的质心。
     private static func pinningCentroid(
-        _ centroid: PromptAssembly.Corpus,
-        in scored: [PromptAssembly.Corpus],
+        _ centroid: StyleCorpusSample,
+        in scored: [StyleCorpusSample],
         maxCount: Int
-    ) -> [PromptAssembly.Corpus] {
+    ) -> [StyleCorpusSample] {
         guard scored.contains(where: { $0.entryID == centroid.entryID }),
               !scored.prefix(maxCount).contains(where: { $0.entryID == centroid.entryID })
         else { return scored }
@@ -136,12 +164,12 @@ extension StyleDistiller {
     }
 
     private static func rankedExemplars(
-        samples: [PromptAssembly.Corpus],
+        samples: [StyleCorpusSample],
         queryTokens: Set<String>,
         queryFP: LinguisticFingerprint,
         baselineDialogueRatio: Double?,
         keywordSource: String
-    ) -> [PromptAssembly.Corpus] {
+    ) -> [StyleCorpusSample] {
         samples.enumerated()
             .compactMap { idx, entry -> ScoredExemplar? in
                 guard let score = exemplarMatchScore(
@@ -166,11 +194,11 @@ extension StyleDistiller {
     }
 
     private static func budgetedExemplars(
-        from orderedSamples: [PromptAssembly.Corpus],
+        from orderedSamples: [StyleCorpusSample],
         maxCount: Int,
         tokenBudget: Int?
-    ) -> [(entry: PromptAssembly.Corpus, technique: String)] {
-        var selected: [(entry: PromptAssembly.Corpus, technique: String)] = []
+    ) -> [(entry: StyleCorpusSample, technique: String)] {
+        var selected: [(entry: StyleCorpusSample, technique: String)] = []
         var usedTokens = 0
         for entry in orderedSamples.prefix(maxCount) {
             let technique = exemplarTechnique(for: entry)
@@ -187,7 +215,7 @@ extension StyleDistiller {
         return selected
     }
 
-    private static func exemplarTechnique(for entry: PromptAssembly.Corpus) -> String {
+    private static func exemplarTechnique(for entry: StyleCorpusSample) -> String {
         let rawTitle = (entry.registerProfile ?? parseRegister(from: entry.entryName)).technique
         let isPlaceholder = rawTitle.isEmpty
             || rawTitle.hasPrefix("原著节选")
@@ -228,7 +256,7 @@ extension StyleDistiller {
     }
 
     private static func exemplarMatchScore(
-        _ entry: PromptAssembly.Corpus,
+        _ entry: StyleCorpusSample,
         queryTokens: Set<String>,
         queryFingerprint: LinguisticFingerprint,
         baselineDialogueRatio: Double?,

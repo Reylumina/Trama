@@ -314,7 +314,7 @@ extension ProjectSession {
             range: range,
             selection: selectedText,
             instruction: instruction,
-            settings: settings
+            config: settings.narrativePromptConfig
         )
     }
 

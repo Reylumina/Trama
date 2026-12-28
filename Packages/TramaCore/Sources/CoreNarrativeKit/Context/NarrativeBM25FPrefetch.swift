@@ -1,8 +1,7 @@
 import CoreTextKit
 import Foundation
-import CoreNarrativeKit
 
-extension ContextOrchestrator {
+public extension ContextOrchestrator {
 
     /// 单轮直出模式的 BM25F 预检：
     /// 不依赖 Tool Calling，按当前指令与尾段正文一次检索离场档案与历史事件/伏笔。

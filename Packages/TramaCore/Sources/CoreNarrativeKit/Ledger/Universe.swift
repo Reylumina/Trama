@@ -4,8 +4,8 @@ import Foundation
 ///
 /// 世界数据仅作用于单一书稿，宇宙资料属于全局（`AppSettings.universeEntries`），
 /// 每本书通过 `ProjectPayload.enabledUniverseEntryIDs` 单独选择启用项。
-struct UniverseEntry: Identifiable, Codable, Hashable {
-    enum Kind: String, Codable, CaseIterable, Identifiable {
+public struct UniverseEntry: Identifiable, Codable, Hashable, Sendable {
+    public enum Kind: String, Codable, CaseIterable, Identifiable, Sendable {
         /// 全局预设：一段通用的写作/讨论前提。
         case preset
         /// 共享世界书：可被多本书同时引用的设定。
@@ -13,9 +13,9 @@ struct UniverseEntry: Identifiable, Codable, Hashable {
         /// Skill：一段可复用的指令模板。
         case skill
 
-        var id: String { rawValue }
+        public var id: String { rawValue }
 
-        var displayName: String {
+        public var displayName: String {
             switch self {
             case .preset: return "全局预设"
             case .worldbook: return "共享世界书"
@@ -24,15 +24,15 @@ struct UniverseEntry: Identifiable, Codable, Hashable {
         }
     }
 
-    var id: String
-    var title: String
-    var body: String
-    var kind: Kind
+    public var id: String
+    public var title: String
+    public var body: String
+    public var kind: Kind
     /// 全局开关：关闭后所有书稿均不再注入；单本书稿的启用状态仍独立保留。
-    var enabled: Bool
-    var updatedAt: Date
+    public var enabled: Bool
+    public var updatedAt: Date
 
-    init(
+    public init(
         id: String = UUID().uuidString,
         title: String,
         body: String = "",
@@ -48,7 +48,7 @@ struct UniverseEntry: Identifiable, Codable, Hashable {
         self.updatedAt = updatedAt
     }
 
-    init(from decoder: Decoder) throws {
+    public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
         title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
@@ -57,5 +57,4 @@ struct UniverseEntry: Identifiable, Codable, Hashable {
         enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
-
 }

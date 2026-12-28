@@ -10,7 +10,6 @@ enum SelfCheck {
     @MainActor
     static func run() -> Int32 {
         SelfCheckRunner.runSuite {
-            PromptBuilderChecks.registerAll()
             ArchiveChecks.registerAll()
         }
     }

@@ -3,6 +3,7 @@
 import CoreContextKit
 import CoreLLMKit
 import CoreModelKit
+import CoreRecallKit
 import Foundation
 import Observation
 
@@ -235,7 +236,7 @@ final class WriterController {
         action: MusePromptAction,
         session: ProjectSession,
         store: AppStore,
-        bodyRange: PromptLibrary.BodyRange,
+        bodyRange: PromptBodyRange,
         retry: PendingAction? = nil,
         regenerateFallbackVariant: Int? = nil,
         preparedUserMessageID: String? = nil
@@ -375,7 +376,7 @@ final class WriterController {
         session: ProjectSession,
         store: AppStore,
         manuscript: String,
-        bodyRange: PromptLibrary.BodyRange,
+        bodyRange: PromptBodyRange,
         provider: ProviderSetting,
         excludingMessageID: String? = nil
     ) throws -> MusePromptSnapshot {
@@ -391,7 +392,7 @@ final class WriterController {
             action: action,
             manuscript: manuscript,
             messages: session.conversation.messages.filter { $0.id != excludingMessageID },
-            settings: store.settings,
+            config: store.settings.musePromptConfig,
             projectID: session.project.id,
             bodyPromptSendWhole: session.bodyPromptSendWhole,
             bodyPromptTailCodePoints: session.bodyPromptTailCodePoints,

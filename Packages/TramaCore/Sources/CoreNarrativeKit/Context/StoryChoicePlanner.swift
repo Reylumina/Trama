@@ -1,18 +1,18 @@
+import CoreContextKit
 import CoreLLMKit
 import CoreModelKit
-import CoreNarrativeKit
 import CoreTextKit
 import Foundation
 
 /// 单条可供作者点选定调的后续剧情分支选项。
-struct StoryChoice: Identifiable, Codable, Hashable {
-    var id: String
-    var title: String
-    var direction: String
-    var tensionHook: String
-    var involvedEntityIDs: [String]
+public struct StoryChoice: Identifiable, Codable, Hashable, Sendable {
+    public var id: String
+    public var title: String
+    public var direction: String
+    public var tensionHook: String
+    public var involvedEntityIDs: [String]
 
-    init(
+    public init(
         id: String = UUID().uuidString,
         title: String,
         direction: String,
@@ -28,7 +28,7 @@ struct StoryChoice: Identifiable, Codable, Hashable {
 }
 
 /// 剧情推进方向，随机抽取分配给各候选走向，避免选项趋同。
-enum StoryDirectionAxis: String, CaseIterable, Codable, Hashable {
+public enum StoryDirectionAxis: String, CaseIterable, Codable, Hashable, Sendable {
     case proactiveAction
     case epistemicShift
     case externalCatalyst
@@ -36,7 +36,7 @@ enum StoryDirectionAxis: String, CaseIterable, Codable, Hashable {
     case stakesEscalation
     case scenePivot
 
-    var label: String {
+    public var label: String {
         switch self {
         case .proactiveAction: return "主动推进"
         case .epistemicShift: return "信息差"
@@ -47,7 +47,7 @@ enum StoryDirectionAxis: String, CaseIterable, Codable, Hashable {
         }
     }
 
-    var directive: String {
+    public var directive: String {
         switch self {
         case .proactiveAction:
             return "由在场角色主动采取具体行动或决定，改变当前位置、物品归属或人际关系。"
@@ -66,18 +66,18 @@ enum StoryDirectionAxis: String, CaseIterable, Codable, Hashable {
 }
 
 /// 剧情走向推演上下文，聚焦故事设定、视角盲区与近期作者意图。
-struct StoryPlanningContext {
-    var globalPreset: String
-    var skills: [Skill]
-    var universes: [UniverseEntry]
-    var povCharacterID: String?
-    var recentUserIntents: [String]
+public struct StoryPlanningContext: Sendable {
+    public var globalPreset: String
+    public var skills: [Skill]
+    public var universes: [UniverseEntry]
+    public var povCharacterID: String?
+    public var recentUserIntents: [String]
     /// 本轮需避开的已展示走向标题，防止重复输出相近方案。
-    var excludedTitles: [String]
+    public var excludedTitles: [String]
     /// 预先抽定的推进维度；为空时由规划器自动抽取。
-    var preferredAxes: [StoryDirectionAxis]
+    public var preferredAxes: [StoryDirectionAxis]
 
-    init(
+    public init(
         globalPreset: String = "",
         skills: [Skill] = [],
         universes: [UniverseEntry] = [],
@@ -97,11 +97,11 @@ struct StoryPlanningContext {
 }
 
 /// 剧情推演规划器：按不同推进方向生成 2 至 3 条候选下一幕走向。
-enum StoryChoicePlanner {
+public enum StoryChoicePlanner {
 
-    static let recommendedTemperature: Double = 0.75
+    public static let recommendedTemperature: Double = 0.75
 
-    static let responseFormat: LLMResponseFormat = .jsonSchema(
+    public static let responseFormat: LLMResponseFormat = .jsonSchema(
         name: "story_choices",
         schema: .object([
             "type": .string("object"),
@@ -135,60 +135,8 @@ enum StoryChoicePlanner {
         strict: true
     )
 
-    /// 按需规划下一步 2-3 个剧情分支选项（不修改任何账本，仅返回候选方案供作者抉择）。
-    @MainActor
-    static func suggestNextChoices(
-        session: ProjectSession,
-        store: AppStore,
-        desiredCount: Int = 3,
-        excludedTitles: [String] = [],
-        preferredAxes: [StoryDirectionAxis] = []
-    ) async throws -> [StoryChoice] {
-        let requestContext = try WorldRequestContext.make(store: store)
-        let workspace = session.narrative.ensureState()
-        let state = workspace.currentState()
-        let tailSource = session.readManuscriptTail(maxUTF16: 3_000)
-        let tail = UTF16Boundary.codePointTail(tailSource, limit: 2_500)
-        let enabledUniverses = store.settings.enabledUniverseEntries(
-            for: session.enabledUniverseEntryIDs
-        )
-        let recentUserIntents = session.conversation.messages
-            .filter { $0.role == .user }
-            .suffix(2)
-            .map(\.content)
-        let planningContext = StoryPlanningContext(
-            globalPreset: store.settings.globalPreset,
-            skills: store.settings.skills,
-            universes: enabledUniverses,
-            povCharacterID: workspace.activePOVCharacterID,
-            recentUserIntents: recentUserIntents,
-            excludedTitles: excludedTitles,
-            preferredAxes: preferredAxes
-        )
-        let messages = buildPlanningMessages(
-            state: state,
-            manuscriptTail: tail,
-            desiredCount: desiredCount,
-            context: planningContext
-        )
-        let request = WorldRequestContext.request(
-            provider: requestContext.provider,
-            messages: messages,
-            failOnLength: true,
-            thinkingIntent: .disabled,
-            temperature: recommendedTemperature,
-            maxTokens: 2_048,
-            responseFormat: responseFormat
-        )
-        let raw = try await WorldRequestContext.completeWithBackoff(
-            client: requestContext.client,
-            request: request
-        )
-        return try parseChoices(from: raw, limit: desiredCount)
-    }
-
     /// 使用外部随机数生成器抽取互不重复的推进维度，优先轮换尚未展示的维度。
-    static func sampleAxes(
+    public static func sampleAxes(
         count: Int,
         excluding used: Set<StoryDirectionAxis> = []
     ) -> [StoryDirectionAxis] {
@@ -196,7 +144,7 @@ enum StoryChoicePlanner {
         return sampleAxes(count: count, excluding: used, using: &rng)
     }
 
-    static func sampleAxes<G: RandomNumberGenerator>(
+    public static func sampleAxes<G: RandomNumberGenerator>(
         count: Int,
         excluding used: Set<StoryDirectionAxis> = [],
         using generator: inout G
@@ -209,7 +157,7 @@ enum StoryChoicePlanner {
         return Array((fresh + recycled).prefix(target))
     }
 
-    static func buildPlanningMessages(
+    public static func buildPlanningMessages(
         state: NarrativeSnapshot,
         manuscriptTail: String,
         desiredCount: Int = 3,
@@ -284,7 +232,7 @@ enum StoryChoicePlanner {
         var lines: [String] = []
         let cleanPreset = context.globalPreset.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanPreset.isEmpty { lines.append(cleanPreset) }
-        lines.append(contentsOf: context.skills.filter(\.enabled).compactMap(\.promptBlock))
+        lines.append(contentsOf: context.skills.filter(\.enabled).compactMap { PromptLibrary.skillPromptBlock($0) })
 
         for universe in context.universes where universe.enabled {
             let cleanTitle = universe.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -441,7 +389,7 @@ enum StoryChoicePlanner {
         var choices: [LenientElement<ChoiceItemDTO>]?
     }
 
-    static func parseChoices(from raw: String, limit: Int = 3) throws -> [StoryChoice] {
+    public static func parseChoices(from raw: String, limit: Int = 3) throws -> [StoryChoice] {
         let dto = try ExtractionSchema.decode(
             ChoiceResponseDTO.self,
             from: raw,

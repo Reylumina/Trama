@@ -4,6 +4,7 @@
 
 import CoreContextKit
 import CoreModelKit
+import CoreNarrativeKit
 import SwiftUI
 import UIKit
 
@@ -25,7 +26,13 @@ struct SettingsPromptPage: View {
     private var promptIntegrationSection: some View {
         Section {
             NavigationLink {
-                PromptManagerPane(store: store)
+                PromptManagerPane(store: store) {
+                    PromptComposer.tierZeroBlocks(
+                        globalPreset: store.settings.globalPreset,
+                        skills: store.settings.skills,
+                        aiFlavorRules: store.settings.aiFlavorRules
+                    )
+                }
             } label: {
                 SettingsLabelRow(
                     title: "全局预设与技能",

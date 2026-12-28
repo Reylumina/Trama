@@ -3,6 +3,7 @@
 // 详细编辑使用导航推入页面而非弹窗。页面仅提供保存操作，
 // 返回时自动持久化非空修改；删除操作置于底部独立分组并需二次确认。
 
+import CoreContextKit
 import SwiftUI
 
 struct PromptSkillEditor: View {

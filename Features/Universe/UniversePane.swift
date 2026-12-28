@@ -1,6 +1,7 @@
 // 宇宙面板：跨项目共享的全局预设、共享世界书与技能配置。
 // 数据归属于全局层级，独立于特定书籍项目，各书按需配置启用范围。
 
+import CoreNarrativeKit
 import SwiftUI
 
 struct UniversePane: View {

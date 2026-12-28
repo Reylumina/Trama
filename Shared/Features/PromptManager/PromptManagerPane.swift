@@ -3,10 +3,12 @@
 // 列表提供入口、开关与恢复默认；详细内容推入子页面编辑，
 // 预览与实际发送共用同一份提示词块装配。
 
+import CoreContextKit
 import SwiftUI
 
 struct PromptManagerPane: View {
     let store: AppStore
+    let makePreviewBlocks: () -> [PromptBlock]
 
     @State private var skillRoute: SkillRoute?
     @State private var showingPreview = false
@@ -18,8 +20,9 @@ struct PromptManagerPane: View {
         case edit(Skill)
     }
 
-    init(store: AppStore) {
+    init(store: AppStore, makePreviewBlocks: @escaping () -> [PromptBlock]) {
         self.store = store
+        self.makePreviewBlocks = makePreviewBlocks
     }
 
     private var skills: [Skill] {
@@ -27,11 +30,7 @@ struct PromptManagerPane: View {
     }
 
     private var previewBlocks: [PromptBlock] {
-        PromptComposer.tierZeroBlocks(
-            globalPreset: store.settings.globalPreset,
-            skills: skills,
-            aiFlavorRules: store.settings.aiFlavorRules
-        )
+        makePreviewBlocks()
     }
 
     var body: some View {

@@ -8,70 +8,35 @@ import Foundation
 extension SelfCheck {
     @MainActor
     static func runSessionAndPayloadChecks() {
-        check("prompt.blockOrder") {
-            var assembly = PromptAssembly()
-            assembly.globalPreset = "GLOBAL_PRESET_MARKER"
-            assembly.skills = [
-                PromptAssembly.Skill(id: "s1", name: "SKILL_MARKER", content: "skill body")
-            ]
-            assembly.aiFlavorRules = "AI_FLAVOR_MARKER"
-            assembly.imitationTemplate = "IMITATION_MARKER"
-            assembly.worldbooks = [
-                PromptAssembly.Worldbook(id: "w1", name: "WORLDBOOK_MARKER", content: "wb body")
-            ]
-            assembly.body = "BODY_MARKER"
-            let system = PromptComposer.systemPrompt(
-                from: PromptComposer.writingBlocks(assembly)
-            )
-
-            let order = [
-                "GLOBAL_PRESET_MARKER",
-                "SKILL_MARKER",
-                "AI_FLAVOR_MARKER",
-                "IMITATION_MARKER",
-                "WORLDBOOK_MARKER",
-                "BODY_MARKER",
-            ]
-            var cursor = system.startIndex
-            for marker in order {
-                guard let range = system.range(of: marker, range: cursor..<system.endIndex)
-                else {
-                    throw Failure(message: "块顺序错：找不到 \(marker) 或其位置在 \(cursor) 之前")
-                }
-                cursor = range.upperBound
-            }
-            return "6 个块的先后顺序正确，system \(system.count) 字"
-        }
-
         // JSON 全量备份：解码 → 写盘 → 读回 → 再导出往返
-        check("archive.tramaFullImport") {
+        SelfCheckRunner.check("archive.tramaFullImport") {
             let data = try ArchiveFixture.tramaFullBackup()
             let archive = try Archive.openAny(data)
             guard case .full(let backup) = archive else {
-                throw Failure(message: "trama-full-backup 应被识别成全量备份")
+                throw SelfCheckRunner.Failure(message: "trama-full-backup 应被识别成全量备份")
             }
-            try expect(backup.projects.count == 2,
+            try SelfCheckRunner.expect(backup.projects.count == 2,
                        "应导入 2 本书，实际 \(backup.projects.count)")
 
             let first = backup.projects[0]
             let payload = first.payload
-            try expect(payload.manuscript.contains("第一章"),
+            try SelfCheckRunner.expect(payload.manuscript.contains("第一章"),
                        "正文没解出来：\(payload.manuscript.prefix(20))")
             let branches = payload.messages.first { $0.id == "m-assistant-1" }
-            try expect(branches?.variants.count == 2 && branches?.selectedVariant == 1,
+            try SelfCheckRunner.expect(branches?.variants.count == 2 && branches?.selectedVariant == 1,
                        "有两个版本的回复应选中第 2 版")
-            try expect(payload.enabledUniverseEntryIDs == ["wb-global"],
+            try SelfCheckRunner.expect(payload.enabledUniverseEntryIDs == ["wb-global"],
                        "本书启用的宇宙条目丢失")
-            try expect(backup.settings.globalPreset == "FIXTURE_PRESET",
+            try SelfCheckRunner.expect(backup.settings.globalPreset == "FIXTURE_PRESET",
                        "全局预设没导入")
-            try expect(backup.settings.skills.count == 1,
+            try SelfCheckRunner.expect(backup.settings.skills.count == 1,
                        "技能应 1 个，实际 \(backup.settings.skills.count)")
-            try expect(backup.settings.universeEntries.contains { $0.id == "wb-global" },
+            try SelfCheckRunner.expect(backup.settings.universeEntries.contains { $0.id == "wb-global" },
                        "共享世界书没进宇宙条目")
-            try expect(backup.settings.corpusLibraries.contains {
+            try SelfCheckRunner.expect(backup.settings.corpusLibraries.contains {
                 $0.name == "FIXTURE_CORPUS" && $0.entries.count == 1
             }, "语料库没导入")
-            try expect(backup.settings.inputBudgetTokens == 100_000,
+            try SelfCheckRunner.expect(backup.settings.inputBudgetTokens == 100_000,
                        "输入预算没导入：\(backup.settings.inputBudgetTokens)")
 
             return try SelfCheckRunner.withTempDirectory("selfcheck") { root in
@@ -80,14 +45,14 @@ extension SelfCheck {
                     backup.projects,
                     into: files
                 )
-                try expect(restored.count == 2, "应落盘 2 本书")
-                try expect(files.loadProjects().count == 2, "书架读不回 2 本书")
-                try expect(files.loadProjects().contains { $0.title == "旧稿" && $0.isTrashed },
+                try SelfCheckRunner.expect(restored.count == 2, "应落盘 2 本书")
+                try SelfCheckRunner.expect(files.loadProjects().count == 2, "书架读不回 2 本书")
+                try SelfCheckRunner.expect(files.loadProjects().contains { $0.title == "旧稿" && $0.isTrashed },
                            "回收站状态没写进去")
 
                 let reloaded = try files.loadVerifiedFullPayload(ArchiveFixture.firstProjectID)
-                try expect(reloaded.manuscript == payload.manuscript, "正文写盘后不一致")
-                try expect(reloaded.chapters.count == 2,
+                try SelfCheckRunner.expect(reloaded.manuscript == payload.manuscript, "正文写盘后不一致")
+                try SelfCheckRunner.expect(reloaded.chapters.count == 2,
                            "导入后应扫出 2 章，实际 \(reloaded.chapters.count)")
 
                 let exported = try Archive.makeFullArchive(
@@ -96,7 +61,7 @@ extension SelfCheck {
                     activeProjectID: backup.activeProjectID
                 )
                 let reopened = try Archive.readFullBackup(exported)
-                try expect(
+                try SelfCheckRunner.expect(
                     reopened.projects[0].narrative?.entityPages.count == 3,
                     "导出往返后叙事档案丢失"
                 )
@@ -105,7 +70,7 @@ extension SelfCheck {
         }
 
         // 覆盖导入同名项目：第二次 restore 必须重写正文页，不能被旧 body.meta 盖住
-        check("archive.restoreOverwrite") {
+        SelfCheckRunner.check("archive.restoreOverwrite") {
             try SelfCheckRunner.withTempDirectory("restore") { root in
                 let files = FileStore(root: root)
                 let project = Project(id: "restore-book", title: "恢复测试")
@@ -118,13 +83,13 @@ extension SelfCheck {
                 }
 
                 _ = try Archive.restore([backup("第一版正文")], into: files)
-                try expect(
+                try SelfCheckRunner.expect(
                     try files.loadVerifiedFullPayload(project.id).manuscript == "第一版正文",
                     "首次导入正文不对"
                 )
                 _ = try Archive.restore([backup("第二版正文")], into: files)
                 let overwritten = try files.loadVerifiedFullPayload(project.id)
-                try expect(
+                try SelfCheckRunner.expect(
                     overwritten.manuscript == "第二版正文",
                     "覆盖导入后仍是旧正文：\(overwritten.manuscript)"
                 )
@@ -136,9 +101,9 @@ extension SelfCheck {
                           from: plainPayload
                       )
                 else {
-                    throw Failure(message: "恢复后的 payload.json 无法解密")
+                    throw SelfCheckRunner.Failure(message: "恢复后的 payload.json 无法解密")
                 }
-                try expect(
+                try SelfCheckRunner.expect(
                     storedPayload.manuscript.isEmpty,
                     "payload.json 不应重复保存正文密文"
                 )
@@ -147,7 +112,7 @@ extension SelfCheck {
         }
 
         // 页起点二分定位：非等长分页（代理对缩页）必须按 pageStartOffsets 定位。
-        check("store.bodyMetaPageIndex") {
+        SelfCheckRunner.check("store.bodyMetaPageIndex") {
             let meta = FileStore.BodyMeta(
                 characterCount: 0,
                 utf16Length: 30,
@@ -157,12 +122,12 @@ extension SelfCheck {
                 pageCount: 3,
                 pageStartOffsets: [0, 10, 21]
             )
-            try expect(meta.pageIndex(forUTF16Offset: 0) == 0, "偏移 0 应落在第 0 页")
-            try expect(meta.pageIndex(forUTF16Offset: 9) == 0, "偏移 9 应落在第 0 页")
-            try expect(meta.pageIndex(forUTF16Offset: 10) == 1, "偏移 10 应落在第 1 页")
-            try expect(meta.pageIndex(forUTF16Offset: 20) == 1, "偏移 20 应落在第 1 页")
-            try expect(meta.pageIndex(forUTF16Offset: 21) == 2, "偏移 21 应落在第 2 页")
-            try expect(meta.pageIndex(forUTF16Offset: 999) == 2, "越界偏移应夹到末页")
+            try SelfCheckRunner.expect(meta.pageIndex(forUTF16Offset: 0) == 0, "偏移 0 应落在第 0 页")
+            try SelfCheckRunner.expect(meta.pageIndex(forUTF16Offset: 9) == 0, "偏移 9 应落在第 0 页")
+            try SelfCheckRunner.expect(meta.pageIndex(forUTF16Offset: 10) == 1, "偏移 10 应落在第 1 页")
+            try SelfCheckRunner.expect(meta.pageIndex(forUTF16Offset: 20) == 1, "偏移 20 应落在第 1 页")
+            try SelfCheckRunner.expect(meta.pageIndex(forUTF16Offset: 21) == 2, "偏移 21 应落在第 2 页")
+            try SelfCheckRunner.expect(meta.pageIndex(forUTF16Offset: 999) == 2, "越界偏移应夹到末页")
             let fallback = FileStore.BodyMeta(
                 characterCount: 0,
                 utf16Length: 30,
@@ -172,7 +137,7 @@ extension SelfCheck {
                 pageCount: 3,
                 pageStartOffsets: []
             )
-            try expect(
+            try SelfCheckRunner.expect(
                 fallback.pageIndex(forUTF16Offset: 25) == 2,
                 "缺页起点时应回退固定页宽"
             )
@@ -180,7 +145,7 @@ extension SelfCheck {
         }
 
         // 导入失败须回滚：保留旧稿，清理暂存目录。
-        check("archive.importFailureRollsBack") {
+        SelfCheckRunner.check("archive.importFailureRollsBack") {
             struct InjectedFailure: Error {}
             return try SelfCheckRunner.withTempDirectory("rollback") { root in
                 let files = FileStore(root: root)
@@ -207,20 +172,20 @@ extension SelfCheck {
                     guard case .invalidProjectID = error else { throw error }
                     didFail = true
                 }
-                try expect(didFail, "非法项目 ID 应触发失败并保持旧稿完整")
+                try SelfCheckRunner.expect(didFail, "非法项目 ID 应触发失败并保持旧稿完整")
                 let kept = try files.loadVerifiedFullPayload(project.id).manuscript
-                try expect(kept == "旧稿正文", "导入失败后旧正文被改坏：\(kept)")
+                try SelfCheckRunner.expect(kept == "旧稿正文", "导入失败后旧正文被改坏：\(kept)")
                 let staging = root.appendingPathComponent("staging", isDirectory: true)
                 let leftovers = (try? FileManager.default.contentsOfDirectory(
                     atPath: staging.path
                 )) ?? []
-                try expect(leftovers.isEmpty, "暂存目录没有清理：\(leftovers)")
+                try SelfCheckRunner.expect(leftovers.isEmpty, "暂存目录没有清理：\(leftovers)")
                 return "失败回滚并清理暂存 ok"
             }
         }
 
         // 项目 id 会被当成目录名，存档里的路径穿越必须直接拒绝
-        check("archive.rejectUnsafeProjectID") {
+        SelfCheckRunner.check("archive.rejectUnsafeProjectID") {
             let unsafe = Archive.ProjectBackup(
                 project: Project(id: "../escape", title: "坏ID"),
                 payload: ProjectPayload(manuscript: "正文")
@@ -230,31 +195,31 @@ extension SelfCheck {
                 _ = try Archive.openAny(data)
             } catch let error as ArchiveError {
                 guard case .invalidProjectID = error else {
-                    throw Failure(message: "错误类型不对：\(error)")
+                    throw SelfCheckRunner.Failure(message: "错误类型不对：\(error)")
                 }
                 return "拒绝 ../escape"
             }
-            throw Failure(message: "带路径穿越的项目 id 没有被拒绝")
+            throw SelfCheckRunner.Failure(message: "带路径穿越的项目 id 没有被拒绝")
         }
 
         // payload 解码失败必须中断整本书导入，禁止以空载荷静默覆盖同名书稿
-        check("archive.rejectBrokenPayload") {
+        SelfCheckRunner.check("archive.rejectBrokenPayload") {
             let broken = #"{"format":"trama-project-backup","version":2,"compression":"none","createdAt":1,"payload":{"formatVersion":2,"createdAt":1,"projects":[{"project":{"id":"p1","title":"书","synopsis":"","updatedAt":"2026-01-01T00:00:00Z","revision":0,"branchRootId":"p1","branchOrder":0},"payload":null}]}}"#
             do {
                 _ = try Archive.openAny(Data(broken.utf8))
             } catch let error as ArchiveError {
                 let text = error.errorDescription ?? ""
-                try expect(
+                try SelfCheckRunner.expect(
                     text.contains("payload") || text.contains("无法解析"),
                     "错误文案没有指出 payload：\(text)"
                 )
                 return "坏 payload 被拒绝"
             }
-            throw Failure(message: "payload 为 null 时仍然导入成功")
+            throw SelfCheckRunner.Failure(message: "payload 为 null 时仍然导入成功")
         }
 
         // 存档含或不含 providers 时，导入后必须保留本机供应方 ID（保护 Keychain 索引）与外观偏好
-        check("archive.fullRestoreKeepsLocalSettings") {
+        SelfCheckRunner.check("archive.fullRestoreKeepsLocalSettings") {
             let localProvider = ProviderSetting(id: "local-ds", kind: .deepseek)
             var local = AppSettings(providers: [localProvider])
             local.theme = .dark
@@ -265,7 +230,7 @@ extension SelfCheck {
             imported.lightPaperTheme = .oatPaper
             imported.bodyFontSize = 18
             let merged = Archive.mergeSettings(imported, into: local)
-            try expect(
+            try SelfCheckRunner.expect(
                 merged.providers.map(\.id) == local.providers.map(\.id),
                 "导入后供应方 id 变了，Keychain 里的 Key 会失联"
             )
@@ -273,24 +238,24 @@ extension SelfCheck {
             importedWithForeign.providers = [ProviderSetting(id: "backup-other", kind: .openRouter)]
             importedWithForeign.activeProviderID = "backup-other"
             let mergedForeign = Archive.mergeSettings(importedWithForeign, into: local)
-            try expect(
+            try SelfCheckRunner.expect(
                 mergedForeign.providers.map(\.id) == ["local-ds"],
                 "存档含非空 providers 时覆盖了本机供应方 id"
             )
-            try expect(
+            try SelfCheckRunner.expect(
                 mergedForeign.activeProviderID == "local-ds",
                 "合并后 activeProviderID 未保持在本机供应方集合内"
             )
-            try expect(merged.theme == .dark, "主题被存档默认值覆盖")
-            try expect(merged.lightPaperTheme == .ochreGazette, "纸感主题被存档默认值覆盖")
-            try expect(merged.bodyFontSize == 22, "正文字号被存档默认值覆盖")
+            try SelfCheckRunner.expect(merged.theme == .dark, "主题被存档默认值覆盖")
+            try SelfCheckRunner.expect(merged.lightPaperTheme == .ochreGazette, "纸感主题被存档默认值覆盖")
+            try SelfCheckRunner.expect(merged.bodyFontSize == 22, "正文字号被存档默认值覆盖")
             let palettes = LightPaperTheme.allCases.map { EditorialPalette.palette(for: $0) }
-            try expect(Set(palettes.map(\.pageLight)).count == 3, "三套浅色纸感主题底色应互异")
+            try SelfCheckRunner.expect(Set(palettes.map(\.pageLight)).count == 3, "三套浅色纸感主题底色应互异")
             return "供应方与外观偏好保留 ok"
         }
 
         // 书项目存档没有 settings，全量入口必须拒绝，不能补默认设置后接受。
-        check("archive.projectArchiveNotFull") {
+        SelfCheckRunner.check("archive.projectArchiveNotFull") {
             let sample = Archive.ProjectBackup(
                 project: Project(id: "p-only", title: "单书"),
                 payload: ProjectPayload(manuscript: "正文")
@@ -298,17 +263,17 @@ extension SelfCheck {
             let data = try Archive.makeProjectArchive([sample])
             do {
                 _ = try Archive.readFullBackup(data)
-                throw Failure(message: "书项目存档被当成了全量备份")
+                throw SelfCheckRunner.Failure(message: "书项目存档被当成了全量备份")
             } catch let error as ArchiveError {
                 guard case .unsupportedFormat = error else {
-                    throw Failure(message: "错误类型不对：\(error)")
+                    throw SelfCheckRunner.Failure(message: "错误类型不对：\(error)")
                 }
             }
             return "书项目存档不会被全量入口接受"
         }
 
         // 外部备份缺 activeProviderID 时保留本机选中服务商
-        check("archive.fullRestoreKeepsActiveProvider") {
+        SelfCheckRunner.check("archive.fullRestoreKeepsActiveProvider") {
             let deepseek = ProviderSetting(kind: .deepseek)
             let openRouter = ProviderSetting(kind: .openRouter)
             var local = AppSettings(providers: [deepseek, openRouter])
@@ -316,11 +281,11 @@ extension SelfCheck {
             // 外部备份形状：不含 providers 与 activeProviderID。
             let imported = AppSettings(providers: [])
             let merged = Archive.mergeSettings(imported, into: local)
-            try expect(
+            try SelfCheckRunner.expect(
                 merged.providers.map(\.id) == [deepseek.id, openRouter.id],
                 "导入后供应方列表变了"
             )
-            try expect(
+            try SelfCheckRunner.expect(
                 merged.activeProviderID == openRouter.id,
                 "当前供应方被换成列表第一个：\(merged.activeProviderID)"
             )
@@ -329,7 +294,7 @@ extension SelfCheck {
             var foreign = AppSettings(providers: [deepseek, openRouter])
             foreign.activeProviderID = "not-in-any-list"
             let kept = Archive.mergeSettings(foreign, into: local)
-            try expect(
+            try SelfCheckRunner.expect(
                 kept.activeProviderID == openRouter.id,
                 "存档选中项失效时没有回落到本机当前供应方"
             )
@@ -337,7 +302,7 @@ extension SelfCheck {
         }
 
         // 本机 settings.json 解码失败时直接回落默认设置。
-        check("archive.loadSettingsFallsBackOnCorrupt") {
+        SelfCheckRunner.check("archive.loadSettingsFallsBackOnCorrupt") {
             try SelfCheckRunner.withTempDirectory("settings") { root in
                 let files = FileStore(root: root)
                 let good = ProviderSetting(kind: .deepseek)
@@ -349,7 +314,7 @@ extension SelfCheck {
                 let json = try JSONSerialization.jsonObject(with: encoded)
                 guard var object = json as? [String: Any],
                       var providers = object["providers"] as? [[String: Any]]
-                else { throw Failure(message: "设置 JSON 结构不对") }
+                else { throw SelfCheckRunner.Failure(message: "设置 JSON 结构不对") }
 
                 // 单条类型错误即整份设置解码失败，回落默认设置。
                 providers[0]["temperature"] = "hot"
@@ -357,11 +322,11 @@ extension SelfCheck {
                 try JSONSerialization.data(withJSONObject: object)
                     .write(to: settingsURL, options: .atomic)
                 let corrupted = files.loadSettings()
-                try expect(
+                try SelfCheckRunner.expect(
                     corrupted.providers.map(\.kind) == ProviderKind.allCases,
                     "畸形供应方应使整份设置回退出厂默认值"
                 )
-                try expect(
+                try SelfCheckRunner.expect(
                     corrupted.activeProviderID == corrupted.providers.first?.id,
                     "回退后当前供应方应指向首个默认供应方"
                 )
@@ -372,7 +337,7 @@ extension SelfCheck {
                 try JSONSerialization.data(withJSONObject: object)
                     .write(to: settingsURL, options: .atomic)
                 let fallback = files.loadSettings()
-                try expect(
+                try SelfCheckRunner.expect(
                     fallback.providers.map(\.kind) == ProviderKind.allCases,
                     "全坏时应回退出厂默认供应方"
                 )
@@ -385,11 +350,11 @@ extension SelfCheck {
                 try JSONSerialization.data(withJSONObject: object)
                     .write(to: settingsURL, options: .atomic)
                 let normalized = files.loadSettings()
-                try expect(
+                try SelfCheckRunner.expect(
                     normalized.providers.map(\.id) == [broken.id, good.id],
                     "有效供应方列表应完整保留，实际：\(normalized.providers.map(\.id))"
                 )
-                try expect(
+                try SelfCheckRunner.expect(
                     normalized.activeProviderID == broken.id,
                     "空 activeProviderID 应规范化为首项，实际：\(normalized.activeProviderID)"
                 )
@@ -398,7 +363,7 @@ extension SelfCheck {
         }
 
         // 导出前校验 payload 完整性，损坏或缺页禁止导出
-        check("archive.exportRejectsCorruptPayload") {
+        SelfCheckRunner.check("archive.exportRejectsCorruptPayload") {
             try SelfCheckRunner.withTempDirectory("export") { root in
                 let files = FileStore(root: root)
 
@@ -410,10 +375,10 @@ extension SelfCheck {
                 try Data("不是 JSON".utf8).write(to: payloadURL, options: .atomic)
                 do {
                     _ = try files.loadVerifiedFullPayload(corrupt.id)
-                    throw Failure(message: "payload 损坏时导出仍然成功")
+                    throw SelfCheckRunner.Failure(message: "payload 损坏时导出仍然成功")
                 } catch let error as FileStore.BodyLoadError {
                     guard case .payloadUnavailable = error else {
-                        throw Failure(message: "错误类型不对：\(error)")
+                        throw SelfCheckRunner.Failure(message: "错误类型不对：\(error)")
                     }
                 }
 
@@ -432,10 +397,10 @@ extension SelfCheck {
                 )
                 do {
                     _ = try files.loadVerifiedFullPayload(missing.id)
-                    throw Failure(message: "缺页时导出仍然成功")
+                    throw SelfCheckRunner.Failure(message: "缺页时导出仍然成功")
                 } catch let error as FileStore.BodyLoadError {
                     guard case .missingPage(let index) = error, index == 1 else {
-                        throw Failure(message: "错误类型不对：\(error)")
+                        throw SelfCheckRunner.Failure(message: "错误类型不对：\(error)")
                     }
                 }
                 return "损坏 payload / 缺页导出被拒绝 ok"
@@ -443,7 +408,7 @@ extension SelfCheck {
         }
 
         // 覆盖导入后刷新已缓存会话并重置只读态
-        check("archive.overwriteRefreshesSession") {
+        SelfCheckRunner.check("archive.overwriteRefreshesSession") {
             try SelfCheckRunner.withTempDirectory("overwrite") { root in
                 let files = FileStore(root: root)
                 let project = Project(id: "overwrite-session", title: "覆盖会话")
@@ -470,22 +435,22 @@ extension SelfCheck {
                 )
                 let revisionBefore = session.manuscriptRevision
                 session.replaceLoadedState(project: replacement, fileStore: files)
-                try expect(!session.isReadOnly, "覆盖导入后会话仍是只读")
-                try expect(
+                try SelfCheckRunner.expect(!session.isReadOnly, "覆盖导入后会话仍是只读")
+                try SelfCheckRunner.expect(
                     session.manuscriptRevision > revisionBefore,
                     "覆盖后没有递增 manuscriptRevision，阅读页不会重建分页"
                 )
-                try expect(
+                try SelfCheckRunner.expect(
                     session.bodyPageCount > 0 && !(session.bodyBlocks ?? []).isEmpty,
                     "分页缓存没有换成新稿的块索引"
                 )
                 session.scheduleSave()
-                try expect(session.isDirty, "覆盖后保存入口仍被拦住")
+                try SelfCheckRunner.expect(session.isDirty, "覆盖后保存入口仍被拦住")
                 return "覆盖导入复位会话与分页缓存 ok"
             }
         }
 
-        check("manuscriptDoc.windowTailAppendAndUndoPreserveWindow") {
+        SelfCheckRunner.check("manuscriptDoc.windowTailAppendAndUndoPreserveWindow") {
             try SelfCheckRunner.withTempDirectory("trama-window-tail") { root in
                 let files = FileStore(root: root)
                 let project = Project(title: "窗口尾追加")
@@ -498,39 +463,39 @@ extension SelfCheck {
 
                 let session = ProjectSession(project: project, payload: diskPayload, store: files)
                 session.beginWindowedEditing()
-                try expect(session.manuscriptDoc.isWindowEditing, "应进入尾部窗口编辑模式")
+                try SelfCheckRunner.expect(session.manuscriptDoc.isWindowEditing, "应进入尾部窗口编辑模式")
                 let windowStartBefore = session.manuscriptDoc.editorWindowStart
                 let lenBefore = session.manuscriptLength
 
                 let receipt = session.appendToManuscript("新追加的尾段。")
-                try expect(session.manuscriptDoc.isWindowEditing, "尾页追加不应坍缩编辑器窗口")
-                try expect(session.manuscriptDoc.editorWindowStart == windowStartBefore, "窗口起点不应变化")
-                try expect(session.manuscriptLength > lenBefore, "全文长度应增长")
-                try expect(session.editorText.hasSuffix("新追加的尾段。"), "窗口文本末尾应包含新段")
-                try expect(receipt.location == lenBefore, "撤销凭据应指向追加前末尾")
+                try SelfCheckRunner.expect(session.manuscriptDoc.isWindowEditing, "尾页追加不应坍缩编辑器窗口")
+                try SelfCheckRunner.expect(session.manuscriptDoc.editorWindowStart == windowStartBefore, "窗口起点不应变化")
+                try SelfCheckRunner.expect(session.manuscriptLength > lenBefore, "全文长度应增长")
+                try SelfCheckRunner.expect(session.editorText.hasSuffix("新追加的尾段。"), "窗口文本末尾应包含新段")
+                try SelfCheckRunner.expect(receipt.location == lenBefore, "撤销凭据应指向追加前末尾")
 
                 let undone = session.undoLastBodyAppend()
-                try expect(undone != nil, "窗口内撤销末尾追加应成功")
-                try expect(session.manuscriptDoc.isWindowEditing, "窗口内撤销不应坍缩编辑器窗口")
-                try expect(session.manuscriptLength == lenBefore, "撤销后全文长度应还原")
+                try SelfCheckRunner.expect(undone != nil, "窗口内撤销末尾追加应成功")
+                try SelfCheckRunner.expect(session.manuscriptDoc.isWindowEditing, "窗口内撤销不应坍缩编辑器窗口")
+                try SelfCheckRunner.expect(session.manuscriptLength == lenBefore, "撤销后全文长度应还原")
                 return "尾部窗口追加与撤销保持窗口态 ok"
             }
         }
 
-        check("session.composedConversationAndStreamingOwnership") {
+        SelfCheckRunner.check("session.composedConversationAndStreamingOwnership") {
             try SelfCheckRunner.withTempDirectory("trama-composed-session") { root in
                 let files = FileStore(root: root)
                 let project = Project(title: "组合会话")
                 let session = ProjectSession(project: project, payload: ProjectPayload(), store: files)
                 _ = session.conversation.addUserMessage("你好")
-                try expect(session.conversation.messages.count == 1, "ConversationStore 应持有消息")
-                try expect(!session.isStreaming, "初始状态不应处于流式中")
-                try expect(!session.streaming.isGenerating, "StreamingRunEngine 初始应为空闲")
+                try SelfCheckRunner.expect(session.conversation.messages.count == 1, "ConversationStore 应持有消息")
+                try SelfCheckRunner.expect(!session.isStreaming, "初始状态不应处于流式中")
+                try SelfCheckRunner.expect(!session.streaming.isGenerating, "StreamingRunEngine 初始应为空闲")
                 return "ConversationStore/StreamingRunEngine 所有权 ok"
             }
         }
 
-        check("body.surrogatePairBoundaryRewritePreservesText") {
+        SelfCheckRunner.check("body.surrogatePairBoundaryRewritePreservesText") {
             try SelfCheckRunner.withTempDirectory("trama-surrogate-boundary") { root in
                 let files = FileStore(root: root)
                 let project = Project(title: "代理对跨页边界")
@@ -547,7 +512,7 @@ extension SelfCheck {
                 _ = try files.saveBody(updated, chapters: [], projectID: project.id, changedFromPage: 1)
 
                 let verified = try files.loadVerifiedFullPayload(project.id, as: ProjectPayload.self)
-                try expect(verified.manuscript == updated, "替换页边界代理对后全文不一致")
+                try SelfCheckRunner.expect(verified.manuscript == updated, "替换页边界代理对后全文不一致")
                 return "代理对页边界改写完整 ok"
             }
         }

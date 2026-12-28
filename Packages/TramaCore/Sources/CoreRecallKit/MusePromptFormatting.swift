@@ -1,11 +1,10 @@
-import CoreTextKit
 import CoreContextKit
 import CoreModelKit
+import CoreTextKit
 import Foundation
-import CoreRecallKit
 
 /// 灵感提示词的静态前缀、改写模板、召回段落格式化与消息规范化辅助方法。
-extension MusePromptBuilder {
+public extension MusePromptBuilder {
 
     static let toolInstruction = """
     【只读工具使用说明｜最多 \(MuseRecallTools.maxStepsPerTurn) 轮】
@@ -24,7 +23,7 @@ extension MusePromptBuilder {
     // MARK: - 静态前缀
 
     static func staticSystemPrefix(
-        settings: AppSettings,
+        config: MusePromptConfig,
         leading: String? = nil
     ) -> String {
         var parts: [String] = []
@@ -32,29 +31,29 @@ extension MusePromptBuilder {
            !leading.isEmpty {
             parts.append(leading)
         }
-        let preset = settings.globalPreset.trimmingCharacters(in: .whitespacesAndNewlines)
+        let preset = config.globalPreset.trimmingCharacters(in: .whitespacesAndNewlines)
         if !preset.isEmpty {
-            parts.append(settings.globalPreset)
+            parts.append(config.globalPreset)
         }
-        for skill in settings.skills where skill.enabled
+        for skill in config.skills where skill.enabled
             && !skill.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            parts.append(PromptLibrary.render(PromptLibrary.skillBlockTemplate, [
+            parts.append(MusePromptLibrary.render(MusePromptLibrary.skillBlockTemplate, [
                 "技能名": skill.name,
                 "技能内容": skill.content,
             ]))
         }
-        let flavor = settings.aiFlavorRules.trimmingCharacters(in: .whitespacesAndNewlines)
+        let flavor = config.aiFlavorRules.trimmingCharacters(in: .whitespacesAndNewlines)
         if !flavor.isEmpty {
-            parts.append("# 全局审查规则\n" + PromptLibrary.render(PromptLibrary.stylePreferenceTemplate, [
-                "aiFlavorRules": settings.aiFlavorRules,
+            parts.append("# 全局审查规则\n" + MusePromptLibrary.render(MusePromptLibrary.stylePreferenceTemplate, [
+                "aiFlavorRules": config.aiFlavorRules,
             ]))
         }
         return parts.joined(separator: "\n\n")
     }
 
-    static func tailPresetAnchor(settings: AppSettings) -> String? {
-        guard settings.reinforceStyleAtTail else { return nil }
-        let preset = settings.globalPreset.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func tailPresetAnchor(config: MusePromptConfig) -> String? {
+        guard config.reinforceStyleAtTail else { return nil }
+        let preset = config.globalPreset.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !preset.isEmpty else { return nil }
         return "【本轮执行预设（尾部锚定）】\n\(preset)"
     }
@@ -67,11 +66,11 @@ extension MusePromptBuilder {
         range: NSRange,
         selection: String,
         instruction: String,
-        settings: AppSettings
+        config: MusePromptConfig
     ) -> [LLMMessage] {
         let system = staticSystemPrefix(
-            settings: settings,
-            leading: PromptLibrary.rewriteBaseInstruction
+            config: config,
+            leading: MusePromptLibrary.rewriteBaseInstruction
         )
         let (beforeContext, afterContext) = PromptPrimitives.rewriteContext(
             manuscript: manuscript,
@@ -148,7 +147,7 @@ extension MusePromptBuilder {
         return "[此处省略\(rangeLabel)，仅依据前后已提供的原文衔接]"
     }
 
-    // MARK: - 估算、截断与消息合并
+    // MARK: - 估算与截断
 
     static func estimateStatic(
         prefix: String,
@@ -160,7 +159,7 @@ extension MusePromptBuilder {
         if !instruction.isEmpty { messages.append(.user(instruction)) }
         if let fragment = continuationFragment, !fragment.isEmpty {
             messages.append(.assistant(UTF16Boundary.codePointTail(fragment, limit: 2_000)))
-            messages.append(.user(PromptLibrary.continueLastFragmentInstruction))
+            messages.append(.user(MusePromptLibrary.continueLastFragmentInstruction))
         }
         return TokenEstimator.estimate(messages: messages)
     }
@@ -211,9 +210,5 @@ extension MusePromptBuilder {
             sum += TokenEstimator.weight(of: scalar)
         }
         return sum
-    }
-
-    static func mergeConsecutiveNonSystemRoles(_ messages: [LLMMessage]) -> [LLMMessage] {
-        PromptPrimitives.mergeConsecutiveNonSystemRoles(messages)
     }
 }

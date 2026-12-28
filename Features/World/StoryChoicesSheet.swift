@@ -2,6 +2,7 @@
 
 import CoreLLMKit
 import CoreModelKit
+import CoreNarrativeKit
 import Foundation
 import SwiftUI
 

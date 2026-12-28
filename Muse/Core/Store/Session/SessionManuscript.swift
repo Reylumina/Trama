@@ -1,4 +1,5 @@
 import CoreModelKit
+import CoreRecallKit
 import CoreTextKit
 import Foundation
 
@@ -255,7 +256,7 @@ extension ProjectSession {
             range: range,
             selection: selectedText,
             instruction: instruction,
-            settings: settings
+            config: settings.musePromptConfig
         )
     }
 

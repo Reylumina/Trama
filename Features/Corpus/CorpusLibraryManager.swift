@@ -1,5 +1,6 @@
 // 语料库管理：新建 / 重命名 / 启用 / 删除多个语料库，并切换当前库。
 
+import CoreNarrativeKit
 import SwiftUI
 
 struct CorpusLibrarySheet: View {

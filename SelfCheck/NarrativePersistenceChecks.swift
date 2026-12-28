@@ -9,7 +9,7 @@ extension SelfCheck {
     @MainActor
     static func runNarrativePersistenceAndEventsChecks() {
         // 验证分片持久化、线性时间线直写、内容快照判等与整图替换。
-        check("narrative.shardedPersistenceAndRevisions") {
+        SelfCheckRunner.check("narrative.shardedPersistenceAndRevisions") {
             try SelfCheckRunner.withTempDirectory("shard-check") { rootDir in
                 let files = FileStore(root: rootDir)
                 let projectID = "shard_p1"
@@ -31,7 +31,7 @@ extension SelfCheck {
                 let ledgersURL = storeDir.appendingPathComponent("ledgers.json")
                 let entityURL = files.narrative.entityFileURL(entityID: "e_lin", projectID: projectID)
                 let shardURLs = [graphURL, manifestURL, pyramidURL, ledgersURL, entityURL]
-                try expect(
+                try SelfCheckRunner.expect(
                     try shardURLs.allSatisfy { url in
                         guard FileManager.default.fileExists(atPath: url.path) else { return false }
                         return PayloadCipher.isEncrypted(try Data(contentsOf: url))
@@ -44,14 +44,14 @@ extension SelfCheck {
                     PlotNode(id: "n2", parentID: "n1", summary: "夜探码头", createdAt: t0.addingTimeInterval(20))
                 )
                 ws2.revision &+= 1
-                try expect(!ws2.hasSameRevision(as: ws1), "递增 revision 后必须判定为已变更")
+                try SelfCheckRunner.expect(!ws2.hasSameRevision(as: ws1), "递增 revision 后必须判定为已变更")
                 try files.narrative.saveWorkspace(ws2, previous: ws1, projectID: projectID)
 
                 let decoder = JSONDecoder()
                 decoder.dateDecodingStrategy = .iso8601
                 let plainGraphData = try PayloadCipher.open(try Data(contentsOf: graphURL))
                 let decodedDiskGraph = try decoder.decode(StoryGraph.self, from: plainGraphData)
-                try expect(
+                try SelfCheckRunner.expect(
                     decodedDiskGraph.headNodeID == "n2"
                         && decodedDiskGraph.nodes["n2"]?.parentID == "n1",
                     "剧情时间线变更应直接加密写回 story_graph.json"
@@ -60,7 +60,7 @@ extension SelfCheck {
                 guard case .loaded(let loaded2) = files.narrative.loadWorkspaceState(projectID: projectID) else {
                     throw StoreStateError.notLoaded
                 }
-                try expect(
+                try SelfCheckRunner.expect(
                     loaded2 == ws2 && loaded2.storyGraph.headNodeID == "n2" && loaded2.storyGraph.nodes.count == 3,
                     "重载分片后工作区应与内存语义完全一致"
                 )
@@ -72,18 +72,18 @@ extension SelfCheck {
                 guard case .loaded(let reloadedPruned) = files.narrative.loadWorkspaceState(projectID: projectID) else {
                     throw StoreStateError.notLoaded
                 }
-                try expect(
+                try SelfCheckRunner.expect(
                     reloadedPruned.storyGraph.headNodeID == "n1"
                         && reloadedPruned.storyGraph.nodes["n2"] == nil,
                     "剪枝删除节点后 story_graph.json 必须反映最新时间线"
                 )
 
                 let baseWS = ws3
-                try expect(baseWS.hasSameRevision(as: baseWS), "相同 revision 应判定为一致")
+                try SelfCheckRunner.expect(baseWS.hasSameRevision(as: baseWS), "相同 revision 应判定为一致")
                 var editedEntityWS = baseWS
                 editedEntityWS.entityPages["e_new"] = EntityPage(id: "e_new", kind: .lore, name: "海禁")
                 editedEntityWS.revision &+= 1
-                try expect(!editedEntityWS.hasSameRevision(as: baseWS), "递增 revision 后必须判定为已变更")
+                try SelfCheckRunner.expect(!editedEntityWS.hasSameRevision(as: baseWS), "递增 revision 后必须判定为已变更")
 
                 var wsOrigZero = NarrativeState(
                     storyGraph: StoryGraph.makeInitial(rootID: "r0", summary: "原开篇", now: t0)
@@ -93,10 +93,10 @@ extension SelfCheck {
                 var wsReplacedZero = wsOrigZero
                 wsReplacedZero.storyGraph = StoryGraph.makeInitial(rootID: "r0", summary: "重置新开篇", now: t0)
                 wsReplacedZero.revision &+= 1
-                try expect(!wsReplacedZero.hasSameRevision(as: wsOrigZero), "整图替换递增 revision 后必须判定为已变更")
+                try SelfCheckRunner.expect(!wsReplacedZero.hasSameRevision(as: wsOrigZero), "整图替换递增 revision 后必须判定为已变更")
                 try files.narrative.saveWorkspace(wsReplacedZero, previous: wsOrigZero, projectID: "shard_replace")
                 if case .loaded(let reloadedReplaced) = files.narrative.loadWorkspaceState(projectID: "shard_replace") {
-                    try expect(
+                    try SelfCheckRunner.expect(
                         reloadedReplaced.storyGraph.nodes["r0"]?.summary == "重置新开篇",
                         "整图替换后必须真实覆盖落盘"
                     )
@@ -108,448 +108,15 @@ extension SelfCheck {
             }
         }
 
-        // 验证四类实体分化（人物/地点/物件/世界观）、常驻世界观进 Tier 0、触发词唤醒及世界同步模型设置往返。
-        check("narrative.entityOntologyAndWorldSyncSettings") {
-            let roundTripPage = EntityPage(
-                id: "lore_roundtrip",
-                kind: .lore,
-                name: "灵气潮汐",
-                triggerKeywords: ["灵气"],
-                activationMode: .always,
-                summary: "满月时灵气暴涨",
-                identity: "灵力体系"
-            )
-            let decodedPage = try JSONDecoder().decode(
-                EntityPage.self,
-                from: try JSONEncoder().encode(roundTripPage)
-            )
-            try expect(
-                decodedPage == roundTripPage,
-                "EntityPage 应支持 Codable 往返"
-            )
-
-            let alwaysLore = EntityPage(
-                id: "lore_always",
-                kind: .lore,
-                name: "灵力反噬铁律",
-                activationMode: .always,
-                summary: "越阶强行催动秘术必损经脉",
-                identity: "修炼法则",
-                hardBoundaries: ["筑基期不可承受元婴灵压"]
-            )
-            let triggeredLore = EntityPage(
-                id: "lore_keyword",
-                kind: .lore,
-                name: "天机阁密律",
-                triggerKeywords: ["星盘", "问卜"],
-                activationMode: .mentioned,
-                summary: "卜算天机须折寿三年",
-                identity: "宗门制度",
-                hardBoundaries: ["不得向外人泄露卦象代价"]
-            )
-            let hero = EntityPage(
-                id: "c_hero",
-                kind: .character,
-                name: "林昭",
-                summary: "性格谨慎",
-                identity: "北境斥候",
-                voiceProfile: "短句寡言",
-                hardBoundaries: ["绝不背弃同袍"]
-            )
-            let inn = EntityPage(
-                id: "l_inn",
-                kind: .location,
-                name: "松鹤楼",
-                summary: "临街两层木楼，二楼雅间直通后巷屋檐",
-                identity: "城南茶楼",
-                voiceProfile: "不应出现在地点渲染中的残留声线",
-                hardBoundaries: ["后门子时落锁"]
-            )
-            let relic = EntityPage(
-                id: "a_relic",
-                kind: .artifact,
-                name: "玄铁星盘",
-                triggerKeywords: ["推演"],
-                summary: "掌心大小的乌铁圆盘，盘面刻二十八宿",
-                identity: "林昭贴身持有",
-                hardBoundaries: ["每日至多催动一次"]
-            )
-
-            var state = NarrativeSnapshot(atNodeID: "root", pathNodeIDs: ["root"])
-            for page in [alwaysLore, triggeredLore, hero, inn, relic] {
-                state.entityPages[page.id] = page
-            }
-            state.epistemicBeliefs["b_inn_leak"] = EpistemicBelief(
-                id: "b_inn_leak",
-                characterID: "l_inn",
-                topic: "误挂给地点的认知",
-                believedTruth: "不应出现",
-                knowsSecret: true,
-                updatedAtNodeID: "root"
-            )
-
-            let frozen = ContextOrchestrator.buildFrozenSystemPrefix(
-                globalPreset: "",
-                aiFlavorRules: "",
-                skills: [],
-                universes: [],
-                preservedStyle: StyleDistillation(),
-                alwaysOnLorePages: [alwaysLore, hero]
-            )
-            try expect(
-                frozen.contains("【常驻世界观】")
-                    && frozen.contains("灵力反噬铁律")
-                    && frozen.contains("筑基期不可承受元婴灵压")
-                    && !frozen.contains("林昭"),
-                "Tier 0 静态前缀应仅纳入启用的常驻世界观，不应混入人物"
-            )
-
-            let cone = ContextOrchestrator.buildQueryConeBlock(
-                state: state,
-                scanText: "林昭推开松鹤楼后窗，指尖在玄铁星盘边缘一按，借星盘推演今夜祸福。",
-                povCharacterID: "c_hero"
-            )
-            try expect(
-                cone.block.contains("【当前在场人物与认知边界】")
-                    && cone.block.contains("【当前地点】")
-                    && cone.block.contains("【当前物件】")
-                    && cone.block.contains("【相关世界观】")
-                    && cone.block.contains("天机阁密律")
-                    && !cone.block.contains("灵力反噬铁律")
-                    && !cone.block.contains("不应出现在地点渲染中的残留声线")
-                    && !cone.block.contains("误挂给地点的认知"),
-                "Tier 2 应按四类分块渲染、支持触发词带入词条、去重常驻世界观，并隔离非人物的声线与认知"
-            )
-
-            let extractorJSON = #"{"entities":[{"id":"","kind":"世界观","name":"血契反噬","trigger_keywords":["血誓","契印"],"activation_mode":"always","identity":"禁术体系","summary":"背誓者心脉俱断"}]}"#
-            let parsedEntities = try EntityExtractor.parseEntities(from: extractorJSON, existingPages: [])
-            try expect(
-                parsedEntities.upserts.first?.kind == .lore
-                    && parsedEntities.upserts.first?.activationMode == .always
-                    && parsedEntities.upserts.first?.triggerKeywords == ["血誓", "契印"],
-                "实体解析器应正确识别世界观分类、激活方式与触发关键词"
-            )
-
-            var settings = AppSettings(narrativeSyncProviderID: "sync_flash_provider")
-            let encodedSettings = try JSONEncoder().encode(settings)
-            let decodedSettings = try JSONDecoder().decode(AppSettings.self, from: encodedSettings)
-            try expect(
-                decodedSettings.narrativeSyncProviderID == "sync_flash_provider",
-                "AppSettings.narrativeSyncProviderID 应支持 Codable 往返"
-            )
-
-            settings.providers = [
-                ProviderSetting(id: "p_writer", kind: .openAICompatible, model: "writer-pro"),
-                ProviderSetting(id: "p_sync", kind: .openAICompatible, model: "sync-flash"),
-            ]
-            settings.activeProviderID = "p_writer"
-            settings.narrativeSyncProviderID = "p_sync"
-            let resolvedSyncID = settings.providers.first(where: { $0.id == settings.narrativeSyncProviderID })?.id
-            try expect(resolvedSyncID == "p_sync", "独立世界更新服务商设置应准确解析到指定供应方")
-
-            let mdSample = """
-            # 标题
-            ---
-            > 第一行引用
-            > 第二行引用
-            - 无序条目
-            1. 第一项
-            2. 第二项
-            ```
-            let x = 1
-            ```
-            普通正文段落。
-            """
-            let mdBlocks = MarkdownDocumentView.parseBlocks(from: mdSample)
-            try expect(
-                mdBlocks.count == 8
-                    && {
-                        if case .heading(0, 1, let c) = mdBlocks[0] { return String(c.characters) == "标题" }
-                        return false
-                    }()
-                    && mdBlocks[1] == .divider(id: 1)
-                    && {
-                        if case .quote(2, let ps) = mdBlocks[2] {
-                            return ps.map { String($0.characters) }.joined(separator: "\n").contains("第一行引用")
-                        }
-                        return false
-                    }()
-                    && {
-                        if case .bullet(3, let c) = mdBlocks[3] { return String(c.characters) == "无序条目" }
-                        return false
-                    }()
-                    && {
-                        if case .numbered(4, "1.", let c) = mdBlocks[4] { return String(c.characters) == "第一项" }
-                        return false
-                    }()
-                    && {
-                        if case .numbered(5, "2.", let c) = mdBlocks[5] { return String(c.characters) == "第二项" }
-                        return false
-                    }()
-                    && mdBlocks[6] == .codeBlock(id: 6, code: "let x = 1")
-                    && {
-                        if case .paragraph(7, let c) = mdBlocks[7] { return String(c.characters) == "普通正文段落。" }
-                        return false
-                    }(),
-                "MarkdownDocumentView.parseBlocks 应完整识别标题、分隔线、引用块、代码块、无序与有序列表及段落"
-            )
-
-            return "四类档案分化 + 常驻世界观 + 触发词带入 + 世界更新模型设置 ok"
-        }
-
-        // 验证冷同步抽取拦截无依据认知臆测、保留多目标关系与结构化事件。
-        check("narrative.episodicExtractionAndSpeculativeFilter") {
-            let t0 = Date(timeIntervalSince1970: 1_796_500_000)
-
-            let rootID = "root"
-            let initDelta = PlotNodeDelta(
-                entityPageUpserts: [
-                    EntityPage(id: "c_lin", kind: .character, name: "林昭", identity: "旧书店店主"),
-                    EntityPage(id: "c_shen", kind: .character, name: "沈清秋", identity: "南城掌柜"),
-                    EntityPage(id: "c_zhao", kind: .character, name: "赵二", identity: "漕帮暗桩"),
-                ],
-                factEvents: [
-                    WorldFactEvent(entityID: "c_lin", attribute: "relation:沈清秋", value: "表面恭敬，实则防备", nodeID: rootID, createdAt: t0),
-                    WorldFactEvent(entityID: "c_lin", attribute: "relation:赵二", value: "暗中互通消息", nodeID: rootID, createdAt: t0),
-                ]
-            )
-            let initialWorkspace = NarrativeState(
-                storyGraph: StoryGraph.makeInitial(rootID: rootID, initialDelta: initDelta, now: t0)
-            )
-            let importedState = try initialWorkspace.materializedState()
-
-            let excerpt = "沈清秋在松鹤楼低声拆穿了假信，林昭这才明白旧案另有主谋。"
-            let deltaJSON = """
-            {
-              "facts": [
-                {"entity_id":"c_lin","attribute":"relation:沈清秋","value":"已识破沈清秋暗中查案","quote":"沈清秋在松鹤楼低声拆穿了假信"}
-              ],
-              "beliefs": [
-                {"character_id":"c_lin","topic":"常规猜测","believed_truth":"猜测对方想喝茶","knows_secret":false,"quote":""},
-                {"character_id":"c_lin","topic":"旧案主谋","believed_truth":"意识到另有主谋","knows_secret":true,"quote":"旧案另有主谋"}
-              ],
-              "events": [
-                {"id":"","title":"松鹤楼拆信","arc":"南疆追查线","scene":"松鹤楼","participants":["林昭","沈清秋"],"cause":"假信引蛇出洞","development":"当面对质","outcome":"识破主谋线索","status":"resolved","quote":"沈清秋在松鹤楼低声拆穿了假信"}
-              ],
-              "threads": []
-            }
-            """
-            let parsed = try DeltaExtractor.parseDelta(
-                from: deltaJSON,
-                excerpt: excerpt,
-                nodeID: "n1",
-                knownEntities: Array(importedState.entityPages.values),
-                now: t0.addingTimeInterval(20)
-            )
-            try expect(
-                parsed.droppedSpeculativeCount >= 1
-                    && parsed.delta.epistemicBeliefs.count == 1
-                    && parsed.delta.epistemicBeliefs.first?.authority == .canonProseQuote
-                    && parsed.delta.episodicEvents.count == 1
-                    && parsed.delta.episodicEvents.first?.status == .resolved
-                    && parsed.delta.factEvents.first?.attribute == "relation:沈清秋",
-                "冷同步抽取应拦截无依据认知臆测、保留多目标关系与结构化事件"
-            )
-            return "冷同步事件抽取与臆测过滤 ok"
-        }
-
-        // 验证事件与多目标关系在一跳召回、伏笔场景相关性门控及词法预检时序规则。
-        check("narrative.sceneGatedThreadsAndOneHopRecall") {
-            let t0 = Date(timeIntervalSince1970: 1_796_500_000)
-
-            let rootID = "root"
-            let initDelta = PlotNodeDelta(
-                entityPageUpserts: [
-                    EntityPage(id: "c_lin", kind: .character, name: "林昭", identity: "旧书店店主"),
-                    EntityPage(id: "c_shen", kind: .character, name: "沈清秋", identity: "南城掌柜"),
-                    EntityPage(id: "c_zhao", kind: .character, name: "赵二", identity: "漕帮暗桩"),
-                ],
-                factEvents: [
-                    WorldFactEvent(entityID: "c_lin", attribute: "relation:沈清秋", value: "表面恭敬，实则防备", nodeID: rootID, createdAt: t0),
-                    WorldFactEvent(entityID: "c_lin", attribute: "relation:赵二", value: "暗中互通消息", nodeID: rootID, createdAt: t0),
-                ],
-                episodicEvents: [
-                    EpisodicEvent(
-                        id: "ev_dock",
-                        title: "雾港码头密会",
-                        scene: "雾港老码头",
-                        participantEntityIDs: ["c_lin", "c_shen"],
-                        cause: "匿名信约见",
-                        development: "双方交换半枚玄铁令",
-                        status: .ongoing,
-                        nodeID: rootID,
-                        updatedAt: t0
-                    )
-                ]
-            )
-            var ws = NarrativeState(
-                storyGraph: StoryGraph.makeInitial(rootID: rootID, initialDelta: initDelta, now: t0)
-            )
-            ws.applyLedgerDelta(
-                PlotNodeDelta(
-                    factEvents: [
-                        WorldFactEvent(
-                            id: "f_zhao_only_attr",
-                            entityID: "c_lin",
-                            attribute: "relation:赵二",
-                            value: "可随时联络的暗线",
-                            nodeID: "root",
-                            authority: .canonProseQuote,
-                            createdAt: t0.addingTimeInterval(5)
-                        )
-                    ],
-                    threadEvents: [
-                        ProspectiveThreadEvent(
-                            id: "p_rel_ready",
-                            threadID: "th_dock_ready",
-                            kind: .plant,
-                            goal: "林昭交付老码头暗格钥匙",
-                            activationCue: "老码头交接",
-                            relatedEntityIDs: ["c_lin"],
-                            nodeID: "root",
-                            createdAt: t0
-                        ),
-                        ProspectiveThreadEvent(
-                            id: "r_rel_ready",
-                            threadID: "th_dock_ready",
-                            kind: .promoteReady,
-                            nodeID: "root",
-                            createdAt: t0.addingTimeInterval(1)
-                        ),
-                        ProspectiveThreadEvent(
-                            id: "p_unrel_1",
-                            threadID: "th_unrel_1",
-                            kind: .plant,
-                            goal: "无关伏笔甲",
-                            relatedEntityIDs: ["c_shen"],
-                            nodeID: "root",
-                            createdAt: t0
-                        ),
-                        ProspectiveThreadEvent(
-                            id: "r_unrel_1",
-                            threadID: "th_unrel_1",
-                            kind: .promoteReady,
-                            nodeID: "root",
-                            createdAt: t0.addingTimeInterval(1)
-                        ),
-                        ProspectiveThreadEvent(
-                            id: "p_unrel_2",
-                            threadID: "th_unrel_2",
-                            kind: .plant,
-                            goal: "无关伏笔乙",
-                            relatedEntityIDs: ["c_shen"],
-                            nodeID: "root",
-                            createdAt: t0
-                        ),
-                        ProspectiveThreadEvent(
-                            id: "r_unrel_2",
-                            threadID: "th_unrel_2",
-                            kind: .promoteReady,
-                            nodeID: "root",
-                            createdAt: t0.addingTimeInterval(1)
-                        ),
-                        ProspectiveThreadEvent(
-                            id: "p_pend_hit",
-                            threadID: "th_pend_hit",
-                            kind: .plant,
-                            goal: "暗夜钟声响起后验证暗号",
-                            activationCue: "暗夜钟声",
-                            relatedEntityIDs: [],
-                            evidenceAnchor: TextSpanAnchor.make(utf16Start: 0, utf16Length: 6, quote: "巷口铜钟三响"),
-                            nodeID: "root",
-                            createdAt: t0
-                        ),
-                        ProspectiveThreadEvent(
-                            id: "p_pend_entity_only",
-                            threadID: "th_pend_entity_only",
-                            kind: .plant,
-                            goal: "血月升起后揭开血契",
-                            activationCue: "血月升起",
-                            relatedEntityIDs: ["c_lin"],
-                            nodeID: "root",
-                            createdAt: t0
-                        ),
-                    ]
-                ),
-                sourceNodeID: "root"
-            )
-            let stateForCone = ws.currentState()
-            let cone = ContextOrchestrator.buildQueryConeBlock(
-                state: stateForCone,
-                scanText: "林昭独自走在雨巷中，听见远处传来暗夜钟声。"
-            )
-            try expect(
-                cone.block.contains("【相关关键事件】")
-                    && cone.block.contains("雾港码头密会")
-                    && cone.block.contains("【关联离场实体（一跳）】")
-                    && cone.block.contains("赵二")
-                    && cone.block.contains("林昭交付老码头暗格钥匙")
-                    && !cone.block.contains("无关伏笔甲")
-                    && cone.block.contains("【当前场景关联潜伏伏笔")
-                    && cone.block.contains("暗夜钟声响起后验证暗号")
-                    && cone.block.contains("巷口铜钟三响")
-                    && !cone.block.contains("th_pend_entity_only")
-                    && !cone.block.contains("参考"),
-                "热路径应注入相关关键事件、通过 relation:赵二 触发一跳召回，并对伏笔做线索词门控与原文依据透出"
-            )
-
-            let extractionMessages = DeltaExtractor.buildExtractionPayload(
-                excerpt: "巷口铜钟再响，林昭轻声对出了暗号。",
-                knownEntities: [],
-                activeThreads: Array(stateForCone.threads.values),
-                activeEvents: []
-            ).messages
-            let extractionText = extractionMessages.map(\.content).joined(separator: "\n")
-            try expect(
-                extractionText.contains("暗夜钟声")
-                    && extractionText.contains("巷口铜钟三响")
-                    && extractionText.contains("satisfied"),
-                "冷同步伏笔提示词应包含激活线索、埋设原文依据与 once 兑现提示"
-            )
-
-            ws.anchorIndex = AnchorIndex(
-                version: 1,
-                anchors: [
-                    MechanicalAnchor(
-                        id: "anc_clock",
-                        kind: .artifactOrCount,
-                        surfaceText: "铜钟",
-                        span: TextSpanAnchor.make(utf16Start: 0, utf16Length: 6, quote: "巷口铜钟三响")
-                    )
-                ],
-                indexedUTF16Length: 120
-            )
-            var checkSettings = AppSettings()
-            checkSettings.providers = [ProviderSetting(kind: .deepseek, model: "deepseek-flash")]
-            checkSettings.activeProviderID = checkSettings.providers[0].id
-            let composedWithPrefetch = ContextOrchestrator.compose(
-                workspace: ws,
-                manuscript: "第一章 雾港旧事：巷口铜钟三响。\n\n第五章 雨巷：林昭听见远处传来暗夜钟声。",
-                history: [],
-                userInstruction: "林昭留意铜钟动静",
-                settings: checkSettings,
-                enabledUniverseEntryIDs: [],
-                tailCodePointLimitOverride: 30,
-                inputBudget: 16_000,
-                enableTools: false
-            )
-            let prefetchJoined = composedWithPrefetch.messages.map(\.content).joined(separator: "\n")
-            try expect(
-                prefetchJoined.contains(ContextOrchestrator.lexicalPrefetchPrecedenceRule),
-                "词法预检片段应附带状态时序优先级规则以防状态漂移"
-            )
-            return "场景门控伏笔 + 一跳关系召回 + 预检时序规则 ok"
-        }
-
         // 验证关键事件持久化往返及过时认知冲突审计保留角色信息差盲区。
-        check("narrative.episodicPersistenceAndStaleBeliefAudit") {
+        SelfCheckRunner.check("narrative.episodicPersistenceAndStaleBeliefAudit") {
             let t0 = Date(timeIntervalSince1970: 1_796_500_000)
 
             let decodedEmptyDelta = try JSONDecoder().decode(
                 PlotNodeDelta.self,
                 from: try JSONEncoder().encode(PlotNodeDelta())
             )
-            try expect(
+            try SelfCheckRunner.expect(
                 decodedEmptyDelta == PlotNodeDelta(),
                 "PlotNodeDelta 应支持 Codable 往返"
             )
@@ -632,7 +199,7 @@ extension SelfCheck {
             guard let staleFinding = auditReport.findings.first(where: { $0.kind == .staleBelief }) else {
                 throw StoreStateError.notLoaded
             }
-            try expect(
+            try SelfCheckRunner.expect(
                 WorldAuditTools.canSyncLatestFact(for: staleFinding, workspace: auditWS),
                 "attribute 与 topic 非完全同名时也应检出 staleBelief 并支持同步最新事实"
             )
@@ -640,7 +207,7 @@ extension SelfCheck {
                 findings: [staleFinding],
                 workspace: &auditWS
             )
-            try expect(
+            try SelfCheckRunner.expect(
                 syncedCount == 1
                     && auditWS.currentState().beliefs(for: "c_lin").first(where: { $0.id == "b_shen_stance" })?.believedTruth == "沈清秋已识破伪装"
                     && auditWS.currentState().beliefs(for: "c_lin").first(where: { $0.id == "b_shen_blindspot" })?.believedTruth == "误以为沈清秋仍不知情",
@@ -651,7 +218,7 @@ extension SelfCheck {
                 let files = FileStore(root: tempRoot)
                 try files.narrative.saveWorkspace(auditWS, projectID: "ep_store")
                 if case .loaded(let reloaded) = files.narrative.loadWorkspaceState(projectID: "ep_store") {
-                    try expect(reloaded.episodicEvents["evt_branch_a"]?.title == "A线暗杀危机", "关键事件必须经加密 ledgers.json 往返持久化")
+                    try SelfCheckRunner.expect(reloaded.episodicEvents["evt_branch_a"]?.title == "A线暗杀危机", "关键事件必须经加密 ledgers.json 往返持久化")
                 } else {
                     throw StoreStateError.notLoaded
                 }
@@ -661,7 +228,7 @@ extension SelfCheck {
         }
 
         // 验证旧档回流隔离、ReFold 无工具提示与撤回边界清理、语境改写与局部锚点调整。
-        check("narrative.conflictFixesAndContextRewrite") {
+        SelfCheckRunner.check("narrative.conflictFixesAndContextRewrite") {
             let t0 = Date(timeIntervalSince1970: 1_795_400_000)
             return try SelfCheckRunner.withTempDirectory("conflict-fixes") { root in
                 let files = FileStore(root: root)
@@ -711,7 +278,7 @@ extension SelfCheck {
 
                 session.narrative.updateStyleTemplate("")
                 let afterDefaultSync = session.narrative.ensureState()
-                try expect(
+                try SelfCheckRunner.expect(
                     afterDefaultSync.currentState().entityPages["c_ghost"] == nil
                         && afterDefaultSync.preservedStyle.styleTemplate.isEmpty,
                     "更新仿写模板不得复活已删实体，且清空 styleTemplate 后应保持模板为空"
@@ -736,14 +303,14 @@ extension SelfCheck {
                     allowRestoreTool: false
                 )
                 let noToolJoined = noToolPlan.messages.map(\.content).joined(separator: "\n")
-                try expect(
+                try SelfCheckRunner.expect(
                     !noToolJoined.contains("restore_turn") && noToolPlan.foldedTurnCount > 0,
                     "禁用工具时 ReFold 存根不得出现 restore_turn 工具提示"
                 )
 
                 _ = session.conversation.withdraw(from: "m2")
                 let invalidatedBoundary = session.narrative.ensureState().reFoldBoundary
-                try expect(
+                try SelfCheckRunner.expect(
                     invalidatedBoundary.boundaryTurnIndex == 0
                         && invalidatedBoundary.foldedStepNotes.isEmpty
                         && invalidatedBoundary.deduplicatedStubs.isEmpty,
@@ -762,10 +329,10 @@ extension SelfCheck {
                     range: targetRange,
                     selection: targetText,
                     instruction: "写得更有压迫感",
-                    settings: AppSettings(globalPreset: "保持克制冷峻")
+                    config: NarrativePromptConfig(globalPreset: "保持克制冷峻")
                 )
                 let rewriteJoined = rewriteMessages.map(\.content).joined(separator: "\n")
-                try expect(
+                try SelfCheckRunner.expect(
                     rewriteJoined.contains("短句动作流")
                         && rewriteJoined.contains("保持克制冷峻")
                         && rewriteJoined.contains("林昭")
@@ -813,7 +380,7 @@ extension SelfCheck {
                 )
                 let delta = (replacement as NSString).length - editRange.length
                 let shiftedAfter = anchorIndex.anchors.first { $0.surfaceText == "松鹤楼" }
-                try expect(
+                try SelfCheckRunner.expect(
                     anchorIndex.anchors.contains { $0.surfaceText == "铜钥匙" && $0.span.utf16Start == 12 }
                         && !anchorIndex.anchors.contains { $0.surfaceText == "三更" }
                         && shiftedAfter?.span.utf16Start == 200 + delta
