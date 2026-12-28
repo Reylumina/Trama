@@ -176,9 +176,6 @@ enum Theme {
         /// 阅读页页脚进度条高度：2pt，清晰但不抢眼。
         static let progressBarHeight: CGFloat = 2
 
-        /// 用量占比环形图的基准直径。
-        static let donutChartSize: CGFloat = 128
-
         /// 列表行的最小内容高度。
         ///
         /// 行高由内容基准高度与系统上下内边距构成。iOS 26 已自带较大内边距，设为 28pt 可保持约 50pt 的总行高。

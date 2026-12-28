@@ -454,6 +454,7 @@ private struct TokenTrendChartView: View {
 private struct TokenBreakdownDonutView: View {
     let slices: [TokenSlice]
     let cacheHitRate: Double
+    @ScaledMetric(relativeTo: .body) private var chartSize: CGFloat = 128
 
     private var sliceTotal: Int {
         max(1, slices.reduce(0) { $0 + $1.value })
@@ -480,7 +481,7 @@ private struct TokenBreakdownDonutView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(width: Theme.Layout.donutChartSize, height: Theme.Layout.donutChartSize)
+            .frame(width: chartSize, height: chartSize)
 
             VStack(alignment: .leading, spacing: Theme.Spacing.m) {
                 ForEach(slices) { item in
