@@ -1,25 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 400" width="100%" height="100%">
   <defs>
     <style>
-      .bg { fill: #F8FAFC; }
-      .panel { fill: #FFFFFF; stroke: #E2E8F0; stroke-width: 1.5; rx: 12; }
-      .header { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 15px; font-weight: 600; fill: #0F172A; }
-      .sub { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 12px; fill: #64748B; }
-      .card-blue { fill: #EFF6FF; stroke: #BFDBFE; stroke-width: 1.2; rx: 8; }
-      .card-indigo { fill: #EEF2FF; stroke: #C7D2FE; stroke-width: 1.2; rx: 8; }
-      .card-emerald { fill: #ECFDF5; stroke: #A7F3D0; stroke-width: 1.2; rx: 8; }
-      .card-slate { fill: #F1F5F9; stroke: #CBD5E1; stroke-width: 1.2; rx: 8; }
-      .title { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 13.5px; font-weight: 600; fill: #1E293B; }
-      .desc { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 12px; fill: #475569; }
-      .tag { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 11.5px; font-weight: 600; fill: #0F172A; }
-      .arrow { stroke: #64748B; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
-      .arrow-loop { stroke: #059669; stroke-width: 1.6; fill: none; marker-end: url(#arrow-green); }
+      .bg { fill: #F7F4EE; }
+      .panel { fill: #FDFCF9; stroke: #E4DCD1; stroke-width: 1.5; rx: 12; }
+      .header { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 15px; font-weight: 600; fill: #1C1917; }
+      .sub { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 12px; fill: #6B6259; }
+      .card-blue { fill: #EAF2F9; stroke: #A9C7DD; stroke-width: 1.2; rx: 8; }
+      .card-indigo { fill: #EFEFF8; stroke: #B9BEDA; stroke-width: 1.2; rx: 8; }
+      .card-teal { fill: #E8F3F2; stroke: #A6CFCC; stroke-width: 1.2; rx: 8; }
+      .card-amber { fill: #F8F1E1; stroke: #D9C28C; stroke-width: 1.2; rx: 8; }
+      .card-emerald { fill: #EBF4EE; stroke: #AFCFBC; stroke-width: 1.2; rx: 8; }
+      .card-ochre { fill: #F7EFE5; stroke: #D9C0A3; stroke-width: 1.2; rx: 8; }
+      .card-rose { fill: #F9EDEF; stroke: #DEBBC2; stroke-width: 1.2; rx: 8; }
+      .card-slate { fill: #F3EFE7; stroke: #D6CCBC; stroke-width: 1.2; rx: 8; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 13.5px; font-weight: 600; fill: #2A2521; }
+      .desc { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 12px; fill: #5A5048; }
+      .tag { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 11.5px; font-weight: 600; fill: #1C1917; }
+      .arrow { stroke: #8C8175; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+      .arrow-loop { stroke: #B84A32; stroke-width: 1.6; fill: none; marker-end: url(#arrow-green); }
     </style>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#64748B"/>
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#6B6259"/>
     </marker>
     <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#059669"/>
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#B84A32"/>
     </marker>
   </defs>
 
@@ -27,12 +31,12 @@
 
   <!-- Top Row: 生成流程 (1 -> 2 -> 3 -> 4) -->
   <rect x="20" y="18" width="1080" height="168" class="panel"/>
-  <text x="38" y="45" class="header">生成流程（上下文装配与流式续写）</text>
-  <text x="292" y="45" class="sub">未采纳的草稿与候选版本不写入叙事账本</text>
+  <text x="38" y="45" class="header">生成流程（上下文装配、流式续写）</text>
+  <text x="292" y="45" class="sub">未采纳的草稿、候选版本不写入叙事账本</text>
 
   <!-- Step 1 -->
   <rect x="38" y="62" width="234" height="106" class="card-blue"/>
-  <text x="52" y="86" class="title">1. 指令与视角入口</text>
+  <text x="52" y="86" class="title">1. 指令、视角入口</text>
   <text x="52" y="108" class="desc">手写指令或选取推演剧情走向</text>
   <text x="52" y="126" class="desc">POV 视角滤除角色未知的盲区事实</text>
   <text x="52" y="144" class="desc">标定换场边界、续写锚点或选区改写</text>
@@ -40,21 +44,21 @@
   <!-- Step 2 -->
   <rect x="302" y="62" width="246" height="106" class="card-indigo"/>
   <text x="316" y="86" class="title">2. 三层上下文编排</text>
-  <text x="316" y="108" class="desc">静态前缀：全局预设、技能、模板与世界观</text>
+  <text x="316" y="108" class="desc">静态前缀：全局预设、技能、模板、世界观</text>
   <text x="316" y="126" class="desc">历史对话：近期完整，超窗 ReFold 折叠</text>
-  <text x="316" y="144" class="desc">动态工作区：卷纲、检索、档案与场次正文</text>
+  <text x="316" y="144" class="desc">动态工作区：卷纲、检索、档案、场次正文</text>
 
   <!-- Step 3 -->
-  <rect x="578" y="62" width="246" height="106" class="card-blue"/>
-  <text x="592" y="86" class="title">3. 流式续写与端侧预检</text>
+  <rect x="578" y="62" width="246" height="106" class="card-teal"/>
+  <text x="592" y="86" class="title">3. 流式续写、端侧预检</text>
   <text x="592" y="108" class="desc">逐字流式输出，实时统计缓存命中率</text>
   <text x="592" y="126" class="desc">默认单轮直出，经 BM25F 按时间序预检</text>
   <text x="592" y="144" class="desc">可按需开启只读查前文实验工具</text>
 
   <!-- Step 4 -->
-  <rect x="854" y="62" width="228" height="106" class="card-emerald"/>
-  <text x="868" y="86" class="title">4. 文风检视与采纳提交</text>
-  <text x="868" y="108" class="desc">本地检视旁白节奏与套话（跳过对白）</text>
+  <rect x="854" y="62" width="228" height="106" class="card-amber"/>
+  <text x="868" y="86" class="title">4. 文风检视、采纳提交</text>
+  <text x="868" y="108" class="desc">本地检视旁白节奏、套话（跳过对白）</text>
   <text x="868" y="126" class="desc">同轮多版本左右切换对比</text>
   <text x="868" y="144" class="desc">采纳写入正文后才触发状态更新</text>
 
@@ -64,35 +68,35 @@
 
   <!-- Bottom Row: 采纳后更新 (8 <- 7 <- 6 <- 5) -->
   <rect x="20" y="214" width="1080" height="168" class="panel"/>
-  <text x="38" y="241" class="header">入库流程（后台增量同步与记忆核查）</text>
+  <text x="38" y="241" class="header">入库流程（后台增量同步、记忆核查）</text>
   <text x="308" y="241" class="sub">采纳正文后在后台串行落盘，撤销、重做或撤回对话时同步回滚</text>
 
   <!-- Step 8 -->
-  <rect x="38" y="258" width="234" height="106" class="card-slate"/>
-  <text x="52" y="282" class="title">8. 剧情推演与世界核查</text>
-  <text x="52" y="304" class="desc">结合全局预设与人设做 6 轴剧情推演</text>
-  <text x="52" y="322" class="desc">核查过时认知（保护盲区）与伏笔状态</text>
+  <rect x="38" y="258" width="234" height="106" class="card-rose"/>
+  <text x="52" y="282" class="title">8. 剧情推演、世界核查</text>
+  <text x="52" y="304" class="desc">结合全局预设、人设做 6 轴剧情推演</text>
+  <text x="52" y="322" class="desc">核查过时认知（保护盲区）、伏笔状态</text>
   <text x="52" y="340" class="desc">逐级归纳场次卡、阶段剧情线与卷纲</text>
 
   <!-- Step 7 -->
   <rect x="302" y="258" width="246" height="106" class="card-emerald"/>
-  <text x="316" y="282" class="title">7. 账本归约与档案整理</text>
-  <text x="316" y="304" class="desc">按权威等级归约事实、认知与伏笔</text>
-  <text x="316" y="322" class="desc">变更筛选与快照替换避免重复叠加</text>
+  <text x="316" y="282" class="title">7. 账本归约、档案整理</text>
+  <text x="316" y="304" class="desc">按权威等级归约事实、认知、伏笔</text>
+  <text x="316" y="322" class="desc">变更筛选、快照替换避免重复叠加</text>
   <text x="316" y="340" class="desc">全书同步后按条件整理终态档案</text>
 
   <!-- Step 6 -->
-  <rect x="578" y="258" width="246" height="106" class="card-indigo"/>
+  <rect x="578" y="258" width="246" height="106" class="card-ochre"/>
   <text x="592" y="282" class="title">6. 两阶段增量抽取</text>
-  <text x="592" y="304" class="desc">后台抽取新增档案、事实与转场信号</text>
+  <text x="592" y="304" class="desc">后台抽取新增档案、事实、转场信号</text>
   <text x="592" y="322" class="desc">逐字核对原文引用，无依据拒绝入账</text>
   <text x="592" y="340" class="desc">规范槽位按时间线覆写并清退旧近况</text>
 
   <!-- Step 5 -->
   <rect x="854" y="258" width="228" height="106" class="card-slate"/>
-  <text x="868" y="282" class="title">5. 时间线落盘与本地索引</text>
+  <text x="868" y="282" class="title">5. 时间线落盘、本地索引</text>
   <text x="868" y="304" class="desc">单项目串行写入并原子替换加密分片</text>
-  <text x="868" y="322" class="desc">提取实体与章回锚点（改稿同步平移）</text>
+  <text x="868" y="322" class="desc">提取实体、章回锚点（改稿同步平移）</text>
   <text x="868" y="340" class="desc">按页增量更新本地 BM25F 多字段索引</text>
 
   <path d="M 968 168 L 968 254" class="arrow-loop"/>

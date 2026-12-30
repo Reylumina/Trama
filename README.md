@@ -29,9 +29,9 @@
 
 上下文按更新频次切分为三层，既护住长篇叙事的连贯脉络，又稳住大模型的 KV 前缀缓存命中率：
 
-- **`Tier 0`（静态前缀）**：全局预设、启用技能、去 AI 味规则、仿写模板与常驻世界观。
-- **`Tier 1`（历史对话）**：`ReFold` 按步长与低水位可逆折叠早期轮次，让前缀缓存持续命中。
-- **`Tier 2`（动态工作区）**：卷纲脉络、端侧检索片段、在场档案状态、当前场次正文、文风示范、视角约束与尾部风格锚定。
+- **Tier 0（静态前缀）**：全局预设、启用技能、去 AI 味规则、仿写模板与常驻世界观。
+- **Tier 1（历史对话）**：ReFold 按步长与低水位可逆折叠早期轮次，让前缀缓存持续命中。
+- **Tier 2（动态工作区）**：卷纲脉络、端侧检索片段、在场档案状态、当前场次正文、文风示范、视角约束与尾部风格锚定。
 - **端侧检索**：内置内存多字段 BM25F 检索引擎与中文分词，本地召回早期正文、离场档案与历史事件；只读查前文工具默认关闭，按需开启。
 
 ---
@@ -43,7 +43,7 @@
 - **世界工作台**：分「档案 / 剧情 / 文风」三栏，分别管理人物、地点、物件与世界观，梳理线性剧情时间线、伏笔与仿写模板，并内置全书同步、离线记忆核查与书架平行分支。
 - **沉浸阅读**：自动识别分层卷章目录，配合全文搜索与书签定位；内置燕麦暖纸、晨雾瓷白、松烟青纸三套纸感主题及对应的深色展墙。
 - **用量统计**：本地按日、按模型记录 Token 消耗与缓存命中率，在设置页直观呈现趋势与构成。
-- **本地加密与归档**：正文分页与叙事档案均以 `AES-256-GCM` 加密落盘，主密钥与 API Key 存入系统 Keychain；兼容 JSON 存档与常见编码 `.txt` 文件的导入导出。
+- **本地加密与归档**：正文分页与叙事档案均以 AES-256-GCM 加密落盘，主密钥与 API Key 存入系统 Keychain；兼容 JSON 存档与常见编码 `.txt` 文件的导入导出。
 
 ---
 
@@ -63,37 +63,40 @@
 
 ## 5. 项目结构
 
-```text
-.github/workflows/ ci.yml（Linux 静态检查与 TramaCore 单测 + macOS 模拟器编译与 SelfCheck）、release-ipa.yml（未签名 IPA 打包）
-assets/            架构图 SVG
-Packages/TramaCore/ 共享纯 Swift 6 核心包（6 模块，零 UIKit/SwiftUI 依赖，177 项 Swift Testing 单元测试）：
-  Sources/
-    CoreTextKit/       BM25F、章节扫描、中文分词、分句裁剪与模板引擎
-    CoreModelKit/      共享值类型、Codable 包装、JSONValue、分页模型与 Token 账本
-    CoreContextKit/    PromptPrimitives、ReFold 滑窗、Think 标签分流、Token 估算与 WorldDigest
-    CoreLLMKit/        统一 HTTP 传输、四协议编解码、思考档位解析、远端元数据缓存与模型目录
-    CoreRecallKit/     Muse 提示词装配、场景级正文召回、索引缓存与只读查阅工具
-    CoreNarrativeKit/  长篇叙事账本、剧情图、提示词装配、三段式编排、剧情推演、文风提炼、增量解析与回查工具
-  Tests/TramaCoreTests/ 覆盖 6 个模块的 16 个 Swift Testing 套件（按 @Tag 分层）
-Shared/            两款应用共用的 iOS 平台壳层与通用界面（加密存储、纸感设计系统、书架、阅读器、提示词管理、通用设置与写作组件）
-App/               应用入口、根导航、平台适配器注册与署名
-SelfCheck/         47 项 iOS 宿主集成自检（仅 Debug，异步并发 SelfCheckRunner）
-Features/          Trama 专属界面：Corpus、PromptManager、Settings、Universe、World、Writer
-Core/
-  Archive/         JSON 存档编解码与恢复
-  Design/          Trama 专属 Markdown 排版视图
-  Models/          项目、对话与设置模型
-  Narrative/       依赖平台 IO 与任务调度的叙事适配层（Ledger / Context / Sync / Tools）
-  Store/           应用标识、全局状态、FileStore 扩展与 Session/（单书会话、正文、对话与叙事协调器）
-Muse/              独立短篇写作应用（详见 Muse/README.md）
-script/            架构守卫、设计检查、表述检查与 Linux/WSL Swift 6 校验脚本
-Taskfile.yml       本地校验与测试入口
-Trama.xcodeproj/
-Info.plist
-```
+- **核心包**：`Packages/TramaCore` 提供 6 个纯 Swift 6 模块——CoreTextKit、CoreModelKit、CoreContextKit、CoreLLMKit、CoreRecallKit、CoreNarrativeKit，零 UIKit/SwiftUI 依赖，含 177 项 Swift Testing 单元测试。
+- **应用层**：`App` 为入口、根导航与平台适配器注册；`Shared` 是两款应用共用的平台壳层与通用界面（加密存储、纸感设计系统、书架、阅读器、提示词管理、通用设置与写作组件）；`Features` 是 Trama 专属界面（Corpus、PromptManager、Settings、Universe、World、Writer）；`SelfCheck` 提供 47 项 iOS 宿主集成自检（仅 Debug）。
+- **Core**：`Archive` 负责 JSON 存档编解码与恢复，`Design` 提供 Trama 专属 Markdown 排版视图，`Models` 定义项目、对话与设置模型，`Narrative` 是依赖平台 IO 与任务调度的叙事适配层（Ledger、Context、Sync、Tools），`Store` 承载应用标识、全局状态、FileStore 扩展与单书会话协调器。
+- **姊妹应用**：`Muse/` 是独立短篇写作应用，详见 [Muse/README.md](Muse/README.md)。
+- **工程与工具**：`assets/` 存放架构图 SVG；`script/` 提供架构守卫、设计检查、表述检查与 Linux/WSL Swift 6 校验脚本；`Taskfile.yml` 为本地校验与测试入口；`.github/workflows/` 负责 CI 与未签名 IPA 打包。
 
 ---
 
+## 6. 构建、测试与安装
+
+**环境要求**：iOS 18.0 及以上（iOS 26 启用 Liquid Glass）、Xcode 16.0 及以上，无第三方依赖。
+
+### 本地校验（WSL2 Ubuntu + Swift 6）
+
+| 命令 | 说明 |
+|---|---|
+| `task test` | 运行 `Packages/TramaCore` 单元测试（启用 `-warnings-as-errors`） |
+| `task lint` | 运行 Trama 架构、设计、表述严格检查与 Swift 6 语法解析 |
+| `task typecheck` | 运行核心包单测与 Trama 非 UI 代码类型检查 |
+| `task check:all` | 运行 Trama 全套 lint + typecheck |
+| `task check:both` | 运行 Trama 与 Muse 联合 lint + typecheck |
+
+### 模拟器编译（macOS）
+
+| 命令 | 说明 |
+|---|---|
+| `git clone https://github.com/Reylumina/Trama.git` | 获取源码 |
+| `cd Trama` | 进入仓库 |
+| `xcodebuild -project Trama.xcodeproj -scheme Trama -destination 'generic/platform=iOS Simulator' build` | 编译 Trama |
+| `xcodebuild -project Muse/Muse.xcodeproj -scheme Muse -destination 'generic/platform=iOS Simulator' build` | 编译 Muse |
+
+**未签名安装包**：`.github/workflows/release-ipa.yml` 按 `target`（`all` / `trama` / `muse`）产出 `Trama-unsigned.ipa` 与 `Muse-unsigned.ipa`，可通过 AltStore、SideStore、Sideloadly 或 TrollStore 安装。
+
+---
 ## 6. 构建、测试与安装
 
 - **环境要求**：iOS 18.0 及以上（iOS 26 启用 Liquid Glass）、Xcode 16.0 及以上，无第三方依赖。
