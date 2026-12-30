@@ -63,9 +63,12 @@
 
 ## 5. 项目结构
 
-- **核心包**：`Packages/TramaCore` 提供 6 个纯 Swift 6 模块——CoreTextKit、CoreModelKit、CoreContextKit、CoreLLMKit、CoreRecallKit、CoreNarrativeKit，零 UIKit/SwiftUI 依赖，含 177 项 Swift Testing 单元测试。
-- **应用层**：`App` 为入口、根导航与平台适配器注册；`Shared` 是两款应用共用的平台壳层与通用界面（加密存储、纸感设计系统、书架、阅读器、提示词管理、通用设置与写作组件）；`Features` 是 Trama 专属界面（Corpus、PromptManager、Settings、Universe、World、Writer）；`SelfCheck` 提供 47 项 iOS 宿主集成自检（仅 Debug）。
-- **Core**：`Archive` 负责 JSON 存档编解码与恢复，`Design` 提供 Trama 专属 Markdown 排版视图，`Models` 定义项目、对话与设置模型，`Narrative` 是依赖平台 IO 与任务调度的叙事适配层（Ledger、Context、Sync、Tools），`Store` 承载应用标识、全局状态、FileStore 扩展与单书会话协调器。
+- **核心包**：`Packages/TramaCore` 提供 6 个纯 Swift 6 模块：CoreTextKit、CoreModelKit、CoreContextKit、CoreLLMKit、CoreRecallKit、CoreNarrativeKit。
+- 零 UIKit/SwiftUI 依赖，含 177 项 Swift Testing 单元测试。
+- **应用层**：`App` 负责入口、根导航与平台适配器注册。`Shared` 是两款应用共用的平台壳层与通用界面，涵盖加密存储、纸感设计系统、书架、阅读器、提示词管理与写作组件。
+- `Features` 承载 Trama 专属界面：Corpus、PromptManager、Settings、Universe、World、Writer。`SelfCheck` 提供 47 项 iOS 宿主集成自检（仅 Debug）。
+- **Core**：`Archive` 负责 JSON 存档编解码与恢复，`Design` 提供 Trama 专属 Markdown 排版视图，`Models` 定义项目、对话与设置模型。
+- `Narrative` 是依赖平台 IO 与任务调度的叙事适配层，含 Ledger、Context、Sync、Tools。`Store` 承载应用标识、全局状态、FileStore 扩展与单书会话协调器。
 - **姊妹应用**：`Muse/` 是独立短篇写作应用，详见 [Muse/README.md](Muse/README.md)。
 - **工程与工具**：`assets/` 存放架构图 SVG；`script/` 提供架构守卫、设计检查、表述检查与 Linux/WSL Swift 6 校验脚本；`Taskfile.yml` 为本地校验与测试入口；`.github/workflows/` 负责 CI 与未签名 IPA 打包。
 
